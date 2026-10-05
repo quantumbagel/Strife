@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+import chess
 from discord.app_commands import Group
 
 from tests.harness.bot import BotHarness
@@ -628,14 +629,10 @@ async def _legal_chess_uci(user: FakeUser, thread_id: int, rng: random.Random) -
         legal = list(board.legal_moves)
         if legal:
             return rng.choice(legal).uci()
-    try:
-        import chess as chess_lib
-    except ImportError:
-        return rng.choice(_CHESS_GUESSES)
     row = await user.harness.match_row(thread_id=thread_id)
     if row is None:
         return rng.choice(_CHESS_GUESSES)
-    board = chess_lib.Board()
+    board = chess.Board()
     for move in await user.harness.moves(int(row["id"])):
         if move["kind"] != "game":
             continue
@@ -649,7 +646,7 @@ async def _legal_chess_uci(user: FakeUser, thread_id: int, rng: random.Random) -
         uci_like = len(text) in (4, 5) and text[0].isalpha() and text[1].isdigit()
         if uci_like:
             try:
-                parsed = chess_lib.Move.from_uci(text)
+                parsed = chess.Move.from_uci(text)
             except ValueError:
                 parsed = None
         if parsed is None:

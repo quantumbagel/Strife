@@ -4,23 +4,9 @@ Utility script to properly convert PNG images to WebP format and clean up origin
 """
 
 import argparse
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
-# Try importing Pillow in case cwebp is not installed
-try:
-    from PIL import Image
-
-    HAS_PIL = True
-except ImportError:
-    HAS_PIL = False
-
-
-def check_cwebp():
-    """Check if the cwebp tool is available on the system path."""
-    return shutil.which("cwebp") is not None
+from PIL import Image
 
 
 def format_size(bytes_size):
@@ -32,27 +18,8 @@ def format_size(bytes_size):
     return f"{bytes_size:.2f} TB"
 
 
-def convert_with_cwebp(cwebp_path, input_path, output_path, lossless, quality):
-    """Convert PNG to WebP using cwebp command-line tool."""
-    cmd = [cwebp_path]
-    if lossless:
-        cmd.append("-lossless")
-    else:
-        cmd.extend(["-q", str(quality)])
-
-    cmd.extend([str(input_path), "-o", str(output_path)])
-
-    # Run silently
-    result = subprocess.run(cmd, capture_output=True, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.decode().strip())
-
-
-def convert_with_pil(input_path, output_path, lossless, quality):
-    """Convert PNG to WebP using Pillow library."""
-    if not HAS_PIL:
-        raise RuntimeError("Pillow is not installed.")
-
+def convert(input_path, output_path, lossless, quality):
+    """Convert PNG to WebP using Pillow."""
     with Image.open(input_path) as im:
         if lossless:
             im.save(output_path, "WEBP", lossless=True)
@@ -60,7 +27,7 @@ def convert_with_pil(input_path, output_path, lossless, quality):
             im.save(output_path, "WEBP", quality=quality)
 
 
-def process_file(input_path, lossless, quality, keep_original, dry_run, cwebp_path):
+def process_file(input_path, lossless, quality, keep_original, dry_run):
     """Process a single PNG file: convert and clean up."""
     input_path = Path(input_path).resolve()
     if not input_path.exists():
@@ -84,13 +51,7 @@ def process_file(input_path, lossless, quality, keep_original, dry_run, cwebp_pa
         }
 
     try:
-        if cwebp_path:
-            convert_with_cwebp(cwebp_path, input_path, output_path, lossless, quality)
-        elif HAS_PIL:
-            convert_with_pil(input_path, output_path, lossless, quality)
-        else:
-            print("[-] Error: Neither 'cwebp' nor 'Pillow' is available.")
-            sys.exit(1)
+        convert(input_path, output_path, lossless, quality)
 
         # Verify output file exists and has content
         if not output_path.exists() or output_path.stat().st_size == 0:
@@ -166,21 +127,7 @@ def main():
 
     args = parser.parse_args()
 
-    # 1. Determine conversion method
-    cwebp_path = shutil.which("cwebp")
-    if cwebp_path:
-        print(f"[*] Using 'cwebp' for conversion: {cwebp_path}")
-    elif HAS_PIL:
-        print("[*] Using Python 'Pillow' library for conversion.")
-    else:
-        print(
-            "[-] Error: To convert images, you need either the 'cwebp' command-line tool or the 'Pillow' Python package."
-        )
-        print("    To install cwebp on macOS:  brew install webp")
-        print("    To install Pillow:           pip install Pillow")
-        sys.exit(1)
-
-    # 2. Gather target paths
+    # 1. Gather target paths
     targets = args.paths
     if not targets:
         # Default to assets/emoji relative to project root
@@ -190,7 +137,7 @@ def main():
         else:
             targets = ["."]
 
-    # 3. Collect PNG files
+    # 2. Collect PNG files
     png_files = []
     for target in targets:
         target_path = Path(target).resolve()
@@ -215,7 +162,7 @@ def main():
     if args.dry_run:
         print("[!] Running in DRY-RUN mode. No files will be modified.")
 
-    # 4. Process files
+    # 3. Process files
     stats = {
         "total": 0,
         "success": 0,
@@ -233,7 +180,6 @@ def main():
             quality=args.quality,
             keep_original=args.keep,
             dry_run=args.dry_run,
-            cwebp_path=cwebp_path,
         )
         stats["total"] += 1
         if res:
@@ -243,7 +189,7 @@ def main():
             if res["cleaned"]:
                 stats["cleaned_count"] += 1
 
-    # 5. Output summary
+    # 4. Output summary
     print("\n" + "=" * 40)
     print(" CONVERSION SUMMARY")
     print("=" * 40)
