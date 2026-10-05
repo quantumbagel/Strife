@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import random
 import re
 import time
@@ -408,6 +407,69 @@ def _until_any_with_bots(session: Any) -> bool:
     )
 
 
+def _any_human_pending(session: Any, humans: list[FakeUser]) -> bool:
+    if session is None:
+        return False
+    return any(_pending_for_user(session, human.id) is not None for human in humans)
+
+
+def _progress_key(harness: BotHarness, thread_id: int) -> tuple[Any, ...]:
+    """Game-state token: log growth or a new pending window, not UI poll ticks."""
+    session = _game_session(harness, thread_id)
+    log_len = _log_len(harness, thread_id)
+    if session is None:
+        return (log_len, None)
+    pending = tuple(
+        (int(seat), str(getattr(pending, "until", "") or ""))
+        for seat, pending in sorted(session.pending.items())
+    )
+    return (log_len, pending)
+
+
+def _idle_wait_seconds(session: Any) -> float:
+    """One wall-clock slice for the next bot/timer — not a 0.1s poll quantum.
+
+    Mixed until=any windows sleep ``min(8, max(2, budget*0.2))`` in
+    ``strife/session/input.py`` before a bot contests (2s at the harness's 5s
+    turn timeout). Pending ``deadline_at`` covers AFK / discussion timeouts.
+    """
+    now = time.monotonic()
+    slices: list[float] = []
+    if session is not None:
+        for pending in session.pending.values():
+            deadline_at = getattr(pending, "deadline_at", None)
+            if deadline_at is not None:
+                slices.append(max(0.15, float(deadline_at) - now + 0.35))
+        if _until_any_with_bots(session):
+            slices.append(2.35)
+    if not slices:
+        return 1.0
+    return min(8.0, min(slices))
+
+
+async def _wait_for_progress(
+    harness: BotHarness,
+    thread_id: int,
+    before: tuple[Any, ...],
+    *,
+    timeout: float,
+) -> None:
+    """Block until log/pending changes or the session finalizes. Timeout is not failure."""
+    if timeout <= 0:
+        return
+
+    def _changed() -> bool:
+        if _progress_key(harness, thread_id) != before:
+            return True
+        session = _game_session(harness, thread_id)
+        return bool(session is not None and getattr(session, "_finalized", False))
+
+    try:
+        await harness.wait_for(_changed, timeout=timeout, message="driver idle")
+    except AssertionError:
+        return
+
+
 def _discussion_with_bots(harness: BotHarness, thread_id: int, session: Any) -> bool:
     """Skip human clicks while bots should contest an until=any discussion."""
     if session is None or not any(p.is_bot for p in session.players):
@@ -643,17 +705,23 @@ async def play_until_finished(
 ) -> int:
     """Click visible, non-destructive UI until the ``matches`` row leaves ``live``.
 
-    Each step gathers enabled buttons/selects from the public thread, the human's
+    Each pass gathers enabled buttons/selects from the public thread, the human's
     ephemerals in that thread, and their DMs. Skips meta controls (Forfeit, Leave,
     Rematch, …). Select values respect min/max. Modals are filled from their own
-    components. Idle stretches sleep so short test timers and bots can advance.
+    components.
+
+    Progress is a game-state change (match status, move log, pending window).
+    *budget_seconds* is the only time limit. *max_steps* counts committed UI
+    actions (button / slash), never idle polls while waiting for until=any bot
+    delays or turn timers. Idle stretches use ``wait_for`` on that state.
 
     When *prefer_progress* is true (the bot-friendly default), peek/query controls
     are skipped and pass/submit/bid are preferred so mixed human+bot tables finish
     instead of stalling on reveal-only clicks.
     """
-    deadline = time.monotonic() + budget_seconds
-    idle = 0
+    started_at = time.monotonic()
+    deadline = started_at + budget_seconds
+    actions = 0
     skip_ids: set[str] = set()
     skip_sources: set[str] = set()
     match = await harness.match_row(thread_id=thread_id)
@@ -662,16 +730,16 @@ async def play_until_finished(
     match_id = int(match["id"])
     game_key = str(match["game_key"])
 
-    for step in range(max_steps):
-        if time.monotonic() > deadline:
-            break
+    while time.monotonic() < deadline:
         row = await harness.match_row(match_id=match_id)
         if row is None:
             raise AssertionError(f"matches row {match_id} disappeared")
         if row["status"] != "live":
+            await harness.settle()
             return match_id
 
         session = _game_session(harness, thread_id)
+        progress_before = _progress_key(harness, thread_id)
         if game_key == "chess":
 
             async def _chess_pending() -> bool:
@@ -679,14 +747,12 @@ async def play_until_finished(
                 if live is None or live["status"] != "live":
                     return True
                 sess = _game_session(harness, thread_id)
-                return sess is not None and any(
-                    _pending_for_user(sess, human.id) is not None for human in humans
-                )
+                return _any_human_pending(sess, humans)
 
             try:
                 await harness.wait_for(
                     _chess_pending,
-                    timeout=12.0,
+                    timeout=min(12.0, max(0.05, deadline - time.monotonic())),
                     message="chess pending never appeared",
                 )
             except AssertionError:
@@ -694,7 +760,9 @@ async def play_until_finished(
             session = _game_session(harness, thread_id)
             row = await harness.match_row(match_id=match_id)
             if row is None or row["status"] != "live":
+                await harness.settle()
                 return match_id
+            progress_before = _progress_key(harness, thread_id)
 
         skip_discussion_pass = prefer_progress and _discussion_with_bots(
             harness, thread_id, session
@@ -763,6 +831,7 @@ async def play_until_finished(
             if not select_actions and not button_actions:
                 before = _log_len(harness, thread_id)
                 if await _try_slash_move(human, game_key, thread_id, rng):
+                    actions += 1
                     after = _log_len(harness, thread_id)
                     if after > before:
                         acted = True
@@ -802,6 +871,7 @@ async def play_until_finished(
                 before = _log_len(harness, thread_id)
                 try:
                     result = await human.click(message, custom_id=button.custom_id)
+                    actions += 1
                     await _submit_modal_if_any(human, result, rng)
                 except AssertionError:
                     continue
@@ -814,18 +884,28 @@ async def play_until_finished(
                     skip_ids.add(button.custom_id)
                     skip_sources.add(button.source)
 
-        if acted:
-            idle = 0
+        if acted or _progress_key(harness, thread_id) != progress_before:
             await harness.settle()
             continue
-        idle += 1
-        await asyncio.sleep(0.1 if idle < 8 else 0.25)
+        if actions >= max_steps:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await _wait_for_progress(
+            harness,
+            thread_id,
+            progress_before,
+            timeout=min(remaining, _idle_wait_seconds(session)),
+        )
 
     row = await harness.match_row(match_id=match_id)
     status = row["status"] if row is not None else "missing"
+    elapsed = time.monotonic() - started_at
     raise AssertionError(
         f"play_until_finished stuck: match {match_id} status={status!r} "
-        f"after {max_steps} steps / {budget_seconds:.0f}s budget\n"
+        f"after {elapsed:.1f}s ({actions} UI actions / {max_steps} cap, "
+        f"{budget_seconds:.0f}s budget)\n"
         f"{_dump_thread(harness, thread_id)}"
     )
 

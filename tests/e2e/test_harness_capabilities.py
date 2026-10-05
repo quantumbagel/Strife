@@ -347,21 +347,23 @@ async def test_start_and_play_until_finished(
     thread = await start_match(
         harness, game_key, creator=harness.alice, joiners=joiners, bots=n_bots
     )
+    # Wall-clock budgets only. Spyfall mixed tables sit in until=any windows
+    # while input.py delays bots (~2s at the harness 5s turn timeout) and the
+    # discussion timer can run the full 5s; do not cap those waits with steps.
     if game_key == "chess":
-        budget, steps = 180.0, 600
+        budget = 180.0
     elif game_key == "spyfall":
-        budget, steps = 60.0, 200
+        budget = 90.0
     elif game_key == "coup":
-        budget, steps = 45.0, 300
+        budget = 45.0
     else:
-        budget, steps = 28.0, 200
+        budget = 28.0
     match_id = await play_until_finished(
         harness,
         thread_id=thread.id,
         humans=humans,
         rng=random.Random(game_key),
         budget_seconds=budget,
-        max_steps=steps,
     )
     row = await harness.match_row(match_id=match_id)
     assert row is not None
