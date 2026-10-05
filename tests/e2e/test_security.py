@@ -9,9 +9,7 @@ import pytest
 from strife.commands.autocomplete import NOTICE_PREFIX
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
-from tests.harness.fake_discord import InteractionResult, StoredChannel
 from tests.harness.render import buttons, text, tile_button
-from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
 
@@ -30,13 +28,6 @@ def _board_in_thread(harness: BotHarness, thread_id: int) -> dict[str, Any]:
         if len(tiles) == 9:
             return message
     raise AssertionError(f"no 3x3 board in thread {thread_id}")
-
-
-def _visible(user: FakeUser, result: InteractionResult) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    if not payloads:
-        payloads = list(user.ephemerals())
-    return "\n".join(text(p) for p in payloads)
 
 
 async def _wait_resumed_board(
@@ -143,25 +134,6 @@ async def _play_tictactoe_win(harness: BotHarness, thread_id: int) -> dict[str, 
     return row
 
 
-def _ensure_dm_channel(harness: BotHarness, user: FakeUser) -> int:
-    fake = harness.discord
-    existing = fake.dms.get(user.id)
-    if existing is not None:
-        return existing
-    channel = StoredChannel(
-        id=fake.ids.next(),
-        guild_id=None,
-        name="",
-        type=1,
-        recipient_id=user.id,
-    )
-    fake.channels[channel.id] = channel
-    fake.dms[user.id] = channel.id
-    if fake.bot is not None:
-        fake.bot._connection.parse_channel_create(channel.payload(fake))
-    return channel.id
-
-
 async def test_tampered_and_wrong_key_custom_ids_rejected(
     harness: BotHarness,
 ) -> None:
@@ -182,7 +154,7 @@ async def test_tampered_and_wrong_key_custom_ids_rejected(
     for label, forged in tampers.items():
         assert forged != real.custom_id, label
         result = await harness.alice.click_custom_id(board, forged)
-        blob = _visible(harness.alice, result)
+        blob = result.text()
         assert harness.shows(blob, "common.button_expired"), (
             f"{label}: expected expired notice, got:\n{blob}"
         )
@@ -193,7 +165,7 @@ async def test_tampered_and_wrong_key_custom_ids_rejected(
     await harness.restart(signing_key="old-deploy-signing-key")
     board = await _wait_resumed_board(harness, thread.id, before["board_id"])
     result = await harness.alice.click_custom_id(board, old_id)
-    blob = _visible(harness.alice, result)
+    blob = result.text()
     assert harness.shows(blob, "common.button_expired"), (
         f"old deploy signing key: expected expired notice, got:\n{blob}"
     )
@@ -229,7 +201,7 @@ async def test_custom_id_copied_onto_other_match_is_rejected(
     result = await harness.carol.click_custom_id(
         board_b, stolen.custom_id, channel_id=thread_b.id
     )
-    blob = _visible(harness.carol, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.not_a_player") or harness.shows(
         blob, "common.button_expired"
     ), blob
@@ -257,7 +229,7 @@ async def test_signed_custom_id_only_acts_on_its_own_match(
     result = await harness.alice.click_custom_id(
         board_b, stolen.custom_id, channel_id=thread_b.id
     )
-    blob = _visible(harness.alice, result)
+    blob = result.text()
     after_a = await _match_fingerprint(harness, thread_a.id)
     after_b = await _match_fingerprint(harness, thread_b.id)
     assert after_b["status"] == before_b["status"]
@@ -285,7 +257,7 @@ async def test_signed_custom_id_only_acts_on_its_own_match(
     outsider = await harness.carol.click_custom_id(
         board_a, stolen.custom_id, channel_id=thread_a.id
     )
-    outsider_blob = _visible(harness.carol, outsider)
+    outsider_blob = outsider.text()
     assert harness.shows(outsider_blob, "errors.not_a_player") or harness.shows(
         outsider_blob, "common.button_expired"
     ), outsider_blob
@@ -314,7 +286,7 @@ async def test_non_player_and_non_creator_actions_rejected(
     lobby_id = int(lobby["id"])
 
     result = await harness.carol.click(lobby, source="settings")
-    blob = _visible(harness.carol, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.not_in_lobby"), blob
     lobby = harness.discord.get_message(lobby_id)
     assert lobby is not None
@@ -330,7 +302,7 @@ async def test_non_player_and_non_creator_actions_rejected(
     end_btn = next((b for b in buttons(settings_view) if b.source == "end"), None)
     assert end_btn is not None and end_btn.custom_id, text(settings_view)
     result = await harness.bob.click_custom_id(settings_view, end_btn.custom_id)
-    blob = _visible(harness.bob, result)
+    blob = result.text()
     assert harness.shows(blob, "lobby.creator_only"), blob
     lobby = harness.discord.get_message(lobby_id)
     assert lobby is not None
@@ -340,7 +312,7 @@ async def test_non_player_and_non_creator_actions_rejected(
     kick = await harness.bob.slash(
         "strife", subcommand="lobby kick", user=str(harness.alice.id)
     )
-    blob = _visible(harness.bob, kick)
+    blob = kick.text()
     assert harness.shows(blob, "lobby.creator_only"), blob
     lobby = harness.discord.get_message(lobby_id)
     assert lobby is not None
@@ -356,13 +328,15 @@ async def test_non_player_and_non_creator_actions_rejected(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="game thread was not created after both players readied",
     )
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
+    thread = harness.thread_for(
+        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
+    )
     before = await _match_fingerprint(harness, thread.id)
     board = harness.discord.get_message(before["board_id"])
     assert board is not None
     tile = tile_button(board, 0, 0)
     result = await harness.carol.click(board, custom_id=tile.custom_id)
-    blob = _visible(harness.carol, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.not_a_player"), blob
     after = await _match_fingerprint(harness, thread.id)
     assert after == before
@@ -400,7 +374,7 @@ async def test_cross_guild_replay_profile_and_replay_owner_binding(
     )
     assert next_btn is not None, "\n".join(text(p) for p in replay_payloads)
     hijack = await harness.bob.click_custom_id(replay_msg, next_btn.custom_id)
-    blob = _visible(harness.bob, hijack)
+    blob = hijack.text()
     assert harness.shows(blob, "common.replay_owner_only"), blob
     alice_replay = harness.discord.get_message(int(replay_msg["id"]))
     assert alice_replay is not None
@@ -410,7 +384,7 @@ async def test_cross_guild_replay_profile_and_replay_owner_binding(
     home_profile = await harness.alice.slash(
         "strife", subcommand="profile", channel=harness.games_channel_id
     )
-    home_blob = _visible(harness.alice, home_profile)
+    home_blob = home_profile.text()
     assert harness.shows(home_blob, "profile.stats")
     assert harness.shows(home_blob, "profile.stats_sub", played="1")
 
@@ -421,7 +395,7 @@ async def test_cross_guild_replay_profile_and_replay_owner_binding(
         match=code,
         channel=other.games_channel_id,
     )
-    away_blob = _visible(harness.alice, away_replay)
+    away_blob = away_replay.text()
     assert harness.shows(away_blob, "common.match_not_found"), away_blob
     assert code not in away_blob
 
@@ -437,7 +411,7 @@ async def test_cross_guild_replay_profile_and_replay_owner_binding(
     away_profile = await harness.alice.slash(
         "strife", subcommand="profile", channel=other.games_channel_id
     )
-    profile_blob = _visible(harness.alice, away_profile)
+    profile_blob = away_profile.text()
     assert code not in profile_blob, profile_blob
     assert harness.shows(profile_blob, "profile.no_matches"), profile_blob
 
@@ -483,9 +457,9 @@ async def test_owner_only_admin_text_commands_refused_for_non_owners(
 
 
 async def test_guild_only_slash_in_dm_is_rejected(harness: BotHarness) -> None:
-    dm_id = _ensure_dm_channel(harness, harness.alice)
+    dm_id = harness.ensure_dm_channel(harness.alice)
     result = await harness.alice.slash("play", game="tictactoe", channel=dm_id)
-    blob = _visible(harness.alice, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.guild_only"), blob
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
     assert harness.discord.newest_thread(harness.games_channel_id) is None
@@ -510,7 +484,7 @@ async def test_autocomplete_notice_submitted_as_value_does_not_run_command(
     result = await harness.alice.slash(
         "strife", subcommand="replay", match=value, channel=harness.games_channel_id
     )
-    blob = _visible(harness.alice, result)
+    blob = result.text()
     assert harness.shows(blob, "autocomplete.no_completed_matches"), blob
     assert not harness.shows(blob, "common.match_not_found")
     assert not harness.shows(blob, "replay.action_label")

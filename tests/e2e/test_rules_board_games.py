@@ -13,12 +13,21 @@ from typing import Any
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import play_until_finished, start_match
+from tests.harness.driver import (
+    click_tile,
+    open_settings,
+    open_settings_tab,
+    play_until_finished,
+    start_match,
+)
 from tests.harness.fake_discord import InteractionResult
 from tests.harness.render import (
+    all_public_text,
     buttons,
     describe,
+    find_board,
     find_message,
+    private_blob,
     selects,
     text,
     tile_button,
@@ -304,16 +313,6 @@ _ROLE_MARKERS = (
 _MAFIA_NIGHT = frozenset({"kill", "protect", "investigate"})
 
 
-def _blob(user: FakeUser, result: InteractionResult) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    payloads.extend(user.ephemerals())
-    return "\n".join(text(p) for p in payloads if p)
-
-
-def _thread_text(harness: BotHarness, thread_id: int) -> str:
-    return "\n".join(text(m) for m in harness.thread_messages(thread_id))
-
-
 def _to_act(harness: BotHarness, thread_id: int, humans: list[FakeUser]) -> FakeUser:
     for message in reversed(harness.thread_messages(thread_id)):
         blob = text(message)
@@ -326,7 +325,7 @@ def _to_act(harness: BotHarness, thread_id: int, humans: list[FakeUser]) -> Fake
             ):
                 return human
     raise AssertionError(
-        f"no current actor in thread:\n{_thread_text(harness, thread_id)[-2000:]}"
+        f"no current actor in thread:\n{all_public_text(harness, thread_id)[-2000:]}"
     )
 
 
@@ -347,14 +346,6 @@ def _msg_with_source(
         f"no control source={source!r}\n"
         + "\n---\n".join(describe(m) for m in messages[-6:])
     )
-
-
-def _ttt_board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
-    for message in reversed(harness.thread_messages(thread_id)):
-        tiles = [b for b in buttons(message) if (b.source or "").startswith("tile_")]
-        if len(tiles) == 9:
-            return message
-    raise AssertionError(f"no tic-tac-toe board in thread {thread_id}")
 
 
 def _c4_board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
@@ -381,16 +372,6 @@ def _ld_board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
     return _msg_with_source(harness.thread_messages(thread_id), "bid")
 
 
-async def _click_tile(
-    harness: BotHarness, user: FakeUser, board: dict[str, Any], col: int, row: int
-) -> dict[str, Any]:
-    tile = tile_button(board, col, row)
-    await user.click(board, custom_id=tile.custom_id)
-    updated = harness.discord.get_message(int(board["id"]))
-    assert updated is not None
-    return updated
-
-
 async def _drop_col(
     harness: BotHarness, user: FakeUser, board: dict[str, Any], col: int
 ) -> dict[str, Any]:
@@ -400,35 +381,10 @@ async def _drop_col(
     return updated
 
 
-async def _wait_status(
-    harness: BotHarness, match_id: int, *statuses: str, timeout: float = 8.0
-) -> Any:
-    async def _done() -> bool:
-        row = await harness.match_row(match_id=match_id)
-        return row is not None and row["status"] in statuses
-
-    await harness.wait_for(
-        _done, timeout=timeout, message=f"match {match_id} never reached {statuses}"
-    )
-    return await harness.match_row(match_id=match_id)
-
-
-async def _player_results(harness: BotHarness, match_id: int) -> dict[int, str]:
-    rows = await harness.db.fetch(
-        "SELECT user_id, result FROM match_players WHERE match_id = $1 AND user_id IS NOT NULL",
-        match_id,
-    )
-    return {int(r["user_id"]): str(r["result"]) for r in rows}
-
-
 def _outcome_reason(row: Any) -> str:
     outcome = row["outcome"] or {}
     summary = outcome.get("summary") or outcome
     return str(summary.get("reason") or "")
-
-
-def _private_blob(user: FakeUser) -> str:
-    return "\n".join(text(m) for m in (*user.dms(), *user.ephemerals()))
 
 
 def _role_from_private(blob: str) -> str | None:
@@ -446,12 +402,12 @@ async def _play_ttt(
     humans: list[FakeUser] | None = None,
 ) -> dict[str, Any]:
     players = humans or [harness.alice, harness.bob]
-    board = _ttt_board(harness, thread_id)
+    board = find_board(harness, thread_id, source_prefix="tile_", count=9)
     first = _to_act(harness, thread_id, players)
     second = next(h for h in players if h.id != first.id)
     actors = (first, second)
     for i, (col, row) in enumerate(moves):
-        board = await _click_tile(harness, actors[i % 2], board, col, row)
+        board = await click_tile(actors[i % 2], board, col, row)
     return board
 
 
@@ -550,7 +506,7 @@ async def _mafia_roles(harness: BotHarness, humans: list[FakeUser]) -> dict[int,
     async def _ready() -> dict[int, str] | None:
         found: dict[int, str] = {}
         for human in humans:
-            role = _role_from_private(_private_blob(human))
+            role = _role_from_private(private_blob(human))
             if role:
                 found[human.id] = role
         return found if len(found) == len(humans) else None
@@ -623,14 +579,8 @@ async def _mafia_vote(user: FakeUser, thread_id: int, target: FakeUser | str) ->
 async def _set_clock_minutes(
     creator: FakeUser, lobby: dict[str, Any], minutes: int
 ) -> None:
-    result = await creator.click(lobby, label="Settings")
-    view = result.message or (result.followups[-1] if result.followups else None)
-    assert view is not None
-    view = creator.harness.discord.get_message(int(view["id"])) or view
-    if any((b.label or "") == "Rules" and not b.disabled for b in buttons(view)):
-        result = await creator.click(view, label="Rules")
-        view = result.message or view
-        view = creator.harness.discord.get_message(int(view["id"])) or view
+    view = await open_settings(creator, lobby)
+    view = await open_settings_tab(creator, view, "rules")
     target = None
     for button in buttons(view):
         if button.disabled or not button.custom_id:
@@ -664,12 +614,12 @@ async def test_tictactoe_every_win_line_and_draw(harness: BotHarness) -> None:
         await _play_ttt(harness, thread.id, moves, humans)
         row = await harness.match_row(thread_id=thread.id)
         assert row is not None
-        finished = await _wait_status(harness, int(row["id"]), "completed")
-        results = await _player_results(harness, int(finished["id"]))
+        finished = await harness.wait_status(int(row["id"]), "completed")
+        results = await harness.player_results(int(finished["id"]))
         assert results[first.id] == "win", name
         other = next(h for h in humans if h.id != first.id)
         assert results[other.id] == "loss", name
-        blob = _thread_text(harness, thread.id)
+        blob = all_public_text(harness, thread.id)
         assert "won" in blob.lower(), blob
 
     thread = await start_match(
@@ -678,13 +628,13 @@ async def test_tictactoe_every_win_line_and_draw(harness: BotHarness) -> None:
     board = await _play_ttt(harness, thread.id, _TTT_DRAW, humans)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
-    results = await _player_results(harness, int(finished["id"]))
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "draw"
     assert results[harness.bob.id] == "draw"
     assert (
         "draw" in text(board).lower()
-        or "draw" in _thread_text(harness, thread.id).lower()
+        or "draw" in all_public_text(harness, thread.id).lower()
     )
 
 
@@ -696,12 +646,12 @@ async def test_tictactoe_creator_moves_first_and_occupied_tiles_lock(
     )
     first = _to_act(harness, thread.id, [harness.alice, harness.bob])
     assert first.id == harness.alice.id
-    board = _ttt_board(harness, thread.id)
-    board = await _click_tile(harness, harness.alice, board, 0, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    board = await click_tile(harness.alice, board, 0, 0)
     occupied = tile_button(board, 0, 0)
     assert occupied.disabled
     denied = await harness.alice.click(board, source="tile_11")
-    assert harness.t("common.cannot_act") in _blob(harness.alice, denied)
+    assert harness.t("common.cannot_act") in denied.text()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     tiles = [
@@ -724,8 +674,8 @@ async def test_tictactoe_first_move_random_still_plays(boot) -> None:
     await _play_ttt(harness, thread.id, _TTT_WIN_LINES[0][1], humans)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
-    results = await _player_results(harness, int(finished["id"]))
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    results = await harness.player_results(int(finished["id"]))
     assert results[first.id] == "win"
     settings = finished["settings"] or {}
     assert settings.get("first_move") == "random"
@@ -744,16 +694,10 @@ async def test_tictactoe_bots_play_legal_tiles_to_a_result(harness: BotHarness) 
         )
         lobby = find_message(
             harness.discord.messages_in(harness.games_channel_id),
-            button_label="Join",
+            source="join",
         )
-        result = await harness.alice.click(lobby, label="Settings")
-        view = result.message or (result.followups[-1] if result.followups else None)
-        assert view is not None
-        view = harness.discord.get_message(int(view["id"])) or view
-        if any((b.label or "") == "General" and not b.disabled for b in buttons(view)):
-            result = await harness.alice.click(view, label="General")
-            view = result.message or view
-            view = harness.discord.get_message(int(view["id"])) or view
+        view = await open_settings(harness.alice, lobby)
+        view = await open_settings_tab(harness.alice, view, "general")
         bot_sel = next(
             (
                 s
@@ -773,7 +717,7 @@ async def test_tictactoe_bots_play_legal_tiles_to_a_result(harness: BotHarness) 
         )
         await harness.alice.select(view, [value], custom_id=bot_sel.custom_id)
         lobby = harness.discord.get_message(int(lobby["id"])) or lobby
-        await harness.alice.click(lobby, label="Ready")
+        await harness.alice.click(lobby, source="ready")
         await harness.wait_for(
             lambda seen=before: any(
                 ch.id not in seen
@@ -796,7 +740,7 @@ async def test_tictactoe_bots_play_legal_tiles_to_a_result(harness: BotHarness) 
         finished = await harness.match_row(match_id=match_id)
         assert finished is not None
         assert finished["status"] == "completed"
-        results = await _player_results(harness, match_id)
+        results = await harness.player_results(match_id)
         assert results[harness.alice.id] in {"win", "loss", "draw"}
         tile_moves = [
             m
@@ -847,12 +791,12 @@ async def test_connect_four_wins_and_full_board_draw(harness: BotHarness) -> Non
         await _play_c4(harness, thread.id, cols)
         row = await harness.match_row(thread_id=thread.id)
         assert row is not None
-        finished = await _wait_status(harness, int(row["id"]), "completed")
-        results = await _player_results(harness, int(finished["id"]))
+        finished = await harness.wait_status(int(row["id"]), "completed")
+        results = await harness.player_results(int(finished["id"]))
         assert results[first.id] == "win", name
         other = next(h for h in humans if h.id != first.id)
         assert results[other.id] == "loss", name
-        assert "won" in _thread_text(harness, thread.id).lower(), name
+        assert "won" in all_public_text(harness, thread.id).lower(), name
 
     thread = await start_match(
         harness, "connect_four", creator=harness.alice, joiners=[harness.bob]
@@ -860,11 +804,11 @@ async def test_connect_four_wins_and_full_board_draw(harness: BotHarness) -> Non
     await _play_c4(harness, thread.id, _C4_DRAW)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
-    results = await _player_results(harness, int(finished["id"]))
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "draw"
     assert results[harness.bob.id] == "draw"
-    assert "draw" in _thread_text(harness, thread.id).lower()
+    assert "draw" in all_public_text(harness, thread.id).lower()
 
 
 async def test_connect_four_easy_bot_drops_legal_columns(harness: BotHarness) -> None:
@@ -911,7 +855,7 @@ async def test_chess_legal_illegal_san_uci_and_board_png(harness: BotHarness) ->
     assert any(n.startswith("board_") and n.endswith(".png") for n in names), names
 
     submitted = await _chess_move(harness.alice, thread.id, "e2e4")
-    assert harness.t("game.move_submitted") in _blob(harness.alice, submitted)
+    assert harness.t("game.move_submitted") in submitted.text()
     await _chess_move(harness.bob, thread.id, "e5")
     await _chess_move(harness.alice, thread.id, "nf3")
     await _chess_move(harness.bob, thread.id, "Nc6")
@@ -927,13 +871,13 @@ async def test_chess_legal_illegal_san_uci_and_board_png(harness: BotHarness) ->
 
     await _chess_move(harness.alice, thread.id, "e5")
     await harness.wait_for(
-        lambda: "illegal" in _thread_text(harness, thread.id).lower(),
+        lambda: "illegal" in all_public_text(harness, thread.id).lower(),
         message="illegal move never appeared on the chess board",
     )
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None and live["status"] == "live"
     off_turn = await _chess_move(harness.bob, thread.id, "a5")
-    assert harness.t("common.cannot_act") in _blob(harness.bob, off_turn)
+    assert harness.t("common.cannot_act") in off_turn.text()
 
 
 async def test_chess_check_checkmate_and_creator_black(harness: BotHarness) -> None:
@@ -950,13 +894,13 @@ async def test_chess_check_checkmate_and_creator_black(harness: BotHarness) -> N
         harness, thread.id, _CHESS_CHECK, white=white, black=harness.alice
     )
     await harness.wait_for(
-        lambda: "in check" in _thread_text(harness, thread.id).lower(),
+        lambda: "in check" in all_public_text(harness, thread.id).lower(),
         message="check never appeared after Qh5",
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
-    await _wait_status(harness, int(row["id"]), "abandoned", "completed")
+    await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
         harness,
@@ -968,12 +912,12 @@ async def test_chess_check_checkmate_and_creator_black(harness: BotHarness) -> N
     await _play_chess(harness, thread.id, _CHESS_FOOLS)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
+    finished = await harness.wait_status(int(row["id"]), "completed")
     assert "checkmate" in _outcome_reason(finished)
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.bob.id] == "win"
     assert results[harness.alice.id] == "loss"
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.t("lobby.game_finished") in blob
 
 
@@ -986,12 +930,12 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
         settings={"color": "white"},
     )
     await _play_chess(harness, thread.id, _CHESS_CASTLE_K)
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert "illegal" not in blob.lower()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
-    await _wait_status(harness, int(row["id"]), "abandoned", "completed")
+    await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
         harness,
@@ -1001,11 +945,11 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
         settings={"color": "white"},
     )
     await _play_chess(harness, thread.id, _CHESS_CASTLE_Q)
-    assert "illegal" not in _thread_text(harness, thread.id).lower()
+    assert "illegal" not in all_public_text(harness, thread.id).lower()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
-    await _wait_status(harness, int(row["id"]), "abandoned", "completed")
+    await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
         harness,
@@ -1015,11 +959,11 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
         settings={"color": "white"},
     )
     await _play_chess(harness, thread.id, _CHESS_EP)
-    assert "illegal" not in _thread_text(harness, thread.id).lower()
+    assert "illegal" not in all_public_text(harness, thread.id).lower()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
-    await _wait_status(harness, int(row["id"]), "abandoned", "completed")
+    await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
         harness,
@@ -1031,7 +975,7 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
     await _play_chess(harness, thread.id, _CHESS_PROMO[:-1])
     await _chess_move(harness.alice, thread.id, "b7b8")
     await harness.wait_for(
-        lambda: "illegal" in _thread_text(harness, thread.id).lower(),
+        lambda: "illegal" in all_public_text(harness, thread.id).lower(),
         message="promotion without a piece was accepted",
     )
     live = await harness.match_row(thread_id=thread.id)
@@ -1039,7 +983,7 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
     await _chess_move(harness.alice, thread.id, "b8=Q")
 
     def _promoted() -> bool:
-        blob = _thread_text(harness, thread.id)
+        blob = "\n".join(text(m) for m in harness.thread_messages(thread.id))
         return "illegal" not in blob.lower() and harness.bob.mention in blob
 
     await harness.wait_for(_promoted, message="promotion queen was not applied")
@@ -1060,9 +1004,9 @@ async def test_chess_stalemate_threefold_fifty_insufficient(
     await _play_chess(harness, thread.id, _CHESS_STALE)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
+    finished = await harness.wait_status(int(row["id"]), "completed")
     assert "stalemate" in _outcome_reason(finished)
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "draw"
     assert results[harness.bob.id] == "draw"
 
@@ -1076,9 +1020,9 @@ async def test_chess_stalemate_threefold_fifty_insufficient(
     await _play_chess(harness, thread.id, _CHESS_THREEFOLD)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
+    finished = await harness.wait_status(int(row["id"]), "completed")
     assert "threefold" in _outcome_reason(finished)
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert set(results.values()) == {"draw"}
 
     thread = await start_match(
@@ -1091,9 +1035,9 @@ async def test_chess_stalemate_threefold_fifty_insufficient(
     await _play_chess(harness, thread.id, _CHESS_KK)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed", timeout=12.0)
+    finished = await harness.wait_status(int(row["id"]), "completed", timeout=12.0)
     assert "insufficient" in _outcome_reason(finished)
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert set(results.values()) == {"draw"}
 
 
@@ -1109,9 +1053,9 @@ async def test_chess_fifty_move_draw(harness: BotHarness) -> None:
     await _play_chess(harness, thread.id, _CHESS_FIFTY)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed", timeout=15.0)
+    finished = await harness.wait_status(int(row["id"]), "completed", timeout=15.0)
     assert "fifty" in _outcome_reason(finished)
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert set(results.values()) == {"draw"}
 
 
@@ -1119,20 +1063,14 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     await harness.alice.slash("play", game="chess", channel=harness.games_channel_id)
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby = harness.discord.get_message(int(lobby["id"]))
     assert lobby is not None
     await _set_clock_minutes(harness.alice, lobby, 1)
-    result = await harness.alice.click(lobby, label="Settings")
-    view = result.message or (result.followups[-1] if result.followups else None)
-    assert view is not None
-    view = harness.discord.get_message(int(view["id"])) or view
-    if any((b.label or "") == "Rules" and not b.disabled for b in buttons(view)):
-        result = await harness.alice.click(view, label="Rules")
-        view = result.message or view
-        view = harness.discord.get_message(int(view["id"])) or view
+    view = await open_settings(harness.alice, lobby)
+    view = await open_settings_tab(harness.alice, view, "rules")
     for sel in selects(view):
         if sel.disabled or not sel.options:
             continue
@@ -1141,9 +1079,9 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
                 await harness.alice.select(view, [value], custom_id=sel.custom_id)
                 break
     lobby = harness.discord.get_message(int(lobby["id"])) or lobby
-    await harness.alice.click(lobby, label="Ready")
+    await harness.alice.click(lobby, source="ready")
     lobby = harness.discord.get_message(int(lobby["id"])) or lobby
-    await harness.bob.click(lobby, label="Ready")
+    await harness.bob.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="clocked chess thread missing",
@@ -1151,10 +1089,10 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     thread = harness.discord.newest_thread(harness.games_channel_id)
     assert thread is not None
     await harness.wait_for(
-        lambda: "01:00" in _thread_text(harness, thread.id),
+        lambda: "01:00" in all_public_text(harness, thread.id),
         message="chess clocks never rendered",
     )
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert "clock" in blob.casefold()
     await _chess_move(harness.alice, thread.id, "e4")
     row = await harness.match_row(thread_id=thread.id)
@@ -1164,9 +1102,9 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     denied = await harness.alice.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    assert harness.t("match.forfeited") in _blob(harness.alice, denied)
-    finished = await _wait_status(harness, int(row["id"]), "abandoned", "completed")
-    results = await _player_results(harness, int(finished["id"]))
+    assert harness.t("match.forfeited") in denied.text()
+    finished = await harness.wait_status(int(row["id"]), "abandoned")
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "loss"
     assert results[harness.bob.id] == "win"
 
@@ -1177,14 +1115,14 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
         joiners=[harness.bob],
         settings={"variant": "crazyhouse", "color": "white"},
     )
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert "pocket" in blob.casefold()
     await _chess_move(harness.alice, thread.id, "e4")
-    assert "illegal" not in _thread_text(harness, thread.id).lower()
+    assert "illegal" not in all_public_text(harness, thread.id).lower()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
-    await _wait_status(harness, int(row["id"]), "abandoned", "completed")
+    await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
         harness,
@@ -1196,10 +1134,10 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     await _play_chess(harness, thread.id, _CHESS_KOTH)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await _wait_status(harness, int(row["id"]), "completed")
+    finished = await harness.wait_status(int(row["id"]), "completed")
     reason = _outcome_reason(finished)
     assert "hill" in reason
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "win"
 
 
@@ -1239,16 +1177,16 @@ async def test_liars_dice_truthful_bid_then_false_call_eliminates_challenger(
     await _ld_challenge(other, thread.id)
     await harness.wait_for(
         lambda: (
-            "actual" in _thread_text(harness, thread.id).lower()
-            or "revealed" in _thread_text(harness, thread.id).lower()
+            "actual" in all_public_text(harness, thread.id).lower()
+            or "revealed" in all_public_text(harness, thread.id).lower()
         ),
         message="truthful bid was never resolved",
     )
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert other.mention in blob
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None
-    assert live["status"] in {"live", "completed"}
+    assert live["status"] == "live"
 
 
 async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
@@ -1278,15 +1216,15 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
     assert any(v == "1" or lab.endswith("1") for lab, v in values.options)
     peek_board = _msg_with_source(harness.alice.visible_messages(thread.id), "peek")
     peek = await harness.alice.click(peek_board, source="peek")
-    assert "dice" in _blob(harness.alice, peek).lower()
+    assert "dice" in peek.text().lower()
 
     actor = _to_act(harness, thread.id, humans)
     board = _ld_board(harness, thread.id)
     await actor.click(board, source="bid")
     await harness.wait_for(
         lambda: (
-            "choose" in _thread_text(harness, thread.id).lower()
-            or "quantity" in _thread_text(harness, thread.id).lower()
+            "choose" in all_public_text(harness, thread.id).lower()
+            or "quantity" in all_public_text(harness, thread.id).lower()
         ),
         message="empty bid never prompted for quantity/value",
     )
@@ -1317,8 +1255,8 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
         board = harness.discord.get_message(int(board["id"])) or board
         await raiser.click(board, source="bid")
         assert (
-            "higher" in _thread_text(harness, thread.id).lower()
-            or "bid" in _thread_text(harness, thread.id).lower()
+            "higher" in all_public_text(harness, thread.id).lower()
+            or "bid" in all_public_text(harness, thread.id).lower()
         )
 
     challenger = _to_act(harness, thread.id, humans)
@@ -1327,10 +1265,10 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
     await _ld_challenge(challenger, thread.id)
     await harness.wait_for(
         lambda: (
-            "actual" in _thread_text(harness, thread.id).lower()
-            or "eliminat" in _thread_text(harness, thread.id).lower()
-            or "lose" in _thread_text(harness, thread.id).lower()
-            or "loses" in _thread_text(harness, thread.id).lower()
+            "actual" in all_public_text(harness, thread.id).lower()
+            or "eliminat" in all_public_text(harness, thread.id).lower()
+            or "lose" in all_public_text(harness, thread.id).lower()
+            or "loses" in all_public_text(harness, thread.id).lower()
         ),
         message="lie was never resolved",
     )
@@ -1373,11 +1311,11 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
     finished = await harness.match_row(thread_id=thread.id)
     assert finished is not None
     if finished["status"] == "live":
-        await _wait_status(harness, int(finished["id"]), "completed", timeout=12.0)
+        await harness.wait_status(int(finished["id"]), "completed", timeout=12.0)
         finished = await harness.match_row(match_id=int(finished["id"]))
     assert finished is not None
     assert finished["status"] == "completed"
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert set(results.values()) == {"win", "loss"}
     winners = [uid for uid, res in results.items() if res == "win"]
     assert len(winners) == 1
@@ -1415,7 +1353,7 @@ async def test_liars_dice_max_bid_forces_liar_call(harness: BotHarness) -> None:
     caller = _to_act(harness, thread.id, humans)
     await caller.click(board, source="challenge")
     await harness.wait_for(
-        lambda: "actual" in _thread_text(harness, thread.id).lower(),
+        lambda: "actual" in all_public_text(harness, thread.id).lower(),
         message="max bid was never called",
     )
     live = await harness.match_row(thread_id=thread.id)
@@ -1479,7 +1417,7 @@ async def test_mafia_doctor_save_detective_result_and_town_lynch(boot) -> None:
     await _mafia_night(detective, thread.id, "investigate", mafia)
 
     await harness.wait_for(
-        lambda: "mafia" in _private_blob(detective).lower(),
+        lambda: "mafia" in private_blob(detective).lower(),
         timeout=8.0,
         message="detective never received an alignment",
     )
@@ -1503,7 +1441,7 @@ async def test_mafia_doctor_save_detective_result_and_town_lynch(boot) -> None:
         await _mafia_vote(human, thread.id, mafia)
 
     await harness.wait_for(
-        lambda: "town wins" in _thread_text(harness, thread.id).lower(),
+        lambda: "town wins" in all_public_text(harness, thread.id).lower(),
         timeout=25.0,
         message="town never won after lynching mafia",
     )
@@ -1512,7 +1450,7 @@ async def test_mafia_doctor_save_detective_result_and_town_lynch(boot) -> None:
     assert finished["status"] == "completed", finished["status"]
     summary = (finished["outcome"] or {}).get("summary") or {}
     assert summary.get("winning_faction") == "town"
-    results = await _player_results(harness, int(finished["id"]))
+    results = await harness.player_results(int(finished["id"]))
     assert results[mafia.id] == "loss"
     town = [h for h in humans if roles[h.id] != "mafia"]
     assert all(results[h.id] == "win" for h in town)
@@ -1551,7 +1489,7 @@ async def test_mafia_kill_tie_skip_plurality_and_mafia_win(boot) -> None:
         ),
         message="day vote never opened after the kill",
     )
-    assert victim.mention in _thread_text(harness, thread.id)
+    assert victim.mention in all_public_text(harness, thread.id)
     alive = [h for h in humans if h.id != victim.id]
     await _mafia_vote(alive[0], thread.id, alive[1])
     await _mafia_vote(alive[1], thread.id, alive[0])
@@ -1572,7 +1510,7 @@ async def test_mafia_kill_tie_skip_plurality_and_mafia_win(boot) -> None:
     assert live is not None and live["status"] == "live"
     await _mafia_night(mafia, thread.id, "kill", town[1])
     await harness.wait_for(
-        lambda: "mafia wins" in _thread_text(harness, thread.id).lower(),
+        lambda: "mafia wins" in all_public_text(harness, thread.id).lower(),
         timeout=25.0,
         message="mafia never won on night-2 parity",
     )
@@ -1598,7 +1536,7 @@ async def test_mafia_kill_tie_skip_plurality_and_mafia_win(boot) -> None:
     for voter in alive:
         await _mafia_vote(voter, thread.id, goat)
     await harness.wait_for(
-        lambda: "mafia wins" in _thread_text(harness, thread.id).lower(),
+        lambda: "mafia wins" in all_public_text(harness, thread.id).lower(),
         timeout=25.0,
         message="mafia never won after plurality lynch",
     )
@@ -1650,8 +1588,7 @@ async def test_mafia_count_setting_seats_two_mafia(harness: BotHarness) -> None:
     peek_board = _msg_with_source(harness.alice.visible_messages(thread.id), "peek")
     peek = await harness.alice.click(peek_board, source="peek")
     assert (
-        roles[harness.alice.id].title() in _blob(harness.alice, peek)
-        or "role" in _blob(harness.alice, peek).lower()
+        roles[harness.alice.id].title() in peek.text() or "role" in peek.text().lower()
     )
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None and live["status"] == "live"

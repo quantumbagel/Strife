@@ -10,10 +10,21 @@ from typing import Any
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import is_finished_status, play_until_finished, start_match
-from tests.harness.fake_discord import InteractionResult
-from tests.harness.render import buttons, selects, text, tile_button
-from tests.harness.users import FakeUser
+from tests.harness.driver import (
+    click_tile,
+    is_finished_status,
+    play_until_finished,
+    start_match,
+)
+from tests.harness.render import (
+    all_public_text,
+    buttons,
+    find_board,
+    find_live_rematch,
+    selects,
+    text,
+    tile_button,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -164,24 +175,6 @@ async def _boot_life(boot, *, consequence: str, **timer_kw: Any) -> BotHarness:
     return await boot(plugins={"cycle": _write_cycle}, **cfg)
 
 
-def _thread_text(harness: BotHarness, thread_id: int) -> str:
-    return "\n".join(text(m) for m in harness.thread_messages(thread_id))
-
-
-def _interaction_blob(user: FakeUser, result: InteractionResult) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    payloads.extend(user.ephemerals())
-    return "\n".join(text(p) for p in payloads if p)
-
-
-def _board_ttt(harness: BotHarness, thread_id: int) -> dict[str, Any]:
-    for message in reversed(harness.thread_messages(thread_id)):
-        tiles = [b for b in buttons(message) if (b.source or "").startswith("tile_")]
-        if len(tiles) == 9:
-            return message
-    raise AssertionError(f"no tic-tac-toe board in thread {thread_id}")
-
-
 def _find_source(messages: list[dict[str, Any]], source: str) -> dict[str, Any]:
     for message in reversed(messages):
         if any(b.source == source for b in buttons(message)):
@@ -195,21 +188,11 @@ def _pass_board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
     return _find_source(harness.thread_messages(thread_id), "pass")
 
 
-async def _click_tile(
-    harness: BotHarness, user: FakeUser, board: dict[str, Any], col: int, row: int
-) -> dict[str, Any]:
-    tile = tile_button(board, col, row)
-    await user.click(board, source=tile.source)
-    updated = harness.discord.get_message(int(board["id"]))
-    assert updated is not None
-    return updated
-
-
 async def _play_ttt_win(harness: BotHarness, thread_id: int) -> dict[str, Any]:
-    board = _board_ttt(harness, thread_id)
+    board = find_board(harness, thread_id, source_prefix="tile_", count=9)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN_MOVES):
-        board = await _click_tile(harness, actors[i % 2], board, col, row)
+        board = await click_tile(actors[i % 2], board, col, row)
     await harness.wait_for(
         lambda: (
             "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
@@ -217,10 +200,6 @@ async def _play_ttt_win(harness: BotHarness, thread_id: int) -> dict[str, Any]:
         message="tictactoe never showed a winner",
     )
     return harness.discord.get_message(int(board["id"])) or board
-
-
-def _rematch_message(harness: BotHarness) -> dict[str, Any]:
-    return _find_source(harness.discord.messages_in(harness.games_channel_id), "vote")
 
 
 def _ready_lobbies(harness: BotHarness) -> list[dict[str, Any]]:
@@ -271,11 +250,13 @@ async def test_turn_warning_appears_before_timeout(boot) -> None:
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     await harness.wait_for(
-        lambda: harness.shows(_thread_text(harness, thread.id), "match.turn_warning"),
+        lambda: harness.shows(
+            all_public_text(harness, thread.id), "match.turn_warning"
+        ),
         timeout=5.0,
         message="turn warning never posted",
     )
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.alice.mention in blob
     assert harness.shows(blob, "match.turn_warning")
     row = await harness.match_row(thread_id=thread.id)
@@ -288,9 +269,9 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     board_id = int(board["id"])
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_skip")
 
     harness.discord.user_delete_message(board_id)
@@ -315,7 +296,7 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
         timeout=8.0,
         message="board was not reposted after delete + skip",
     )
-    new_board = _board_ttt(harness, thread.id)
+    new_board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     assert int(new_board["id"]) != board_id
 
     row = await harness.match_row(thread_id=thread.id)
@@ -327,9 +308,9 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
     assert timeout_moves
     assert timeout_moves[0]["kind"] == "system"
 
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.bob.mention in blob
-    new_board = await _click_tile(harness, harness.bob, new_board, 1, 0)
+    new_board = await click_tile(harness.bob, new_board, 1, 0)
     tile = tile_button(new_board, 1, 0)
     assert tile.disabled
     row = await harness.match_row(thread_id=thread.id)
@@ -341,7 +322,7 @@ async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
     thread = await start_match(
         harness, "cycle", creator=harness.alice, joiners=[harness.bob]
     )
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_auto_pass")
 
     async def _passed() -> bool:
@@ -361,7 +342,7 @@ async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     assert row["status"] == "live"
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.bob.mention in blob
     board = _pass_board(harness, thread.id)
     await harness.bob.click(board, source="pass")
@@ -376,25 +357,25 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_strike")
 
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_text(harness, thread.id), "match.strike_body", current=1, max=2
+            all_public_text(harness, thread.id), "match.strike_body", current=1, max=2
         ),
         timeout=8.0,
         message="first strike notice never posted",
     )
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.alice.mention in blob
     assert harness.shows(blob, "match.strike_title", player=harness.alice.mention)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     await _wait_move_source(harness, row["id"], "timeout_strike")
 
-    board = _board_ttt(harness, thread.id)
-    board = await _click_tile(harness, harness.bob, board, 1, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    board = await click_tile(harness.bob, board, 1, 0)
 
     dms_before = len(harness.alice.dms())
 
@@ -414,7 +395,7 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
         m for m in await harness.moves(row["id"]) if m["source"] == "bot_takeover"
     ]
     assert takeover
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_bot_takeover")
     assert len(harness.alice.dms()) == dms_before
 
@@ -440,7 +421,7 @@ async def test_timeout_bot_takeover_plays_to_end(fast: BotHarness) -> None:
     await harness.wait_for(
         _taken_over, timeout=10.0, message="default abandon never took over alice"
     )
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_bot_takeover")
 
     await play_until_finished(
@@ -473,7 +454,7 @@ async def test_timeout_game_ends_abandons_and_awards_opponent(boot) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_game_ends")
 
     async def _done() -> bool:
@@ -489,7 +470,7 @@ async def test_timeout_game_ends_abandons_and_awards_opponent(boot) -> None:
     players = await _match_players(harness, row["id"])
     assert players[harness.alice.id]["result"] == "loss"
     assert players[harness.bob.id]["result"] == "win"
-    blob = _thread_text(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.shows(blob, "lobby.game_finished")
     stats_alice = await _stats(harness, harness.alice.id, "tictactoe")
     stats_bob = await _stats(harness, harness.bob.id, "tictactoe")
@@ -507,7 +488,7 @@ async def test_timeout_removal_leaves_match_running(boot) -> None:
         creator=harness.alice,
         joiners=[harness.bob, harness.carol],
     )
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_removed")
 
     async def _removed() -> bool:
@@ -544,7 +525,7 @@ async def test_forfeit_two_player_opponent_wins_and_stats(fast: BotHarness) -> N
     result = await harness.alice.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    blob = _interaction_blob(harness.alice, result)
+    blob = result.text()
     assert harness.shows(blob, "match.forfeited")
 
     async def _done() -> bool:
@@ -562,7 +543,7 @@ async def test_forfeit_two_player_opponent_wins_and_stats(fast: BotHarness) -> N
     stats_bob = await _stats(harness, harness.bob.id, "tictactoe")
     assert stats_alice is not None and stats_alice["losses"] == 1
     assert stats_bob is not None and stats_bob["wins"] == 1
-    header = _thread_text(harness, thread.id)
+    header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.game_finished")
 
 
@@ -580,7 +561,7 @@ async def test_forfeit_three_player_play_continues(fast: BotHarness) -> None:
     result = await harness.carol.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    blob = _interaction_blob(harness.carol, result)
+    blob = result.text()
     assert harness.shows(blob, "match.forfeited")
 
     async def _forfeit_logged() -> bool:
@@ -603,9 +584,7 @@ async def test_forfeit_three_player_play_continues(fast: BotHarness) -> None:
     already = await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    assert harness.shows(
-        _interaction_blob(harness.alice, already), "errors.already_in_session"
-    )
+    assert harness.shows(already.text(), "errors.already_in_session")
 
 
 async def test_delete_game_thread_cancels_live_match(fast: BotHarness) -> None:
@@ -641,7 +620,7 @@ async def test_delete_board_message_does_not_cancel_match(fast: BotHarness) -> N
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     board_id = int(board["id"])
     harness.discord.user_delete_message(board_id)
     await harness.settle()
@@ -666,7 +645,7 @@ async def test_delete_board_message_does_not_cancel_match(fast: BotHarness) -> N
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None
     assert live["status"] == "live"
-    replacement = _board_ttt(harness, thread.id)
+    replacement = find_board(harness, thread.id, source_prefix="tile_", count=9)
     assert int(replacement["id"]) != board_id
 
 
@@ -693,13 +672,15 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="tictactoe thread missing after ready",
     )
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
+    thread = harness.thread_for(
+        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
+    )
     await _play_ttt_win(harness, thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     assert row["status"] == "completed"
 
-    rematch = _rematch_message(harness)
+    rematch = find_live_rematch(harness)
     readies_before = {int(m["id"]) for m in _ready_lobbies(harness)}
     await harness.alice.click(rematch, source="vote")
     rematch = harness.discord.get_message(int(rematch["id"]))
@@ -709,7 +690,7 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
     assert {int(m["id"]) for m in _ready_lobbies(harness)} == readies_before
 
     eve = await harness.eve.click(rematch, source="vote")
-    eve_blob = _interaction_blob(harness.eve, eve)
+    eve_blob = eve.text()
     assert harness.shows(eve_blob, "errors.rematch_not_eligible")
     assert {int(m["id"]) for m in _ready_lobbies(harness)} == readies_before
 
@@ -737,7 +718,7 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
         creator=str(harness.alice.id),
         channel=harness.games_channel_id,
     )
-    denied_blob = _interaction_blob(harness.carol, denied)
+    denied_blob = denied.text()
     assert harness.shows(denied_blob, "errors.blacklisted")
     settings = await harness.alice.click(new_lobby, source="settings")
     settings_view = settings.message or (
@@ -783,8 +764,8 @@ async def test_until_any_race_exactly_one_move(fast: BotHarness) -> None:
         harness.carol.click_custom_id(board, pass_btn.custom_id),
     )
     blobs = (
-        _interaction_blob(harness.bob, bob_res),
-        _interaction_blob(harness.carol, carol_res),
+        bob_res.text(),
+        carol_res.text(),
     )
     polite = [
         b
@@ -804,11 +785,11 @@ async def test_non_player_click_rejected(fast: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     before = text(board)
     tile = tile_button(board, 0, 0)
     result = await harness.eve.click(board, source=tile.source)
-    blob = _interaction_blob(harness.eve, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.not_a_player")
     after = harness.discord.get_message(int(board["id"]))
     assert after is not None

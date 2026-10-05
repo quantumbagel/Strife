@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import time
 from typing import Any
 
@@ -16,7 +17,9 @@ from tests.harness.render import (
     SelectInfo,
     buttons,
     describe,
-    find_message,
+    find_lobby,
+    private_blob,
+    refresh_message,
     selects,
     walk_components,
 )
@@ -52,6 +55,9 @@ _SKIP_SOURCES = {
     "clear_ready",
 }
 _FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
+# Live game controls only — catalog/error/lobby leftovers must not steal the driver.
+_GAME_ID_PREFIXES = ("g_move:", "g_select:")
+_ONCE_PROGRESS_SOURCES = frozenset({"accuse", "guess_location"})
 _CHESS_GUESSES = (
     "e2e4",
     "e7e5",
@@ -100,44 +106,137 @@ def _dump_thread(harness: BotHarness, thread_id: int) -> str:
 
 
 def _lobby_message(harness: BotHarness, message_id: int) -> dict[str, Any]:
-    payload = harness.discord.get_message(int(message_id))
-    if payload is None:
-        raise AssertionError(f"lobby message {message_id} is gone")
-    return payload
+    return find_lobby(harness, message_id=int(message_id))
 
 
-def _interaction_view(
+def interaction_view(
     user: FakeUser, result: InteractionResult
 ) -> dict[str, Any] | None:
-    if result.message is not None:
-        current = user.harness.discord.get_message(int(result.message["id"]))
-        return current or result.message
-    for follow in reversed(result.followups):
-        current = user.harness.discord.get_message(int(follow["id"]))
-        if current is not None:
-            return current
-    ephemerals = user.ephemerals()
-    return ephemerals[-1] if ephemerals else None
+    """Live original/followup payload for *result*, else the user's last ephemeral."""
+    try:
+        return result.view()
+    except AssertionError:
+        return None
+
+
+_TAB_TEXT = {
+    "general": "lobby.settings_tab_general",
+    "access": "lobby.settings_tab_access",
+    "rules": "lobby.settings_tab_rules",
+}
+
+
+async def open_settings(user: FakeUser, lobby: dict[str, Any]) -> dict[str, Any]:
+    """Click the lobby Settings control and return the ephemeral settings view."""
+    payload = refresh_message(user.harness, lobby)
+    result = await user.click(payload, source="settings")
+    view = interaction_view(user, result)
+    if view is None:
+        raise AssertionError("Settings did not open an ephemeral view")
+    return user.harness.discord.get_message(int(view["id"])) or view
+
+
+async def open_settings_tab(
+    user: FakeUser, view: dict[str, Any], key: str
+) -> dict[str, Any]:
+    """Switch an already-open settings *view* to tab *key* (general/access/rules)."""
+    current = user.harness.discord.get_message(int(view["id"])) or view
+    wanted_key = key.strip().casefold()
+    if wanted_key not in _TAB_TEXT:
+        raise AssertionError(f"unknown settings tab {key!r}")
+    label = user.harness.t(_TAB_TEXT[wanted_key])
+    target = next(
+        (
+            button
+            for button in buttons(current)
+            if button.source == "tab" and (button.label or "") == label
+        ),
+        None,
+    )
+    if target is None or target.disabled:
+        return current
+    result = await user.click(current, custom_id=target.custom_id)
+    updated = interaction_view(user, result) or current
+    return user.harness.discord.get_message(int(updated["id"])) or updated
+
+
+async def click_tile(
+    user: FakeUser, board: dict[str, Any], col: int, row: int
+) -> dict[str, Any]:
+    """Click tic-tac-toe tile ``tile_{col}{row}`` and return the live board."""
+    from tests.harness.render import tile_button
+
+    tile = tile_button(board, col, row)
+    await user.click(board, source=tile.source)
+    current = user.harness.discord.get_message(int(board["id"]))
+    if current is not None:
+        return current
+    return refresh_message(user.harness, board)
+
+
+async def wait_source(
+    harness: BotHarness,
+    message_or_thread: dict[str, Any] | int,
+    *sources: str,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Wait until *message_or_thread* shows an enabled control in *sources*.
+
+    An int is a game thread id (the live ``board_message_id`` is polled). A
+    message dict is refreshed in place.
+    """
+    wanted = set(sources)
+    if not wanted:
+        raise AssertionError("wait_source requires at least one source")
+
+    def _has(payload: dict[str, Any]) -> bool:
+        for button in buttons(payload):
+            if button.source in wanted and not button.disabled:
+                return True
+        for sel in selects(payload):
+            if sel.source in wanted and not sel.disabled:
+                return True
+        return False
+
+    async def _ready() -> bool:
+        if isinstance(message_or_thread, int):
+            row = await harness.match_row(thread_id=int(message_or_thread))
+            if row is None:
+                return False
+            if row["status"] != "live":
+                return True
+            payload = harness.discord.get_message(int(row["board_message_id"] or 0))
+            return payload is not None and _has(payload)
+        payload = harness.discord.get_message(int(message_or_thread["id"]))
+        return payload is not None and _has(payload)
+
+    await harness.wait_for(
+        _ready,
+        timeout=timeout,
+        message=f"never saw sources {wanted!r}",
+    )
+    if isinstance(message_or_thread, int):
+        row = await harness.match_row(thread_id=int(message_or_thread))
+        if row is None or not row["board_message_id"]:
+            raise AssertionError(f"no board_message_id for thread {message_or_thread}")
+        payload = harness.discord.get_message(int(row["board_message_id"]))
+        if payload is None:
+            raise AssertionError("board message missing")
+        return payload
+    return refresh_message(harness, message_or_thread)
 
 
 async def _click_ready(user: FakeUser, lobby: dict[str, Any]) -> dict[str, Any]:
     payload = _lobby_message(user.harness, int(lobby["id"]))
-    await user.click(payload, label="Ready")
+    await user.click(payload, source="ready")
     return _lobby_message(user.harness, int(lobby["id"]))
 
 
-async def _apply_settings(
+async def apply_lobby_settings(
     creator: FakeUser, lobby: dict[str, Any], settings: dict[str, Any]
 ) -> dict[str, Any]:
-    payload = _lobby_message(creator.harness, int(lobby["id"]))
-    result = await creator.click(payload, label="Settings")
-    view = _interaction_view(creator, result)
-    if view is None:
-        raise AssertionError("Settings did not open an ephemeral view")
-    if any((b.label or "") == "Rules" and not b.disabled for b in buttons(view)):
-        result = await creator.click(view, label="Rules")
-        view = _interaction_view(creator, result) or view
-        view = creator.harness.discord.get_message(int(view["id"])) or view
+    view = await open_settings(creator, lobby)
+    view = await open_settings_tab(creator, view, "rules")
     for key, value in settings.items():
         view = creator.harness.discord.get_message(int(view["id"])) or view
         raw = value
@@ -185,23 +284,15 @@ async def _apply_settings(
 async def _add_bots(
     creator: FakeUser, lobby: dict[str, Any], count: int
 ) -> dict[str, Any]:
-    payload = _lobby_message(creator.harness, int(lobby["id"]))
-    result = await creator.click(payload, label="Settings")
-    view = _interaction_view(creator, result)
-    if view is None:
-        raise AssertionError("Settings did not open when adding bots")
-    view = creator.harness.discord.get_message(int(view["id"])) or view
-    if any((b.label or "") == "General" and not b.disabled for b in buttons(view)):
-        result = await creator.click(view, label="General")
-        view = _interaction_view(creator, result) or view
-        view = creator.harness.discord.get_message(int(view["id"])) or view
+    view = await open_settings(creator, lobby)
+    view = await open_settings_tab(creator, view, "general")
     for _ in range(count):
         view = creator.harness.discord.get_message(int(view["id"])) or view
         bot_select = None
         for sel in selects(view):
             if sel.disabled or not sel.options:
                 continue
-            if sel.source == "bot_add" or "add a bot" in _norm(sel.placeholder):
+            if sel.source == "bot_add":
                 bot_select = sel
                 break
         if bot_select is None:
@@ -234,24 +325,21 @@ async def start_match(
     await creator.slash("play", game=game_key, channel=channel_id)
     await harness.wait_for(
         lambda: any(
-            (b.label or "") == "Join"
+            b.source == "join"
             for m in harness.discord.messages_in(channel_id)
             for b in buttons(m)
         ),
         timeout=8.0,
         message=f"lobby for {game_key} was not posted",
     )
-    lobby = find_message(
-        harness.discord.messages_in(channel_id),
-        button_label="Join",
-    )
+    lobby = find_lobby(harness, source="join", channel_id=channel_id)
     for joiner in joiners or []:
         lobby = _lobby_message(harness, int(lobby["id"]))
-        await joiner.click(lobby, label="Join")
+        await joiner.click(lobby, source="join")
     if bots:
         lobby = await _add_bots(creator, lobby, int(bots))
     if settings:
-        lobby = await _apply_settings(creator, lobby, settings)
+        lobby = await apply_lobby_settings(creator, lobby, settings)
     humans = [creator, *(joiners or [])]
     for human in humans:
         lobby = _lobby_message(harness, int(lobby["id"]))
@@ -272,6 +360,110 @@ async def start_match(
     return thread
 
 
+def _is_game_control(custom_id: str | None) -> bool:
+    cid = custom_id or ""
+    return cid.startswith(_GAME_ID_PREFIXES)
+
+
+def _game_session(harness: BotHarness, thread_id: int) -> Any:
+    sessions = getattr(harness.bot, "sessions", None)
+    getter = getattr(sessions, "get_game", None)
+    if not callable(getter):
+        return None
+    return getter(int(thread_id))
+
+
+def _log_len(harness: BotHarness, thread_id: int) -> int:
+    session = _game_session(harness, thread_id)
+    if session is None:
+        return -1
+    return len(session.recorded_moves)
+
+
+def _pending_for_user(session: Any, user_id: int) -> Any:
+    if session is None:
+        return None
+    player = next(
+        (p for p in session.players if getattr(p, "user_id", None) == user_id),
+        None,
+    )
+    if player is None:
+        return None
+    pending = session.pending.get(player.seat)
+    if pending is None:
+        return None
+    if player.seat not in pending.allowed_actors:
+        return None
+    return pending
+
+
+def _until_any_with_bots(session: Any) -> bool:
+    """True when a mixed table is in an until=any window (bots are not in pending)."""
+    if session is None:
+        return False
+    if not any(p.is_bot for p in session.players):
+        return False
+    return any(
+        getattr(pending, "until", None) == "any" for pending in session.pending.values()
+    )
+
+
+def _discussion_with_bots(harness: BotHarness, thread_id: int, session: Any) -> bool:
+    """Skip human clicks while bots should contest an until=any discussion."""
+    if session is None or not any(p.is_bot for p in session.players):
+        return False
+    if any(getattr(p, "until", None) == "all" for p in session.pending.values()):
+        return False
+    if _until_any_with_bots(session):
+        return True
+    for message in harness.thread_messages(int(thread_id)):
+        sources = {button.source for button in buttons(message)}
+        if sources & {"accuse", "guess_location", "pass"}:
+            return True
+    return False
+
+
+def _user_is_spyfall_spy(user: FakeUser) -> bool:
+    blob = private_blob(user).lower()
+    return "you are the spy" in blob and "secret location" not in blob
+
+
+def spyfall_spy_and_location(users: list[FakeUser]) -> tuple[FakeUser, str]:
+    """Read spy identity and location from private views (game copy, not text.toml)."""
+    spy = None
+    location = None
+    for user in users:
+        blob = private_blob(user)
+        if _user_is_spyfall_spy(user):
+            spy = user
+            continue
+        match = re.search(r"Secret location:\s*\*\*(.+?)\*\*", blob)
+        if match:
+            location = match.group(1).strip()
+    if spy is None or location is None:
+        raise AssertionError(
+            "spy/location not in DMs:\n"
+            + "\n".join(f"{u.name}: {private_blob(u)}" for u in users)
+        )
+    return spy, location
+
+
+async def wait_spyfall_secrets(
+    harness: BotHarness, users: list[FakeUser], *, timeout: float = 8.0
+) -> tuple[FakeUser, str]:
+    """Wait until every human's spyfall role DM has arrived."""
+
+    def _ready() -> bool:
+        try:
+            spyfall_spy_and_location(users)
+        except AssertionError:
+            return False
+        return True
+
+    await harness.wait_for(_ready, timeout=timeout, message="spyfall DMs never arrived")
+    return spyfall_spy_and_location(users)
+
+
 def _is_peek_control(kind: str, control: Any) -> bool:
     if kind != "button":
         return False
@@ -284,14 +476,33 @@ def _is_peek_control(kind: str, control: Any) -> bool:
     )
 
 
-def _action_rank(kind: str, control: Any) -> int:
+def _action_rank(kind: str, control: Any, *, prefer_progress: bool) -> int:
     """Lower is better: form/selects, then real moves, then reveal/open queries, then peek."""
     if kind == "select":
         return -1
     if _is_peek_control(kind, control):
-        return 2
+        return 99 if prefer_progress else 2
     source = _norm(getattr(control, "source", None))
     label = _norm(getattr(control, "label", None))
+    if prefer_progress and source == "vote_guilty":
+        return -5
+    if prefer_progress and source in {
+        "submit_action",
+        "bid",
+        "go",
+        "accuse",
+        "guess_location",
+        "lose_influence_open",
+        "lose_influence",
+        "challenge",
+        "block",
+        "reveal",
+    }:
+        return -4
+    if prefer_progress and source == "pass":
+        return -3
+    if prefer_progress and source == "vote_innocent":
+        return 5
     if source.endswith("_open") or "choose" in label or "select cards" in label:
         return 1
     return 0
@@ -341,9 +552,64 @@ async def _submit_modal_if_any(
     await user.submit_modal(result, **fields)
 
 
+async def _legal_chess_uci(user: FakeUser, thread_id: int, rng: random.Random) -> str:
+    """Pick a legal UCI move from the live session board, else the match log."""
+    session = _game_session(user.harness, thread_id)
+    live = getattr(getattr(session, "game", None), "board", None)
+    if live is not None:
+        copier = getattr(live, "copy", None)
+        board = copier() if callable(copier) else live
+        legal = list(board.legal_moves)
+        if legal:
+            return rng.choice(legal).uci()
+    try:
+        import chess as chess_lib
+    except ImportError:
+        return rng.choice(_CHESS_GUESSES)
+    row = await user.harness.match_row(thread_id=thread_id)
+    if row is None:
+        return rng.choice(_CHESS_GUESSES)
+    board = chess_lib.Board()
+    for move in await user.harness.moves(int(row["id"])):
+        if move["kind"] != "game":
+            continue
+        source = str(move["source"] or "")
+        if source in {"timeout", "forfeit"}:
+            continue
+        text = source
+        if source == "move":
+            text = str((move["arguments"] or {}).get("move") or "")
+        parsed = None
+        uci_like = len(text) in (4, 5) and text[0].isalpha() and text[1].isdigit()
+        if uci_like:
+            try:
+                parsed = chess_lib.Move.from_uci(text)
+            except ValueError:
+                parsed = None
+        if parsed is None:
+            try:
+                parsed = board.parse_san(text)
+            except ValueError:
+                parsed = None
+        if parsed is None or parsed not in board.legal_moves:
+            continue
+        board.push(parsed)
+    legal = list(board.legal_moves)
+    if not legal:
+        return rng.choice(_CHESS_GUESSES)
+    return rng.choice(legal).uci()
+
+
 async def _try_slash_move(
     user: FakeUser, game_key: str, thread_id: int, rng: random.Random
 ) -> bool:
+    if game_key == "chess":
+        uci = await _legal_chess_uci(user, thread_id, rng)
+        try:
+            await user.slash("chess", "move", channel=thread_id, move=uci)
+            return True
+        except AssertionError:
+            return False
     group = user.harness.bot.tree.get_command(game_key)
     if not isinstance(group, Group):
         return False
@@ -354,12 +620,10 @@ async def _try_slash_move(
     options: dict[str, Any] = {}
     for param in getattr(command, "parameters", ()):
         name = param.name
-        if game_key == "chess" and name == "move":
-            options[name] = rng.choice(_CHESS_GUESSES)
-        elif getattr(param, "choices", None):
+        if getattr(param, "choices", None):
             options[name] = rng.choice(list(param.choices)).value
         else:
-            options[name] = rng.choice(_CHESS_GUESSES) if game_key == "chess" else "1"
+            options[name] = "1"
     try:
         await user.slash(game_key, command.name, channel=thread_id, **options)
         return True
@@ -375,6 +639,7 @@ async def play_until_finished(
     rng: random.Random,
     max_steps: int = 400,
     budget_seconds: float = 60.0,
+    prefer_progress: bool = True,
 ) -> int:
     """Click visible, non-destructive UI until the ``matches`` row leaves ``live``.
 
@@ -382,10 +647,15 @@ async def play_until_finished(
     ephemerals in that thread, and their DMs. Skips meta controls (Forfeit, Leave,
     Rematch, …). Select values respect min/max. Modals are filled from their own
     components. Idle stretches sleep so short test timers and bots can advance.
+
+    When *prefer_progress* is true (the bot-friendly default), peek/query controls
+    are skipped and pass/submit/bid are preferred so mixed human+bot tables finish
+    instead of stalling on reveal-only clicks.
     """
     deadline = time.monotonic() + budget_seconds
     idle = 0
-    slash_tries = 0
+    skip_ids: set[str] = set()
+    skip_sources: set[str] = set()
     match = await harness.match_row(thread_id=thread_id)
     if match is None:
         raise AssertionError(f"no matches row for thread {thread_id}")
@@ -401,36 +671,101 @@ async def play_until_finished(
         if row["status"] != "live":
             return match_id
 
-        if game_key == "chess" and step >= 8:
+        session = _game_session(harness, thread_id)
+        if game_key == "chess":
+
+            async def _chess_pending() -> bool:
+                live = await harness.match_row(match_id=match_id)
+                if live is None or live["status"] != "live":
+                    return True
+                sess = _game_session(harness, thread_id)
+                return sess is not None and any(
+                    _pending_for_user(sess, human.id) is not None for human in humans
+                )
+
             try:
-                await humans[0].slash("strife", subcommand="forfeit", channel=thread_id)
+                await harness.wait_for(
+                    _chess_pending,
+                    timeout=12.0,
+                    message="chess pending never appeared",
+                )
             except AssertionError:
                 pass
-            await harness.settle()
-            continue
+            session = _game_session(harness, thread_id)
+            row = await harness.match_row(match_id=match_id)
+            if row is None or row["status"] != "live":
+                return match_id
+
+        skip_discussion_pass = prefer_progress and _discussion_with_bots(
+            harness, thread_id, session
+        )
 
         acted = False
-        for human in humans:
+        ordered_humans = list(humans)
+        if game_key == "spyfall":
+            ordered_humans = sorted(
+                humans, key=lambda h: 0 if _user_is_spyfall_spy(h) else 1
+            )
+        for human in ordered_humans:
+            if session is not None and _pending_for_user(session, human.id) is None:
+                continue
+            is_spy = game_key == "spyfall" and _user_is_spyfall_spy(human)
             messages = human.visible_messages(thread_id)
             select_actions: list[tuple[dict[str, Any], SelectInfo]] = []
             button_actions: list[tuple[dict[str, Any], ButtonInfo]] = []
             for message in messages:
+                if int(message.get("channel_id") or 0) != int(thread_id):
+                    continue
                 for button in buttons(message):
+                    if not _is_game_control(button.custom_id):
+                        continue
                     if _is_skipped_button(button):
+                        continue
+                    if prefer_progress and _is_peek_control("button", button):
+                        continue
+                    if skip_discussion_pass and button.source == "pass":
+                        continue
+                    if (
+                        game_key == "spyfall"
+                        and button.source == "guess_location"
+                        and not is_spy
+                    ):
+                        continue
+                    if game_key == "spyfall" and button.source == "accuse" and is_spy:
+                        continue
+                    if button.custom_id and button.custom_id in skip_ids:
+                        continue
+                    if button.source and button.source in skip_sources:
                         continue
                     button_actions.append((message, button))
                 for sel in selects(message):
+                    if not _is_game_control(sel.custom_id):
+                        continue
                     if _is_skipped_select(sel):
+                        continue
+                    if prefer_progress and _is_peek_control("select", sel):
+                        continue
+                    if (
+                        game_key == "spyfall"
+                        and sel.source == "location"
+                        and not is_spy
+                    ):
+                        continue
+                    if game_key == "spyfall" and sel.source == "target" and is_spy:
+                        continue
+                    if sel.custom_id and sel.custom_id in skip_ids:
+                        continue
+                    if sel.source and sel.source in skip_sources:
                         continue
                     if sel.component_type != 3 or not sel.options:
                         continue
                     select_actions.append((message, sel))
             if not select_actions and not button_actions:
-                if slash_tries < 8 and await _try_slash_move(
-                    human, game_key, thread_id, rng
-                ):
-                    slash_tries += 1
-                    acted = True
+                before = _log_len(harness, thread_id)
+                if await _try_slash_move(human, game_key, thread_id, rng):
+                    after = _log_len(harness, thread_id)
+                    if after > before:
+                        acted = True
                 continue
             rng.shuffle(select_actions)
             for message, sel in select_actions:
@@ -442,29 +777,42 @@ async def play_until_finished(
                         message, values, custom_id=sel.custom_id
                     )
                     await _submit_modal_if_any(human, result, rng)
-                    acted = True
                 except AssertionError:
                     continue
             ranked = sorted(
-                button_actions, key=lambda item: _action_rank("button", item[1])
+                button_actions,
+                key=lambda item: _action_rank(
+                    "button", item[1], prefer_progress=prefer_progress
+                ),
             )
             if ranked:
-                best_rank = _action_rank("button", ranked[0][1])
+                best_rank = _action_rank(
+                    "button", ranked[0][1], prefer_progress=prefer_progress
+                )
                 candidates = [
                     item
                     for item in ranked
-                    if _action_rank("button", item[1]) == best_rank
+                    if _action_rank("button", item[1], prefer_progress=prefer_progress)
+                    == best_rank
                 ]
                 danger = [item for item in candidates if item[1].style == 4]
                 message, button = rng.choice(candidates)
                 if danger and rng.random() < 0.4:
                     message, button = rng.choice(danger)
+                before = _log_len(harness, thread_id)
                 try:
                     result = await human.click(message, custom_id=button.custom_id)
                     await _submit_modal_if_any(human, result, rng)
-                    acted = True
                 except AssertionError:
-                    pass
+                    continue
+                if prefer_progress and button.source in _ONCE_PROGRESS_SOURCES:
+                    skip_sources.add(button.source)
+                after = _log_len(harness, thread_id)
+                if after > before:
+                    acted = True
+                elif button.custom_id and button.source in _ONCE_PROGRESS_SOURCES:
+                    skip_ids.add(button.custom_id)
+                    skip_sources.add(button.source)
 
         if acted:
             idle = 0

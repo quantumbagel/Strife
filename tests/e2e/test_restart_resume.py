@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import start_match
-from tests.harness.render import buttons, selects, text, tile_button
+from tests.harness.driver import click_tile, start_match
+from tests.harness.render import all_public_text, buttons, selects, text, tile_button
 from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
@@ -29,10 +29,6 @@ _TTT_WIN = (
 )
 
 _FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
-
-
-def _thread_blob(harness: BotHarness, thread_id: int) -> str:
-    return "\n".join(text(m) for m in harness.thread_messages(thread_id))
 
 
 def _actor_to_move(harness: BotHarness, message: dict[str, Any]) -> FakeUser:
@@ -69,7 +65,7 @@ async def _wait_same_board(
 ) -> dict[str, Any]:
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_blob(harness, thread_id), "match.session_resumed"
+            all_public_text(harness, thread_id), "match.session_resumed"
         ),
         timeout=8.0,
         message="resume notice never posted",
@@ -125,14 +121,6 @@ async def _assert_single_finished(
     return rows[0]
 
 
-async def _player_results(harness: BotHarness, match_id: int) -> dict[int, str]:
-    rows = await harness.db.fetch(
-        "SELECT user_id, result FROM match_players WHERE match_id = $1 AND user_id IS NOT NULL",
-        match_id,
-    )
-    return {int(r["user_id"]): r["result"] for r in rows}
-
-
 async def _stats(harness: BotHarness, game_key: str) -> dict[int, Any]:
     rows = await harness.db.fetch(
         "SELECT user_id, wins, losses, draws, played FROM user_game_stats WHERE game_key = $1",
@@ -146,16 +134,6 @@ async def _assert_occupancy_released(harness: BotHarness, *users: FakeUser) -> N
     for user in users:
         loc = sessions.location_of(user.id)
         assert loc is None, f"{user.name} still occupied: {loc}"
-
-
-async def _click_tile(
-    user: FakeUser, board: dict[str, Any], col: int, row: int
-) -> dict[str, Any]:
-    tile = tile_button(board, col, row)
-    await user.click(board, custom_id=tile.custom_id)
-    updated = user.harness.discord.get_message(int(board["id"]))
-    assert updated is not None
-    return updated
 
 
 async def _click_col(user: FakeUser, board: dict[str, Any], col: int) -> dict[str, Any]:
@@ -248,8 +226,8 @@ async def test_tictactoe_survives_restart_to_completion(harness: BotHarness) -> 
     )
     board = await _board_for(harness, thread.id)
     board_id = int(board["id"])
-    board = await _click_tile(harness.alice, board, *_TTT_WIN[0])
-    board = await _click_tile(harness.bob, board, *_TTT_WIN[1])
+    board = await click_tile(harness.alice, board, *_TTT_WIN[0])
+    board = await click_tile(harness.bob, board, *_TTT_WIN[1])
     match = await harness.match_row(thread_id=thread.id)
     assert match is not None and match["status"] == "live"
     match_id = int(match["id"])
@@ -262,7 +240,7 @@ async def test_tictactoe_survives_restart_to_completion(harness: BotHarness) -> 
 
     for i, (col, row) in enumerate(_TTT_WIN[2:]):
         actor = harness.alice if i % 2 == 0 else harness.bob
-        board = await _click_tile(actor, board, col, row)
+        board = await click_tile(actor, board, col, row)
         assert int(board["id"]) == board_id
 
     await harness.wait_for(
@@ -273,7 +251,7 @@ async def test_tictactoe_survives_restart_to_completion(harness: BotHarness) -> 
         harness, match_id=match_id, game_key="tictactoe"
     )
     assert finished["status"] == "completed"
-    results = await _player_results(harness, match_id)
+    results = await harness.player_results(match_id)
     assert results[harness.alice.id] == "win"
     assert results[harness.bob.id] == "loss"
     stats = await _stats(harness, "tictactoe")
@@ -322,7 +300,7 @@ async def test_connect_four_survives_restart_to_completion(harness: BotHarness) 
         harness, match_id=match_id, game_key="connect_four"
     )
     assert finished["status"] == "completed"
-    results = await _player_results(harness, match_id)
+    results = await harness.player_results(match_id)
     assert results[first.id] == "win"
     assert results[second.id] == "loss"
     stats = await _stats(harness, "connect_four")
@@ -372,7 +350,7 @@ async def test_chess_survives_restart_to_completion(harness: BotHarness) -> None
         harness, match_id=match_id, game_key="chess"
     )
     assert finished["status"] == "completed"
-    results = await _player_results(harness, match_id)
+    results = await harness.player_results(match_id)
     assert results[harness.bob.id] == "win"
     assert results[harness.alice.id] == "loss"
     stats = await _stats(harness, "chess")
@@ -394,7 +372,7 @@ async def test_chess_survives_restart_to_completion(harness: BotHarness) -> None
     )
     outcome = finished["outcome"] or {}
     desc = str(outcome.get("description") or "").lower()
-    thread_blob = _thread_blob(harness, thread.id).lower()
+    thread_blob = all_public_text(harness, thread.id).lower()
     final_board = harness.discord.get_message(board_id)
     final_text = text(final_board or {}).lower()
     assert (
@@ -445,7 +423,7 @@ async def test_coup_survives_restart_private_state_and_finish(
         or "ambassador" in alice_peek.lower()
         or "contessa" in alice_peek.lower()
     ), alice_peek
-    public = _thread_blob(harness, thread.id).lower()
+    public = all_public_text(harness, thread.id).lower()
     for secret in ("your cards",):
         assert secret not in public
     # Each peek is that player's own ephemeral; the other player never receives it.
@@ -474,7 +452,7 @@ async def test_coup_survives_restart_private_state_and_finish(
     finished = await _assert_single_finished(
         harness, match_id=match_id, game_key="coup"
     )
-    results = await _player_results(harness, match_id)
+    results = await harness.player_results(match_id)
     assert set(results.values()) <= {"win", "loss", "draw"}
     assert any(value in {"win", "loss"} for value in results.values()), results
     stats = await _stats(harness, "coup")
@@ -521,7 +499,7 @@ async def test_liars_dice_survives_restart_private_state_and_finish(
     assert "your dice" in bob_peek.lower() or any(
         ch in bob_peek for ch in dice_faces
     ), bob_peek
-    public = _thread_blob(harness, thread.id)
+    public = all_public_text(harness, thread.id)
     assert "rolled hand" not in public.lower()
     alice_eph_ids = {int(m["id"]) for m in harness.alice.ephemerals()}
     bob_eph_ids = {int(m["id"]) for m in harness.bob.ephemerals()}
@@ -542,7 +520,7 @@ async def test_liars_dice_survives_restart_private_state_and_finish(
     finished = await _assert_single_finished(
         harness, match_id=match_id, game_key="liars_dice"
     )
-    results = await _player_results(harness, match_id)
+    results = await harness.player_results(match_id)
     assert set(results.values()) <= {"win", "loss", "draw"}
     assert any(value in {"win", "loss"} for value in results.values()), results
     stats = await _stats(harness, "liars_dice")
@@ -579,7 +557,7 @@ async def test_until_any_bot_race_shutdown_is_prompt(harness: BotHarness) -> Non
 
     alice_peek = await _peek(harness.alice, board)
     bob_peek = await _peek(harness.bob, board)
-    public = _thread_blob(harness, thread.id)
+    public = all_public_text(harness, thread.id)
     peeks = (alice_peek, bob_peek)
     spy_peeks = [p for p in peeks if "You are the spy" in p]
     loc_peeks = [
@@ -613,8 +591,8 @@ async def test_click_during_resume_applied_once_or_retry(harness: BotHarness) ->
     )
     board = await _board_for(harness, thread.id)
     board_id = int(board["id"])
-    board = await _click_tile(harness.alice, board, *_TTT_WIN[0])
-    board = await _click_tile(harness.bob, board, *_TTT_WIN[1])
+    board = await click_tile(harness.alice, board, *_TTT_WIN[0])
+    board = await click_tile(harness.bob, board, *_TTT_WIN[1])
     match = await harness.match_row(thread_id=thread.id)
     assert match is not None
     match_id = int(match["id"])
@@ -684,7 +662,7 @@ async def test_click_during_resume_applied_once_or_retry(harness: BotHarness) ->
     start_parity = 1 if applied else 0
     for i, (col, row_i) in enumerate(remaining):
         actor = harness.alice if (i + start_parity) % 2 == 0 else harness.bob
-        board = await _click_tile(actor, board, col, row_i)
+        board = await click_tile(actor, board, col, row_i)
 
     await harness.wait_for(
         lambda: "won" in text(harness.discord.get_message(board_id) or {}).lower(),
@@ -727,7 +705,7 @@ async def test_plugin_build_change_abandons_and_releases(boot) -> None:
     assert second and second != first_build
 
     await harness.wait_for(
-        lambda: harness.shows(_thread_blob(harness, thread.id), "match.interrupted"),
+        lambda: harness.shows(all_public_text(harness, thread.id), "match.interrupted"),
         timeout=8.0,
         message="interrupted notice never posted after plugin build change",
     )
@@ -752,7 +730,7 @@ async def test_deleted_thread_while_down_abandons(harness: BotHarness) -> None:
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     board = await _board_for(harness, thread.id)
-    await _click_tile(harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
     match = await harness.match_row(thread_id=thread.id)
     assert match is not None and match["status"] == "live"
     match_id = int(match["id"])

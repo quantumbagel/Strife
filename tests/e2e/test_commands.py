@@ -9,9 +9,15 @@ import pytest
 from strife import __platform_version__, __version__
 from strife.engine.platform import PLATFORM_VERSION
 from tests.harness.bot import BotHarness
-from tests.harness.driver import start_match
-from tests.harness.fake_discord import InteractionResult
-from tests.harness.render import buttons, selects, text, walk_components
+from tests.harness.driver import click_tile, start_match
+from tests.harness.render import (
+    buttons,
+    find_board,
+    refresh_message,
+    selects,
+    text,
+    walk_components,
+)
 from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
@@ -44,29 +50,6 @@ _ENABLED_CATALOG = (
 _CODE_RE = re.compile(r"#([2-9A-HJ-NP-Z]{6})")
 
 
-def _shown(user: FakeUser, result: InteractionResult) -> dict:
-    """Return the live payload for an interaction's original or followup message."""
-    candidates: list[dict] = []
-    if result.message is not None:
-        candidates.append(result.message)
-    candidates.extend(result.followups)
-    for payload in reversed(candidates):
-        current = user.harness.discord.get_message(int(payload["id"]))
-        if current is not None:
-            return current
-    ephemerals = user.ephemerals()
-    if ephemerals:
-        return ephemerals[-1]
-    raise AssertionError("interaction produced no visible message")
-
-
-def _blob(user: FakeUser, result: InteractionResult) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    if not payloads:
-        payloads = user.ephemerals()[-2:]
-    return "\n".join(text(p) for p in payloads)
-
-
 def _assert_no_traceback(*blobs: str) -> None:
     joined = "\n".join(blobs)
     for marker in _TRACE_MARKERS:
@@ -82,12 +65,6 @@ def _button(message: dict, *, source: str | None = None):
         f"no button source={source!r} "
         f"available={[(b.source, b.label) for b in buttons(message)]}"
     )
-
-
-def _refresh(harness: BotHarness, message: dict) -> dict:
-    current = harness.discord.get_message(int(message["id"]))
-    assert current is not None, "message disappeared"
-    return current
 
 
 def _modal_value(modal: dict, value: str) -> dict[str, str]:
@@ -114,23 +91,7 @@ def _match_codes(blob: str) -> list[str]:
 
 
 def _board_in_thread(harness: BotHarness, thread_id: int) -> dict:
-    for message in reversed(harness.discord.messages_in(thread_id)):
-        tiles = [b for b in buttons(message) if (b.source or "").startswith("tile_")]
-        if len(tiles) == 9:
-            return message
-    raise AssertionError(f"no 3x3 board in thread {thread_id}")
-
-
-async def _click_tile(
-    harness: BotHarness, user: FakeUser, board: dict, col: int, row: int
-) -> dict:
-    tile = next(
-        b for b in buttons(board) if b.source == f"tile_{col}{row}" and b.custom_id
-    )
-    await user.click(board, source=tile.source)
-    updated = harness.discord.get_message(int(board["id"]))
-    assert updated is not None
-    return updated
+    return find_board(harness, thread_id, source_prefix="tile_", count=9)
 
 
 async def _play_tictactoe(
@@ -146,7 +107,7 @@ async def _play_tictactoe(
     board = _board_in_thread(harness, thread.id)
     actors = (creator, joiner)
     for i, (col, row) in enumerate(moves):
-        board = await _click_tile(harness, actors[i % 2], board, col, row)
+        board = await click_tile(actors[i % 2], board, col, row)
     await harness.wait_for(
         lambda: (
             "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
@@ -212,12 +173,6 @@ async def _start_chess_alice_white(harness: BotHarness):
     return harness.thread_for(harness.games_channel_id, name_contains="Chess")
 
 
-def _add_text_channel(harness: BotHarness, name: str):
-    channel = harness.discord.add_text_channel(harness.guild_id, name)
-    harness.bot._connection.parse_channel_create(channel.payload(harness.discord))
-    return channel
-
-
 async def test_profile_self_and_other_records_paging_and_jump(
     harness: BotHarness,
 ) -> None:
@@ -243,7 +198,7 @@ async def test_profile_self_and_other_records_paging_and_jump(
     assert tallies[harness.bob.id].get("loss") == 1
 
     self_view = await harness.alice.slash("strife", subcommand="profile")
-    shown = _shown(harness.alice, self_view)
+    shown = self_view.view()
     blob = text(shown)
     assert harness.alice.name in blob
     assert harness.shows(blob, "profile.stats", wins=1, losses=6)
@@ -257,7 +212,7 @@ async def test_profile_self_and_other_records_paging_and_jump(
     assert _button(shown, source="prev").disabled
 
     await harness.alice.click(shown, custom_id=next_btn.custom_id)
-    shown = _refresh(harness, shown)
+    shown = refresh_message(harness, shown)
     page2 = text(shown)
     assert harness.shows(page2, "profile.recent", page=2, pages=2)
     page2_codes = set(_match_codes(page2))
@@ -267,27 +222,27 @@ async def test_profile_self_and_other_records_paging_and_jump(
     assert not _button(shown, source="prev").disabled
 
     await harness.alice.click(shown, source="prev")
-    shown = _refresh(harness, shown)
+    shown = refresh_message(harness, shown)
     assert harness.shows(text(shown), "profile.recent", page=1, pages=2)
     assert set(_match_codes(text(shown))) == page1_codes
 
     jump = await harness.alice.click(shown, source="jump")
     assert jump.modal, "profile page jump did not open a modal"
     await harness.alice.submit_modal(jump, **_modal_value(jump.modal, "2"))
-    shown = _refresh(harness, shown)
+    shown = refresh_message(harness, shown)
     jumped = text(shown)
     assert harness.shows(jumped, "profile.recent", page=2, pages=2)
     assert set(_match_codes(jumped)) == page2_codes
 
     other = await harness.alice.slash("strife", subcommand="profile", user=harness.bob)
-    other_blob = text(_shown(harness.alice, other))
+    other_blob = text(other.view())
     assert harness.bob.name in other_blob
     assert harness.shows(other_blob, "profile.stats", wins=6, losses=1)
     assert extra[-1]["code"] in other_blob or extra[0]["code"] in other_blob
     filtered = await harness.alice.slash(
         "strife", subcommand="profile", game="tictactoe"
     )
-    assert "Tic-Tac-Toe" in text(_shown(harness.alice, filtered))
+    assert "Tic-Tac-Toe" in text(filtered.view())
 
 
 async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> None:
@@ -302,7 +257,7 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     assert code in values or code in names, choices
 
     result = await harness.alice.slash("strife", subcommand="replay", match=code)
-    view = _shown(harness.alice, result)
+    view = result.view()
     blob = text(view)
     assert code in blob
     assert "Tic-Tac-Toe" in blob
@@ -317,13 +272,13 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     assert not last.disabled
 
     await harness.alice.click(view, source="next")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=2)
     assert not _button(view, source="first").disabled
     assert not _button(view, source="prev").disabled
 
     await harness.alice.click(view, source="last")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     last_blob = text(view)
     total = _action_progress(harness, last_blob)
     assert total is not None, last_blob
@@ -333,7 +288,7 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     assert not _button(view, source="first").disabled
 
     await harness.alice.click(view, source="first")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=1)
     assert _button(view, source="first").disabled
     assert _button(view, source="prev").disabled
@@ -341,14 +296,14 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal, "replay jump did not open a modal"
     await harness.alice.submit_modal(jump, **_modal_value(jump.modal, total.group(2)))
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     jumped = text(view)
     again = _action_progress(harness, jumped)
     assert again is not None, jumped
     assert again.group(1) == again.group(2)
 
     missing = await harness.alice.slash("strife", subcommand="replay", match="NOPE12")
-    missing_blob = _blob(harness.alice, missing)
+    missing_blob = missing.text()
     assert harness.shows(missing_blob, "common.match_not_found")
     _assert_no_traceback(missing_blob, jumped, blob)
 
@@ -376,7 +331,7 @@ async def test_replay_chess_board_image_does_not_crash(harness: BotHarness) -> N
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     result = await harness.alice.slash("strife", subcommand="replay", match=row["code"])
-    view = _shown(harness.alice, result)
+    view = result.view()
     blob = text(view)
     _assert_no_traceback(blob)
     assert row["code"] in blob
@@ -393,12 +348,12 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     harness: BotHarness,
 ) -> None:
     result = await harness.alice.slash("strife", subcommand="catalog")
-    view = _shown(harness.alice, result)
+    view = result.view()
     blob = text(view)
     assert harness.shows(blob, "catalog.title") or harness.shows(
         blob, "catalog.subtitle"
     )
-    assert harness.shows(blob, "catalog.subtitle", count=7)
+    assert harness.shows(blob, "catalog.subtitle", count=len(harness.enabled_games()))
     assert "API Test" not in blob
     assert any(b.source == "play" for b in buttons(view))
     first_page_names = [name for name in _ENABLED_CATALOG if name in blob]
@@ -407,7 +362,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     next_btn = _button(view, source="next")
     assert not next_btn.disabled
     await harness.alice.click(view, source="next")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     page2 = text(view)
     assert page2 != blob
     jump_btn = _button(view, source="jump")
@@ -417,20 +372,20 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     assert set(second_names) != set(first_page_names)
 
     await harness.alice.click(view, source="prev")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     assert first_page_names[0] in text(view)
 
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal
     await harness.alice.submit_modal(jump, **_modal_value(jump.modal, "3"))
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     page3 = text(view)
     last_names = [name for name in _ENABLED_CATALOG if name in page3]
     assert last_names, page3
     assert set(last_names) != set(first_page_names)
 
     catalog = await harness.alice.slash("strife", subcommand="catalog")
-    view = _shown(harness.alice, catalog)
+    view = catalog.view()
     play = next(b for b in buttons(view) if b.source == "play" and b.custom_id)
     await harness.alice.click(view, custom_id=play.custom_id)
     lobby = None
@@ -452,7 +407,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
 
 async def test_about_versions_and_changelog_paging(harness: BotHarness) -> None:
     result = await harness.alice.slash("strife", subcommand="about")
-    view = _shown(harness.alice, result)
+    view = result.view()
     blob = text(view)
     assert harness.shows(
         blob, "about.version_line", platform=__platform_version__, version=__version__
@@ -460,30 +415,30 @@ async def test_about_versions_and_changelog_paging(harness: BotHarness) -> None:
     assert harness.shows(blob, "about.title")
 
     await harness.alice.click(view, source="changes")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     changes = text(view)
     assert harness.shows(changes, "changes.title")
     assert any(b.source == "bot" for b in buttons(view))
     assert any(b.source == "platform" for b in buttons(view))
 
     await harness.alice.click(view, source="bot")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     bot_page = text(view)
     nxt = _button(view, source="next")
     assert not nxt.disabled, "bot changelog should span more than one page"
     await harness.alice.click(view, source="next")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     bot_page2 = text(view)
     assert bot_page2 != bot_page
     assert not _button(view, source="prev").disabled
     assert __version__ in f"{bot_page}\n{bot_page2}"
 
     await harness.alice.click(view, source="prev")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     assert __version__ in f"{text(view)}\n{bot_page2}"
 
     await harness.alice.click(view, source="platform")
-    view = _refresh(harness, view)
+    view = refresh_message(harness, view)
     platform_blob = text(view)
     assert PLATFORM_VERSION in platform_blob or __platform_version__ in platform_blob
 
@@ -492,24 +447,24 @@ async def test_server_settings_admin_sets_channel_member_refused(
     harness: BotHarness,
 ) -> None:
     refused = await harness.alice.slash("strife", subcommand="server")
-    refused_blob = _blob(harness.alice, refused)
+    refused_blob = refused.text()
     assert harness.shows(refused_blob, "errors.admin_required")
     _assert_no_traceback(refused_blob)
 
-    tables = _add_text_channel(harness, "tables")
+    tables = harness.add_text_channel("tables")
     opened = await harness.owner.slash("strife", subcommand="server")
-    view = _shown(harness.owner, opened)
+    view = opened.view()
     assert harness.shows(text(view), "server.title")
     assert harness.shows(text(view), "server.no_channel")
     channel_select = next(s for s in selects(view) if s.source == "channel")
     picked = await harness.owner.select(
         view, [str(tables.id)], custom_id=channel_select.custom_id
     )
-    updated = _shown(harness.owner, picked)
+    updated = picked.view()
     success = "\n".join(
         (
             text(updated),
-            _blob(harness.owner, picked),
+            picked.text(),
             "\n".join(text(m) for m in harness.owner.ephemerals()[-4:]),
         )
     )
@@ -549,7 +504,7 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
     outside = await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=harness.games_channel_id
     )
-    outside_blob = _blob(harness.alice, outside)
+    outside_blob = outside.text()
     assert harness.shows(outside_blob, "errors.no_game_in_channel")
     _assert_no_traceback(outside_blob)
 
@@ -559,7 +514,7 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
     wrong = await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=ttt.id
     )
-    wrong_blob = _blob(harness.alice, wrong)
+    wrong_blob = wrong.text()
     assert harness.shows(wrong_blob, "errors.wrong_game_command")
     _assert_no_traceback(wrong_blob)
 
@@ -578,21 +533,21 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
     spectator = await harness.carol.slash(
         "chess", subcommand="move", move="e4", channel=thread.id
     )
-    spec_blob = _blob(harness.carol, spectator)
+    spec_blob = spectator.text()
     assert harness.shows(spec_blob, "errors.not_a_player")
     _assert_no_traceback(spec_blob)
 
     waiting = await harness.bob.slash(
         "chess", subcommand="move", move="e5", channel=thread.id
     )
-    waiting_blob = _blob(harness.bob, waiting)
+    waiting_blob = waiting.text()
     assert harness.shows(waiting_blob, "common.cannot_act")
     _assert_no_traceback(waiting_blob)
 
     played = await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=thread.id
     )
-    played_blob = _blob(harness.alice, played)
+    played_blob = played.text()
     assert harness.shows(played_blob, "game.move_submitted")
     _assert_no_traceback(played_blob)
 
@@ -618,17 +573,17 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
 
 async def test_error_presentation_is_friendly_ephemeral(harness: BotHarness) -> None:
     unknown = await harness.alice.slash("play", game="not-a-game")
-    unknown_blob = _blob(harness.alice, unknown)
+    unknown_blob = unknown.text()
     assert unknown.ephemeral
     assert harness.shows(unknown_blob, "errors.unknown_game")
     assert "Traceback" not in unknown_blob
     replay = await harness.alice.slash("strife", subcommand="replay", match="!!!!!!")
-    replay_blob = _blob(harness.alice, replay)
+    replay_blob = replay.text()
     assert harness.shows(replay_blob, "common.match_not_found")
     _assert_no_traceback(unknown_blob, replay_blob)
     profile_game = await harness.alice.slash(
         "strife", subcommand="profile", game="nope"
     )
-    profile_blob = _blob(harness.alice, profile_game)
+    profile_blob = profile_game.text()
     assert harness.shows(profile_blob, "errors.unknown_game")
     _assert_no_traceback(profile_blob)

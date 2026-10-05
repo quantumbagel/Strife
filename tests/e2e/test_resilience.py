@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
-import hmac
 import shutil
 from pathlib import Path
 from typing import Any
 
-import msgpack
 import pytest
 
 from strife.routing import prefixes as P
 from tests.harness.bot import BotHarness, configure_games
-from tests.harness.driver import is_finished_status, start_match
-from tests.harness.fake_discord import InteractionResult, StoredChannel
+from tests.harness.driver import click_tile, is_finished_status, start_match
+from tests.harness.fake_discord import InteractionResult
 from tests.harness.render import (
     all_public_text,
     buttons,
+    find_board,
+    find_live_rematch,
     find_message,
+    refresh_message,
     selects,
     text,
     tile_button,
@@ -42,75 +42,12 @@ def _install_template(dest: Path) -> None:
     shutil.copytree(_TEMPLATE, dest)
 
 
-def _signed_custom_id(
-    prefix: str,
-    resource_id: int,
-    source: str,
-    payload: dict[str, Any] | None = None,
-    *,
-    signing_key: bytes = _SIGNING_KEY,
-) -> str:
-    """Discord custom_id with the harness HMAC, so the router will decode it."""
-    packed = msgpack.packb({"s": source, "p": payload or {}})
-    digest = hmac.new(
-        signing_key,
-        f"{prefix}{resource_id}".encode() + packed,
-        hashlib.sha256,
-    ).digest()[:_MAC_BYTES]
-    sig = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    blob = base64.urlsafe_b64encode(packed).rstrip(b"=").decode()
-    return f"{prefix}{resource_id}/{blob}.{sig}"
-
-
-def _thread_blob(harness: BotHarness, thread_id: int) -> str:
-    return all_public_text(harness, thread_id, include_deleted=True)
-
-
 def _visible(user: FakeUser, result: InteractionResult | None = None) -> str:
     payloads: list[dict[str, Any]] = []
     if result is not None:
         payloads.extend(p for p in (result.message, *result.followups) if p)
     payloads.extend(user.ephemerals()[-6:])
     return "\n".join(text(p) for p in payloads if p)
-
-
-def _board_ttt(harness: BotHarness, thread_id: int) -> dict[str, Any]:
-    for message in reversed(harness.thread_messages(thread_id)):
-        tiles = [b for b in buttons(message) if (b.source or "").startswith("tile_")]
-        if len(tiles) == 9:
-            return message
-    raise AssertionError(f"no tic-tac-toe board in thread {thread_id}")
-
-
-def _refresh(harness: BotHarness, message: dict[str, Any]) -> dict[str, Any]:
-    current = harness.discord.get_message(int(message["id"]))
-    assert current is not None, f"message {message.get('id')} disappeared"
-    return current
-
-
-def _ensure_dm_channel(harness: BotHarness, user: FakeUser) -> int:
-    fake = harness.discord
-    existing = fake.dms.get(user.id)
-    if existing is not None:
-        return existing
-    channel = StoredChannel(
-        id=fake.ids.next(),
-        guild_id=None,
-        name="",
-        type=1,
-        recipient_id=user.id,
-    )
-    fake.channels[channel.id] = channel
-    fake.dms[user.id] = channel.id
-    if fake.bot is not None:
-        fake.bot._connection.parse_channel_create(channel.payload(fake))
-    return channel.id
-
-
-def _add_text_channel(harness: BotHarness, name: str) -> StoredChannel:
-    channel = harness.discord.add_text_channel(harness.guild_id, name)
-    harness.bot._connection.parse_channel_create(channel.payload(harness.discord))
-    return channel
 
 
 def _mark_deleted_while_down(harness: BotHarness, message_id: int | None) -> None:
@@ -129,28 +66,6 @@ def _remove_guild_member(harness: BotHarness, user_id: int) -> None:
     harness.discord.members.pop((gid, user_id), None)
 
 
-async def _click_tile(
-    user: FakeUser, board: dict[str, Any], col: int, row: int
-) -> dict[str, Any]:
-    tile = tile_button(board, col, row)
-    await user.click(board, custom_id=tile.custom_id)
-    updated = user.harness.discord.get_message(int(board["id"]))
-    if updated is not None:
-        return updated
-    return _board_ttt(user.harness, int(board["channel_id"]))
-
-
-async def _terminate_bot_backends(harness: BotHarness) -> int:
-    rows = await harness.db.fetch(
-        """
-        SELECT pg_terminate_backend(pid) AS killed
-        FROM pg_stat_activity
-        WHERE datname = current_database() AND pid <> pg_backend_pid()
-        """
-    )
-    return sum(1 for row in rows if row["killed"])
-
-
 async def _occupancy_of(harness: BotHarness, user_id: int) -> Any:
     sessions = getattr(harness.bot, "sessions", None)
     if sessions is None or harness.bot.is_closed():
@@ -159,13 +74,13 @@ async def _occupancy_of(harness: BotHarness, user_id: int) -> Any:
 
 
 async def _finish_ttt(harness: BotHarness, thread_id: int) -> Any:
-    board = _board_ttt(harness, thread_id)
+    board = find_board(harness, thread_id, source_prefix="tile_", count=9)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN):
         current = harness.discord.get_message(int(board["id"]))
         if current is None:
-            current = _board_ttt(harness, thread_id)
-        board = await _click_tile(actors[i % 2], current, col, row)
+            current = find_board(harness, thread_id, source_prefix="tile_", count=9)
+        board = await click_tile(actors[i % 2], current, col, row)
     row = await harness.match_row(thread_id=thread_id)
     assert row is not None
     match_id = int(row["id"])
@@ -178,45 +93,11 @@ async def _finish_ttt(harness: BotHarness, thread_id: int) -> Any:
     return await harness.match_row(match_id=match_id)
 
 
-def _rematch_message(harness: BotHarness) -> dict[str, Any]:
-    for message in reversed(harness.discord.messages_in(harness.games_channel_id)):
-        if any((b.source or "") == "vote" for b in buttons(message)):
-            return message
-    raise AssertionError("no rematch vote control in the games channel")
-
-
-async def _dispatch_component(
-    user: FakeUser,
-    message: dict[str, Any] | int,
-    custom_id: str,
-    *,
-    component_type: int = 2,
-    values: list[str] | None = None,
-) -> str:
-    """Gateway component interaction without requiring a successful callback."""
-    payload_msg = user._resolve_message(message)
-    data: dict[str, Any] = {
-        "custom_id": custom_id,
-        "component_type": int(component_type),
-    }
-    if values is not None:
-        data["values"] = list(values)
-    payload = user._interaction_payload(
-        type=3,
-        channel_id=int(payload_msg["channel_id"]),
-        data=data,
-        message=payload_msg,
-    )
-    user.harness.bot._connection.parse_interaction_create(payload)
-    await user.harness.settle()
-    return str(payload["token"])
-
-
 async def test_board_edit_404_reposts_board(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     board_id = int(board["id"])
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
@@ -225,13 +106,13 @@ async def test_board_edit_404_reposts_board(harness: BotHarness) -> None:
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=404
     )
-    await _click_tile(harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
 
     async def _reposted() -> bool:
         if not any(m["source"] == "tile_00" for m in await harness.moves(match_id)):
             return False
         try:
-            replacement = _board_ttt(harness, thread.id)
+            replacement = find_board(harness, thread.id, source_prefix="tile_", count=9)
         except AssertionError:
             return False
         return int(replacement["id"]) != board_id
@@ -241,7 +122,7 @@ async def test_board_edit_404_reposts_board(harness: BotHarness) -> None:
         timeout=8.0,
         message="replacement board never appeared after edit 404",
     )
-    replacement = _board_ttt(harness, thread.id)
+    replacement = find_board(harness, thread.id, source_prefix="tile_", count=9)
     assert int(replacement["id"]) != board_id
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -266,8 +147,8 @@ async def test_thread_send_500_and_403_keep_match_live(harness: BotHarness) -> N
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board_ttt(harness, thread.id)
-    board = await _click_tile(harness.alice, board, 0, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    board = await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
     harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=403)
@@ -279,8 +160,8 @@ async def test_thread_send_500_and_403_keep_match_live(harness: BotHarness) -> N
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board_ttt(harness, thread.id)
-    board = await _click_tile(harness.bob, board, 1, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    board = await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
@@ -291,7 +172,7 @@ async def test_dm_failure_posts_notice_and_match_stays_playable(
     thread = await start_match(
         harness, "spyfall", creator=harness.alice, joiners=[harness.bob], bots=1
     )
-    blob = _thread_blob(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     peek = any(
         (b.source or "") == "peek"
         for m in harness.thread_messages(thread.id)
@@ -302,7 +183,7 @@ async def test_dm_failure_posts_notice_and_match_stays_playable(
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    board = find_message(harness.thread_messages(thread.id), button_label="Pass")
+    board = find_message(harness.thread_messages(thread.id), source="pass")
     if any((b.source or "") == "peek" and not b.disabled for b in buttons(board)):
         await harness.alice.click(board, source="peek")
         assert any(text(m).strip() for m in harness.alice.ephemerals()[-3:])
@@ -316,7 +197,7 @@ async def test_expired_interaction_callback_does_not_apply_move(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     tile = tile_button(board, 0, 0)
     assert tile.custom_id
     row = await harness.match_row(thread_id=thread.id)
@@ -330,12 +211,12 @@ async def test_expired_interaction_callback_does_not_apply_move(
         code=10062,
         message="Unknown interaction",
     )
-    await _dispatch_component(harness.alice, board, tile.custom_id)
+    await harness.alice.dispatch_component(board, tile.custom_id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     assert not any(m["source"] == "tile_00" for m in await harness.moves(match_id))
-    board = _board_ttt(harness, thread.id)
-    await _click_tile(harness.alice, board, 0, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
@@ -345,13 +226,13 @@ async def test_db_disconnect_mid_move_retries_or_ends_cleanly(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
-    killed = await _terminate_bot_backends(harness)
+    killed = await harness.terminate_bot_backends()
     assert killed >= 1, "bot pool had no connections to terminate"
-    await _click_tile(harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
 
     async def _recovered() -> bool:
         live = await harness.match_row(match_id=match_id)
@@ -368,12 +249,12 @@ async def test_db_disconnect_mid_move_retries_or_ends_cleanly(
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None
-    blob = _thread_blob(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     stayed_live = live["status"] == "live"
     if stayed_live:
         assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
-        board = _board_ttt(harness, thread.id)
-        await _click_tile(harness.bob, board, 1, 0)
+        board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+        await click_tile(harness.bob, board, 1, 0)
         assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
     else:
         assert harness.shows(blob, "match.save_failed") or harness.shows(
@@ -389,21 +270,21 @@ async def test_db_disconnect_mid_move_retries_or_ends_cleanly(
         )
         find_message(
             harness.discord.messages_in(harness.games_channel_id),
-            button_label="Join",
+            source="join",
         )
 
     await asyncio.wait_for(harness.restart(), timeout=20.0)
     if stayed_live:
         await harness.wait_for(
             lambda: harness.shows(
-                _thread_blob(harness, thread.id), "match.session_resumed"
+                all_public_text(harness, thread.id), "match.session_resumed"
             ),
             message="match did not resume after DB disconnect restart",
         )
         live = await harness.match_row(match_id=match_id)
         assert live is not None and live["status"] == "live"
-        board = _board_ttt(harness, thread.id)
-        await _click_tile(harness.alice, board, 1, 1)
+        board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+        await click_tile(harness.alice, board, 1, 1)
         assert any(m["source"] == "tile_11" for m in await harness.moves(match_id))
     else:
 
@@ -422,7 +303,7 @@ async def test_append_conflict_interrupts_and_releases_players(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
@@ -439,10 +320,10 @@ async def test_append_conflict_interrupts_and_releases_players(
         next_index,
         alice_seat,
     )
-    await _click_tile(harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
 
     async def _interrupted() -> bool:
-        return harness.shows(_thread_blob(harness, thread.id), "match.interrupted")
+        return harness.shows(all_public_text(harness, thread.id), "match.interrupted")
 
     await harness.wait_for(
         _interrupted, timeout=8.0, message="append conflict never posted interrupted"
@@ -459,7 +340,7 @@ async def test_append_conflict_interrupts_and_releases_players(
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
@@ -467,8 +348,8 @@ async def test_resume_disabled_game_still_playable(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
-    board = await _click_tile(harness.alice, board, 0, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    board = await click_tile(harness.alice, board, 0, 0)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
@@ -479,19 +360,19 @@ async def test_resume_disabled_game_still_playable(harness: BotHarness) -> None:
     await harness.restart(before_boot=_disable)
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_blob(harness, thread.id), "match.session_resumed"
+            all_public_text(harness, thread.id), "match.session_resumed"
         ),
         message="disabled tictactoe never resumed",
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board_ttt(harness, thread.id)
-    await _click_tile(harness.bob, board, 1, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
     refused = await harness.carol.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    assert harness.shows(_visible(harness.carol, refused), "errors.game_disabled")
+    assert harness.shows(refused.text(), "errors.game_disabled")
 
 
 async def test_resume_uninstalled_plugin_abandons(boot) -> None:
@@ -513,7 +394,7 @@ async def test_resume_uninstalled_plugin_abandons(boot) -> None:
 
     await harness.restart(before_boot=_uninstall)
     await harness.wait_for(
-        lambda: harness.shows(_thread_blob(harness, thread.id), "match.interrupted"),
+        lambda: harness.shows(all_public_text(harness, thread.id), "match.interrupted"),
         timeout=8.0,
         message="uninstalled plugin match was not interrupted",
     )
@@ -524,7 +405,7 @@ async def test_resume_uninstalled_plugin_abandons(boot) -> None:
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
@@ -534,7 +415,7 @@ async def test_resume_missing_messages_archived_thread_and_left_guild(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
@@ -553,7 +434,7 @@ async def test_resume_missing_messages_archived_thread_and_left_guild(
     await harness.restart(before_boot=_while_down)
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_blob(harness, thread_id), "match.session_resumed"
+            all_public_text(harness, thread_id), "match.session_resumed"
         ),
         timeout=8.0,
         message="match with missing board/header did not resume",
@@ -571,9 +452,9 @@ async def test_resume_missing_messages_archived_thread_and_left_guild(
         ),
         message="board was not recreated after missing messages",
     )
-    new_board = _board_ttt(harness, thread_id)
+    new_board = find_board(harness, thread_id, source_prefix="tile_", count=9)
     assert int(new_board["id"]) != board_id
-    await _click_tile(harness.alice, new_board, 0, 0)
+    await click_tile(harness.alice, new_board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
@@ -592,14 +473,14 @@ async def test_resume_match_with_no_moves(harness: BotHarness) -> None:
     await harness.restart()
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_blob(harness, thread.id), "match.session_resumed"
+            all_public_text(harness, thread.id), "match.session_resumed"
         ),
         message="empty-log match never resumed",
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board_ttt(harness, thread.id)
-    await _click_tile(harness.alice, board, 0, 0)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
@@ -626,7 +507,7 @@ async def test_resume_until_any_with_timeout_in_log(harness: BotHarness) -> None
     await harness.restart()
     await harness.wait_for(
         lambda: harness.shows(
-            _thread_blob(harness, thread.id), "match.session_resumed"
+            all_public_text(harness, thread.id), "match.session_resumed"
         ),
         message="spyfall with timeout-in-log never resumed",
     )
@@ -644,7 +525,7 @@ async def test_resume_until_any_with_timeout_in_log(harness: BotHarness) -> None
         ),
         message="spyfall Pass never returned after timeout catch-up",
     )
-    board = find_message(harness.thread_messages(thread.id), button_label="Pass")
+    board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -655,7 +536,7 @@ async def test_click_during_resume_waits_or_retries(harness: BotHarness) -> None
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
@@ -701,8 +582,8 @@ async def test_click_during_resume_waits_or_retries(harness: BotHarness) -> None
         f"in-flight resume click neither applied nor rejected; tiles={tiles} blob={retry_blob!r}"
     )
     if not applied and live["status"] == "live":
-        board = _board_ttt(harness, thread.id)
-        await _click_tile(harness.alice, board, 0, 0)
+        board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+        await click_tile(harness.alice, board, 0, 0)
         assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
@@ -717,7 +598,7 @@ async def test_shutdown_pauses_live_match_and_second_close_is_idempotent(
     match_id = int(row["id"])
     await harness.bot.close()
     await harness.bot.close()
-    blob = _thread_blob(harness, thread.id)
+    blob = all_public_text(harness, thread.id)
     assert harness.shows(blob, "match.session_paused"), blob
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -729,12 +610,12 @@ async def test_shutdown_during_lobby_launch(harness: BotHarness) -> None:
     )
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     await harness.bob.click(lobby, source="join")
-    lobby = _refresh(harness, lobby)
+    lobby = refresh_message(harness, lobby)
     await harness.alice.click(lobby, source="ready")
-    lobby = _refresh(harness, lobby)
+    lobby = refresh_message(harness, lobby)
     rest_before = harness.discord.rest_call_count
 
     async def _close_after_launch_rest() -> None:
@@ -759,7 +640,7 @@ async def test_shutdown_during_lobby_launch(harness: BotHarness) -> None:
     rows = await harness.db.fetch("SELECT status, thread_id FROM matches")
     public = all_public_text(harness, harness.games_channel_id)
     thread = harness.discord.newest_thread(harness.games_channel_id)
-    thread_blob = _thread_blob(harness, thread.id) if thread is not None else ""
+    thread_blob = all_public_text(harness, thread.id) if thread is not None else ""
     if not rows:
         assert harness.shows(public, "lobby.closed_restart") or not any(
             (b.source or "") == "ready" and not b.disabled
@@ -785,7 +666,7 @@ async def test_shutdown_disables_open_rematch_offers(harness: BotHarness) -> Non
     )
     finished = await _finish_ttt(harness, thread.id)
     assert finished is not None and finished["status"] == "completed"
-    rematch = _rematch_message(harness)
+    rematch = find_live_rematch(harness)
     vote = next(b for b in buttons(rematch) if b.source == "vote")
     assert not vote.disabled
     await harness.bot.close()
@@ -802,21 +683,23 @@ async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> 
     cat_view = catalog.message or harness.alice.ephemerals()[-1]
     cat_view = harness.discord.get_message(int(cat_view["id"])) or cat_view
     await harness.alice.click(cat_view, source="next")
-    cat_view = _refresh(harness, cat_view)
-    forged_cat = _signed_custom_id(P.CAT_NAV, harness.alice.id, "next", {"page": 99})
+    cat_view = refresh_message(harness, cat_view)
+    forged_cat = harness.signed_custom_id(
+        P.CAT_NAV, harness.alice.id, "next", {"page": 99}
+    )
     bad_cat = await harness.alice.click_custom_id(cat_view, forged_cat)
-    assert "Traceback" not in _visible(harness.alice, bad_cat)
+    assert "Traceback" not in bad_cat.text()
 
     about = await harness.alice.slash("strife", subcommand="about")
     about_view = about.message or harness.alice.ephemerals()[-1]
     about_view = harness.discord.get_message(int(about_view["id"])) or about_view
     await harness.alice.click(about_view, source="changes")
-    about_view = _refresh(harness, about_view)
-    forged_about = _signed_custom_id(
+    about_view = refresh_message(harness, about_view)
+    forged_about = harness.signed_custom_id(
         P.ABOUT_NAV, harness.alice.id, "nope", {"tab": "missing"}
     )
     bad_about = await harness.alice.click_custom_id(about_view, forged_about)
-    assert "Traceback" not in _visible(harness.alice, bad_about)
+    assert "Traceback" not in bad_about.text()
 
     profile = await harness.alice.slash("strife", subcommand="profile")
     prof_view = profile.message or harness.alice.ephemerals()[-1]
@@ -824,12 +707,14 @@ async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> 
     assert harness.shows(text(prof_view), "profile.no_matches") or (
         harness.alice.name in text(prof_view)
     )
-    forged_prof = _signed_custom_id(P.PROF_NAV, 1, "profile", {"page": 0, "user": 1})
+    forged_prof = harness.signed_custom_id(
+        P.PROF_NAV, 1, "profile", {"page": 0, "user": 1}
+    )
     bad_prof = await harness.alice.click_custom_id(prof_view, forged_prof)
-    assert "Traceback" not in _visible(harness.alice, bad_prof)
+    assert "Traceback" not in bad_prof.text()
 
     refused = await harness.alice.slash("strife", subcommand="server")
-    assert harness.shows(_visible(harness.alice, refused), "errors.admin_required")
+    assert harness.shows(refused.text(), "errors.admin_required")
     opened = await harness.owner.slash("strife", subcommand="server")
     settings_view = opened.message or harness.owner.ephemerals()[-1]
     settings_view = (
@@ -838,7 +723,7 @@ async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> 
     channel_select = next(
         s for s in selects(settings_view) if s.source == "channel" and s.custom_id
     )
-    extra = _add_text_channel(harness, "tables")
+    extra = harness.add_text_channel("tables")
     await harness.owner.select(
         settings_view, [str(extra.id)], custom_id=channel_select.custom_id
     )
@@ -847,19 +732,17 @@ async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> 
         harness.guild_id,
     )
     assert stored == extra.id
-    settings_view = _refresh(harness, settings_view)
-    forged_server = _signed_custom_id(P.SERVER_NAV, harness.guild_id, "open", {})
+    settings_view = refresh_message(harness, settings_view)
+    forged_server = harness.signed_custom_id(P.SERVER_NAV, harness.guild_id, "open", {})
     alice_server = await harness.alice.click_custom_id(settings_view, forged_server)
-    assert harness.shows(_visible(harness.alice, alice_server), "errors.admin_required")
+    assert harness.shows(alice_server.text(), "errors.admin_required")
     owner_server = await harness.owner.click_custom_id(settings_view, forged_server)
     stored = await harness.db.fetchval(
         "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
         harness.guild_id,
     )
     assert stored == extra.id
-    assert not harness.shows(
-        _visible(harness.owner, owner_server), "errors.admin_required"
-    )
+    assert not harness.shows(owner_server.text(), "errors.admin_required")
     opened = await harness.owner.slash("strife", subcommand="server")
     settings_view = opened.message or harness.owner.ephemerals()[-1]
     settings_view = (
@@ -878,17 +761,17 @@ async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> 
     )
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     garbage = await harness.alice.click_custom_id(lobby, "not-a-custom-id")
-    assert harness.shows(
-        _visible(harness.alice, garbage), "common.button_expired"
-    ) or harness.shows(_visible(harness.alice, garbage), "common.error")
+    assert harness.shows(garbage.text(), "common.button_expired") or harness.shows(
+        garbage.text(), "common.error"
+    )
     expired = await harness.alice.click_custom_id(lobby, "g_move:1/~expiredtoken.sig")
-    assert harness.shows(_visible(harness.alice, expired), "common.button_expired")
-    unknown = _signed_custom_id("zzz:", 1, "nope", {})
+    assert harness.shows(expired.text(), "common.button_expired")
+    unknown = harness.signed_custom_id("zzz:", 1, "nope", {})
     unknown_res = await harness.alice.click_custom_id(lobby, unknown)
-    assert harness.shows(_visible(harness.alice, unknown_res), "common.error")
+    assert harness.shows(unknown_res.text(), "common.error")
 
 
 async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> None:
@@ -897,49 +780,51 @@ async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> N
     )
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     await harness.bob.click(lobby, source="join")
-    lobby = _refresh(harness, lobby)
+    lobby = refresh_message(harness, lobby)
     await harness.alice.click(lobby, source="ready")
-    lobby = _refresh(harness, lobby)
+    lobby = refresh_message(harness, lobby)
     await harness.bob.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="game thread missing",
     )
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
+    thread = harness.thread_for(
+        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
+    )
     catalog = await harness.carol.slash("strife", subcommand="catalog")
     scratch = catalog.message or harness.carol.ephemerals()[-1]
     scratch = harness.discord.get_message(int(scratch["id"])) or scratch
-    forged_lobby = _signed_custom_id(P.LOBBY_JOIN, 999_999_999, "join", {})
+    forged_lobby = harness.signed_custom_id(P.LOBBY_JOIN, 999_999_999, "join", {})
     dead_lobby = await harness.carol.click_custom_id(scratch, forged_lobby)
-    dead_blob = _visible(harness.carol, dead_lobby)
+    dead_blob = dead_lobby.text()
     assert (
         harness.shows(dead_blob, "lobby.already_dead")
         or harness.shows(dead_blob, "common.error")
         or harness.shows(dead_blob, "common.button_expired")
         or harness.shows(dead_blob, "common.game_ended")
     )
-    board = _board_ttt(harness, thread.id)
-    await _click_tile(harness.alice, board, 0, 0)
-    noop = _signed_custom_id(P.REPLAY_NOOP, thread.id, "noop", {})
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    await click_tile(harness.alice, board, 0, 0)
+    noop = harness.signed_custom_id(P.REPLAY_NOOP, thread.id, "noop", {})
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     noop_res = await harness.alice.click_custom_id(board, noop)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     assert any(m["source"] == "tile_00" for m in await harness.moves(int(row["id"])))
-    assert not harness.shows(_visible(harness.alice, noop_res), "common.game_ended")
+    assert not harness.shows(noop_res.text(), "common.game_ended")
 
     already = await harness.alice.slash(
         "play", game="connect_four", channel=harness.games_channel_id
     )
-    assert harness.shows(_visible(harness.alice, already), "errors.already_in_session")
-    forged_forfeit = _signed_custom_id(P.FORFEIT, 999_999_999, "forfeit", {})
+    assert harness.shows(already.text(), "errors.already_in_session")
+    forged_forfeit = harness.signed_custom_id(P.FORFEIT, 999_999_999, "forfeit", {})
     bad_forfeit = await harness.alice.click_custom_id(scratch, forged_forfeit)
-    assert harness.shows(
-        _visible(harness.alice, bad_forfeit), "errors.no_session"
-    ) or harness.shows(_visible(harness.alice, bad_forfeit), "common.error")
+    assert harness.shows(bad_forfeit.text(), "errors.no_session") or harness.shows(
+        bad_forfeit.text(), "common.error"
+    )
 
     dice = await start_match(
         harness, "liars_dice", creator=harness.carol, joiners=[harness.dave]
@@ -973,24 +858,24 @@ async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> N
         except AssertionError:
             continue
     assert selected, "neither seated human could pick quantity"
-    forged_select = _signed_custom_id(P.G_SELECT, dice.id, "missing", {})
+    forged_select = harness.signed_custom_id(P.G_SELECT, dice.id, "missing", {})
     bad_sel = await actor.click_custom_id(
         dice_board, forged_select, component_type=3, values=["x"]
     )
-    sel_blob = _visible(actor, bad_sel)
+    sel_blob = bad_sel.text()
     assert (
         harness.shows(sel_blob, "errors.invalid_action")
         or harness.shows(sel_blob, "common.cannot_act")
         or harness.shows(sel_blob, "common.error")
     )
 
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     actors = (harness.alice, harness.bob)
     for i, (col, row_i) in enumerate(_WIN[1:]):
         current = harness.discord.get_message(int(board["id"]))
         if current is None:
-            current = _board_ttt(harness, thread.id)
-        board = await _click_tile(actors[(i + 1) % 2], current, col, row_i)
+            current = find_board(harness, thread.id, source_prefix="tile_", count=9)
+        board = await click_tile(actors[(i + 1) % 2], current, col, row_i)
     finished = await harness.match_row(thread_id=thread.id)
     assert finished is not None
 
@@ -999,7 +884,7 @@ async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> N
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(_done, message="tictactoe never finished for router rematch")
-    stale_board = _board_ttt(harness, thread.id)
+    stale_board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     stale_tile = next(
         b
         for b in buttons(stale_board)
@@ -1008,16 +893,16 @@ async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> N
     ended = await harness.eve.click(
         stale_board, custom_id=stale_tile.custom_id, allow_disabled=True
     )
-    ended_blob = _visible(harness.eve, ended)
+    ended_blob = ended.text()
     assert harness.shows(ended_blob, "common.game_ended") or harness.shows(
         ended_blob, "errors.not_a_player"
     )
-    rematch = _rematch_message(harness)
+    rematch = find_live_rematch(harness)
     await harness.alice.click(rematch, source="vote")
-    rematch = _refresh(harness, rematch)
-    forged_rematch = _signed_custom_id(P.REMATCH, 1, "vote", {})
+    rematch = refresh_message(harness, rematch)
+    forged_rematch = harness.signed_custom_id(P.REMATCH, 1, "vote", {})
     bad_rematch = await harness.bob.click_custom_id(rematch, forged_rematch)
-    rematch_blob = _visible(harness.bob, bad_rematch)
+    rematch_blob = bad_rematch.text()
     assert (
         harness.shows(rematch_blob, "errors.rematch_expired")
         or harness.shows(rematch_blob, "errors.rematch_unavailable")
@@ -1025,9 +910,11 @@ async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> N
     )
     replay_btn = next(b for b in buttons(rematch) if b.source == "open" and b.custom_id)
     await harness.alice.click(rematch, custom_id=replay_btn.custom_id)
-    forged_replay = _signed_custom_id(P.R_NAV, 999_999_999, "open", {"fresh": True})
+    forged_replay = harness.signed_custom_id(
+        P.R_NAV, 999_999_999, "open", {"fresh": True}
+    )
     bad_replay = await harness.alice.click_custom_id(rematch, forged_replay)
-    replay_blob = _visible(harness.alice, bad_replay)
+    replay_blob = bad_replay.text()
     assert (
         harness.shows(replay_blob, "common.match_not_found")
         or harness.shows(replay_blob, "common.error")
@@ -1041,7 +928,7 @@ async def test_bulk_delete_closes_lobby(harness: BotHarness) -> None:
     )
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     lobby_id = int(lobby["id"])
     harness.discord.user_bulk_delete(harness.games_channel_id, [lobby_id])
@@ -1052,7 +939,7 @@ async def test_bulk_delete_closes_lobby(harness: BotHarness) -> None:
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
@@ -1064,17 +951,15 @@ async def test_channel_delete_lobby_game_and_unrelated(harness: BotHarness) -> N
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
 
-    unrelated = _add_text_channel(harness, "noise")
+    unrelated = harness.add_text_channel("noise")
     harness.discord.user_delete_channel(unrelated.id)
     await harness.settle()
     still = await harness.match_row(match_id=match_id)
     assert still is not None and still["status"] == "live"
 
-    other = _add_text_channel(harness, "other-games")
+    other = harness.add_text_channel("other-games")
     await harness.carol.slash("play", game="connect_four", channel=other.id)
-    other_lobby = find_message(
-        harness.discord.messages_in(other.id), button_label="Join"
-    )
+    other_lobby = find_message(harness.discord.messages_in(other.id), source="join")
     other_id = int(other_lobby["id"])
     harness.discord.user_delete_channel(other.id)
     await harness.settle()
@@ -1086,7 +971,7 @@ async def test_channel_delete_lobby_game_and_unrelated(harness: BotHarness) -> N
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
     harness.discord.user_delete_channel(thread.id)
@@ -1106,14 +991,14 @@ async def test_channel_delete_lobby_game_and_unrelated(harness: BotHarness) -> N
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
 async def test_app_command_error_guild_only_and_unexpected(harness: BotHarness) -> None:
-    dm_id = _ensure_dm_channel(harness, harness.alice)
+    dm_id = harness.ensure_dm_channel(harness.alice)
     result = await harness.alice.slash("play", game="tictactoe", channel=dm_id)
-    blob = _visible(harness.alice, result)
+    blob = result.text()
     assert harness.shows(blob, "errors.guild_only"), blob
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
@@ -1156,7 +1041,7 @@ async def test_resume_deleted_thread_abandons(harness: BotHarness) -> None:
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
@@ -1182,23 +1067,25 @@ async def test_query_peek_does_not_record_a_move(harness: BotHarness) -> None:
         if any((b.source or "") == "peek" and not b.disabled for b in buttons(m))
     )
     peeked = await harness.alice.click(board, source="peek")
-    blob = _visible(harness.alice, peeked)
+    blob = peeked.text()
     assert blob.strip(), blob
     assert not any(m["source"] == "peek" for m in await harness.moves(match_id))
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    forged_query = _signed_custom_id(P.G_MOVE, thread.id, "missing_query", {"q": 1})
+    forged_query = harness.signed_custom_id(
+        P.G_MOVE, thread.id, "missing_query", {"q": 1}
+    )
     bad_query = await harness.bob.click_custom_id(board, forged_query)
-    assert harness.shows(
-        _visible(harness.bob, bad_query), "errors.invalid_action"
-    ) or harness.shows(_visible(harness.bob, bad_query), "common.error")
+    assert harness.shows(bad_query.text(), "errors.invalid_action") or harness.shows(
+        bad_query.text(), "common.error"
+    )
 
 
 async def test_archived_thread_unarchives_on_board_repost(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board_ttt(harness, thread.id)
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
@@ -1208,7 +1095,7 @@ async def test_archived_thread_unarchives_on_board_repost(harness: BotHarness) -
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=404
     )
-    await _click_tile(harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
     stored = harness.discord.channels.get(thread.id)
     assert stored is not None and stored.archived is False
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
@@ -1217,7 +1104,7 @@ async def test_archived_thread_unarchives_on_board_repost(harness: BotHarness) -
 
     async def _tile_taken() -> bool:
         try:
-            current = _board_ttt(harness, thread.id)
+            current = find_board(harness, thread.id, source_prefix="tile_", count=9)
         except AssertionError:
             return False
         return tile_button(current, 0, 0).disabled

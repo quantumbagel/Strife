@@ -21,8 +21,9 @@ from discord.user import ClientUser
 from discord.webhook.async_ import AsyncWebhookAdapter
 
 from strife.bot import StrifeBot
+from strife.engine.workers import shutdown_workers
 from strife.persistence.pool import _init_connection
-from strife.settings import Settings
+from strife.settings import Settings, get_settings
 from tests.harness.fake_discord import FakeDiscord
 from tests.harness.render import set_custom_id_decoder
 from tests.harness.users import FakeUser
@@ -152,6 +153,34 @@ def _guard_aiohttp(monkeypatch: Any) -> None:
     monkeypatch.setattr(aiohttp.ClientSession, "_request", _blocked)
 
 
+def _assert_plugin_deps_fake_installed(sync_plugin_deps: bool) -> None:
+    """Refuse to pip-install plugin extras unless tests stubbed ``subprocess.run``."""
+    if not sync_plugin_deps:
+        return
+    import subprocess as real_subprocess
+
+    import strife.plugins.deps as deps_mod
+
+    if getattr(deps_mod.subprocess, "run", None) is real_subprocess.run:
+        raise AssertionError(
+            "sync_plugin_deps=True requires tests to fake subprocess.run at "
+            "strife.plugins.deps before boot (never talk to a real pip index)"
+        )
+
+
+def _clear_process_caches() -> None:
+    """Drop process-global caches so one test cannot leak into the next."""
+    get_settings.cache_clear()
+    try:
+        from strife.plugins import deps as deps_mod
+
+        deps_mod._host_constraint_lines.cache_clear()
+        deps_mod.host_protected_distributions.cache_clear()
+    except Exception:  # noqa: BLE001
+        pass
+    set_custom_id_decoder(None)
+
+
 async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
@@ -234,6 +263,8 @@ class BotHarness:
         session: aiohttp.ClientSession,
         signing_key: str,
         tick_seconds: float,
+        sync_on_start: bool,
+        sync_plugin_deps: bool,
     ) -> None:
         self.bot = bot
         self.discord = discord
@@ -248,6 +279,8 @@ class BotHarness:
         self._session = session
         self._signing_key = signing_key
         self._tick_seconds = tick_seconds
+        self._sync_on_start = bool(sync_on_start)
+        self._sync_plugin_deps = bool(sync_plugin_deps)
 
     @property
     def alice(self) -> FakeUser:
@@ -290,9 +323,13 @@ class BotHarness:
         extra_guilds: Iterable[Mapping[str, Any]] | None = None,
         signing_key: str | None = None,
         tick_seconds: float = 0.25,
+        sync_on_start: bool = False,
+        sync_plugin_deps: bool = False,
     ) -> BotHarness:
         _clear_strife_env(monkeypatch)
         _guard_aiohttp(monkeypatch)
+        _clear_process_caches()
+        _assert_plugin_deps_fake_installed(sync_plugin_deps)
         cls._patch_lifecycle_clock(monkeypatch, tick_seconds)
 
         config_dir = tmp_path / "config"
@@ -352,8 +389,8 @@ class BotHarness:
             migrations_dir=REPO_ROOT / "migrations",
             changelog_dir=REPO_ROOT / "changelog",
             plugins_dir=plugins_dir,
-            sync_on_start=False,
-            sync_plugin_deps=False,
+            sync_on_start=bool(sync_on_start),
+            sync_plugin_deps=bool(sync_plugin_deps),
             signing_key=resolved_signing_key,
             database_min_size=1,
             database_max_size=5,
@@ -388,6 +425,8 @@ class BotHarness:
             session=bot.http._HTTPClient__session,  # type: ignore[attr-defined]
             signing_key=resolved_signing_key,
             tick_seconds=float(tick_seconds),
+            sync_on_start=bool(sync_on_start),
+            sync_plugin_deps=bool(sync_plugin_deps),
         )
         for user in users.values():
             user.harness = harness
@@ -445,6 +484,8 @@ class BotHarness:
         *,
         before_boot: BeforeBoot | None = None,
         signing_key: str | None = None,
+        sync_on_start: bool | None = None,
+        sync_plugin_deps: bool | None = None,
     ) -> None:
         """Shut down the bot (pausing live matches) and boot a new one on the same DB.
 
@@ -452,6 +493,7 @@ class BotHarness:
         the old bot is closed so tests can edit config or plugin files (e.g. change a
         build fingerprint) before the next ``setup_hook``.
         *signing_key* replaces the bot's custom-id HMAC key (simulates a new deploy).
+        *sync_on_start* / *sync_plugin_deps* override the flags used on the next boot.
         """
         owner_ids = self.bot.settings.owner_ids
         await self.bot.close()
@@ -465,6 +507,11 @@ class BotHarness:
             )
         if signing_key is not None:
             self._signing_key = signing_key
+        if sync_on_start is not None:
+            self._sync_on_start = bool(sync_on_start)
+        if sync_plugin_deps is not None:
+            self._sync_plugin_deps = bool(sync_plugin_deps)
+        _assert_plugin_deps_fake_installed(self._sync_plugin_deps)
         settings = Settings(
             _env_file=None,
             discord_token=_DUMMY_TOKEN,
@@ -475,8 +522,8 @@ class BotHarness:
             migrations_dir=REPO_ROOT / "migrations",
             changelog_dir=REPO_ROOT / "changelog",
             plugins_dir=self.plugins_dir,
-            sync_on_start=False,
-            sync_plugin_deps=False,
+            sync_on_start=self._sync_on_start,
+            sync_plugin_deps=self._sync_plugin_deps,
             signing_key=self._signing_key,
             database_min_size=1,
             database_max_size=5,
@@ -497,6 +544,8 @@ class BotHarness:
             except Exception:  # noqa: BLE001
                 pass
             await self.db.close()
+            _clear_process_caches()
+            shutdown_workers(wait=False)
 
     async def settle(self, *, quiet_iters: int = 4, interval: float = 0.015) -> None:
         """Wait until REST is quiet and the bot CPU pool has no in-flight work."""
@@ -617,6 +666,115 @@ class BotHarness:
             int(match_id),
         )
         return {int(row["user_id"]): int(row["seat_index"]) for row in rows}
+
+    async def player_results(self, match_id: int) -> dict[int, str]:
+        """Map seated human ``user_id`` to match result string."""
+        rows = await self.db.fetch(
+            "SELECT user_id, result FROM match_players "
+            "WHERE match_id = $1 AND user_id IS NOT NULL",
+            int(match_id),
+        )
+        return {int(row["user_id"]): str(row["result"]) for row in rows}
+
+    async def wait_status(
+        self,
+        match: Any,
+        *statuses: str,
+        timeout: float = 8.0,
+    ) -> Any:
+        """Poll until the match row's ``status`` is one of *statuses*."""
+        if hasattr(match, "keys") and "id" in match:
+            match_id = int(match["id"])
+        else:
+            match_id = int(match)
+        wanted = statuses or ("completed",)
+
+        async def _done() -> bool:
+            row = await self.match_row(match_id=match_id)
+            return row is not None and row["status"] in wanted
+
+        await self.wait_for(
+            _done,
+            timeout=timeout,
+            message=f"match {match_id} never reached {wanted}",
+        )
+        return await self.match_row(match_id=match_id)
+
+    def signed_custom_id(
+        self,
+        prefix: str,
+        resource_id: int,
+        source: str,
+        payload: dict[str, Any] | None = None,
+    ) -> str:
+        """Encode a custom_id with the running bot's HMAC signing key."""
+        encoder = getattr(getattr(self.bot, "router", None), "encoder", None)
+        encode = getattr(encoder, "encode", None)
+        if not callable(encode):
+            raise AssertionError("bot has no custom-id encoder")
+        return encode(prefix, int(resource_id), source, payload or {})
+
+    async def terminate_bot_backends(self) -> int:
+        """Kill other backends connected to this test database (simulates a drop)."""
+        rows = await self.db.fetch(
+            """
+            SELECT pg_terminate_backend(pid) AS killed
+            FROM pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid()
+            """
+        )
+        return sum(1 for row in rows if row["killed"])
+
+    def game_name(self, key: str) -> str:
+        """Display name for *key* from the running registry."""
+        registry = self.bot.game_registry
+        if registry is None:
+            raise AssertionError("bot has no game registry")
+        return str(registry.metadata(key).name)
+
+    def enabled_games(self) -> list[Any]:
+        """Registry metadata for games enabled in the running config."""
+        registry = self.bot.game_registry
+        if registry is None:
+            raise AssertionError("bot has no game registry")
+        return [
+            meta
+            for meta in registry.all()
+            if self.bot.config.games.for_game(meta.key).enabled
+        ]
+
+    def add_text_channel(self, name: str):
+        """Create a guild text channel and feed CHANNEL_CREATE to the bot."""
+        channel = self.discord.add_text_channel(self.guild_id, name)
+        if self.bot is not None:
+            self.bot._connection.parse_channel_create(channel.payload(self.discord))
+        return channel
+
+    def ensure_dm_channel(self, user: FakeUser | int) -> int:
+        """Ensure a DM channel exists for *user* (feeds CHANNEL_CREATE if new)."""
+        user_id = int(user.id if isinstance(user, FakeUser) else user)
+        return self.discord.ensure_dm_channel(user_id).id
+
+    async def wait_live_rematch(
+        self,
+        *,
+        exclude_ids: set[int] | None = None,
+        timeout: float = 8.0,
+    ):
+        """Wait until a rematch offer with an enabled vote control is posted."""
+        from tests.harness.render import find_live_rematch
+
+        def _found() -> bool:
+            try:
+                find_live_rematch(self, exclude_ids=exclude_ids)
+            except AssertionError:
+                return False
+            return True
+
+        await self.wait_for(
+            _found, timeout=timeout, message="live rematch never posted"
+        )
+        return find_live_rematch(self, exclude_ids=exclude_ids)
 
     async def add_guild(self, name: str, users: Iterable[Any] = ()) -> GuildRef:
         """Create another guild, add members, and feed ``GUILD_CREATE`` to the bot.

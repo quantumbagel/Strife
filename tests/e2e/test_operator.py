@@ -16,12 +16,9 @@ import yaml
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.fake_discord import (
-    StoredChannel,
     StoredEmoji,
-    _ids_from_route,
 )
 from tests.harness.render import buttons, find_message, text
-from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
 
@@ -438,65 +435,6 @@ async def _play_choices(harness: BotHarness) -> set[str]:
     return {str(c.get("value") or c.get("name") or "") for c in choices}
 
 
-def _patch_command_fetch(harness: BotHarness) -> None:
-    """HARNESS GAP: FakeDiscord implements PUT command sync but not GET fetch.
-
-    Guild ``strife/sync`` / ``strife/treediff`` call ``tree.fetch_commands``.
-    Persist PUTs and serve them on GET. Belongs on FakeDiscord itself.
-    """
-    fake = harness.discord
-    orig = fake.handle_http
-    store_global: list[Any] = []
-    store_guild: dict[int, list[Any]] = {}
-
-    async def handle_http(route, **kwargs: Any) -> Any:
-        method = route.method.upper()
-        path = route.path
-        if method == "GET" and path == "/applications/{application_id}/commands":
-            fake.rest_call_count += 1
-            fake._consume_fail_next(method, path)
-            return list(store_global)
-        if (
-            method == "GET"
-            and path == "/applications/{application_id}/guilds/{guild_id}/commands"
-        ):
-            fake.rest_call_count += 1
-            fake._consume_fail_next(method, path)
-            gid = int(_ids_from_route(route)["guild_id"])
-            return list(store_guild.get(gid, []))
-        result = await orig(route, **kwargs)
-        if method == "PUT" and path == "/applications/{application_id}/commands":
-            store_global[:] = list(result or [])
-        elif (
-            method == "PUT"
-            and path == "/applications/{application_id}/guilds/{guild_id}/commands"
-        ):
-            gid = int(_ids_from_route(route)["guild_id"])
-            store_guild[gid] = list(result or [])
-        return result
-
-    fake.handle_http = handle_http  # type: ignore[method-assign]
-
-
-def _ensure_dm_channel(harness: BotHarness, user: FakeUser) -> int:
-    fake = harness.discord
-    existing = fake.dms.get(user.id)
-    if existing is not None:
-        return existing
-    channel = StoredChannel(
-        id=fake.ids.next(),
-        guild_id=None,
-        name="",
-        type=1,
-        recipient_id=user.id,
-    )
-    fake.channels[channel.id] = channel
-    fake.dms[user.id] = channel.id
-    if fake.bot is not None:
-        fake.bot._connection.parse_channel_create(channel.payload(fake))
-    return channel.id
-
-
 def _write_emoji_plugin(dest: Path) -> None:
     _stamp_template(dest, key="opem", name="Emoji Pack")
     _write_emoji_kit(dest, valid=True, invalid_n=16)
@@ -544,7 +482,6 @@ async def test_unknown_quoting_and_usage_errors(harness: BotHarness) -> None:
 async def test_sync_clear_treediff_global_local_guild_and_dm(
     harness: BotHarness,
 ) -> None:
-    _patch_command_fetch(harness)
     global_reply = await _owner_admin(
         harness, "strife/sync", contains="Globally synced"
     )
@@ -567,7 +504,7 @@ async def test_sync_clear_treediff_global_local_guild_and_dm(
     assert "clear" in fetch_fail.lower()
     assert "globally" in fetch_fail.lower()
 
-    dm = _ensure_dm_channel(harness, harness.owner)
+    dm = harness.ensure_dm_channel(harness.owner)
     dm_reply = await _owner_admin(
         harness, "strife/sync local", contains="DM", channel=dm
     )
@@ -615,7 +552,7 @@ async def test_dbreset_refused_while_live_then_wipes_and_remigrates(
     )
     lobby = find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     assert any(
         (b.source or "") == "join" or (b.label or "") == "Join" for b in buttons(lobby)
@@ -657,7 +594,7 @@ async def test_dbreset_refused_while_live_then_wipes_and_remigrates(
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
 
 
@@ -672,7 +609,7 @@ async def test_uninstall_stops_live_match_and_lobby(harness: BotHarness) -> None
     )
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+        source="join",
     )
     gone = await _owner_admin(
         harness,
@@ -814,7 +751,7 @@ async def test_install_local_git_adds_overlay_and_is_playable(boot, tmp_path) ->
     thread = await start_match(
         harness, "oppass", creator=harness.alice, joiners=[harness.bob]
     )
-    board = find_message(harness.thread_messages(thread.id), button_label="Pass")
+    board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
 
     async def _done() -> bool:
@@ -938,7 +875,7 @@ async def test_update_refused_while_live_and_rolls_back_bad_code(
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
 
-    board = find_message(harness.thread_messages(thread.id), button_label="Pass")
+    board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
 
     async def _done() -> bool:

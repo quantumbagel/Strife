@@ -181,12 +181,17 @@ class FakeUser:
     async def slash(
         self,
         name: str,
+        /,
         subcommand: str | None = None,
         *,
         channel: int | None = None,
         **options: Any,
     ) -> InteractionResult:
-        """Invoke a chat-input command through ``parse_interaction_create``."""
+        """Invoke a chat-input command through ``parse_interaction_create``.
+
+        *name* is positional-only so a command option literally named ``name``
+        (e.g. ``/strife bot remove name:``) can be passed as a keyword.
+        """
         parts = [p for p in name.split() if p]
         if subcommand:
             parts.extend(p for p in subcommand.split() if p)
@@ -205,13 +210,17 @@ class FakeUser:
     async def autocomplete(
         self,
         name: str,
+        /,
         focused: str,
         subcommand: str | None = None,
         *,
         channel: int | None = None,
         **options: Any,
     ) -> list[dict[str, Any]]:
-        """Type-4 autocomplete; returns the choice list from the callback."""
+        """Type-4 autocomplete; returns the choice list from the callback.
+
+        *name* is positional-only so a focused option can itself be called ``name``.
+        """
         parts = [p for p in name.split() if p]
         if subcommand:
             parts.extend(p for p in subcommand.split() if p)
@@ -315,6 +324,37 @@ class FakeUser:
             message=payload_msg,
         )
         return await self._dispatch(payload)
+
+    async def dispatch_component(
+        self,
+        message_or_id: dict[str, Any] | int,
+        custom_id: str,
+        *,
+        component_type: int = 2,
+        values: list[str] | None = None,
+        channel_id: int | None = None,
+    ) -> str:
+        """Gateway component interaction that does not require a successful callback.
+
+        Returns the interaction token. Use this for forged or expired custom ids
+        where the bot may refuse to ack.
+        """
+        payload_msg = self._resolve_message(message_or_id)
+        data: dict[str, Any] = {
+            "custom_id": custom_id,
+            "component_type": int(component_type),
+        }
+        if values is not None:
+            data["values"] = list(values)
+        payload = self._interaction_payload(
+            type=3,
+            channel_id=int(channel_id or payload_msg["channel_id"]),
+            data=data,
+            message=payload_msg,
+        )
+        self.harness.bot._connection.parse_interaction_create(payload)
+        await self.harness.settle()
+        return str(payload["token"])
 
     async def select(
         self,

@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.render import buttons, text, tile_button
-from tests.harness.users import FakeUser
+from tests.harness.driver import click_tile
+from tests.harness.render import all_public_text, buttons, find_board, text
 
 pytestmark = pytest.mark.e2e
 
@@ -48,31 +48,19 @@ async def _start_tictactoe(harness: BotHarness) -> dict:
 
 
 def _board_in_thread(harness: BotHarness, thread_id: int) -> dict:
-    for message in reversed(harness.discord.messages_in(thread_id)):
-        tiles = [b for b in buttons(message) if (b.source or "").startswith("tile_")]
-        if len(tiles) == 9:
-            return message
-    raise AssertionError(f"no 3x3 board in thread {thread_id}")
-
-
-async def _click_tile(
-    harness: BotHarness, user: FakeUser, board: dict, col: int, row: int
-) -> dict:
-    tile = tile_button(board, col, row)
-    await user.click(board, source=tile.source)
-    updated = harness.discord.get_message(int(board["id"]))
-    assert updated is not None
-    return updated
+    return find_board(harness, thread_id, source_prefix="tile_", count=9)
 
 
 async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None:
     await _start_tictactoe(harness)
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
+    thread = harness.thread_for(
+        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
+    )
     board = _board_in_thread(harness, thread.id)
 
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN_MOVES):
-        board = await _click_tile(harness, actors[i % 2], board, col, row)
+        board = await click_tile(actors[i % 2], board, col, row)
 
     await harness.wait_for(
         lambda: (
@@ -141,12 +129,14 @@ async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None
 
 async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
     await _start_tictactoe(harness)
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
+    thread = harness.thread_for(
+        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
+    )
     board = _board_in_thread(harness, thread.id)
     board_id = int(board["id"])
 
-    board = await _click_tile(harness, harness.alice, board, 0, 0)
-    board = await _click_tile(harness, harness.bob, board, 1, 0)
+    board = await click_tile(harness.alice, board, 0, 0)
+    board = await click_tile(harness.bob, board, 1, 0)
     live_before = await harness.db.fetch("SELECT id, status FROM matches")
     assert len(live_before) == 1
     assert live_before[0]["status"] == "live"
@@ -165,11 +155,11 @@ async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
     )
     board = harness.discord.get_message(board_id)
     assert board is not None
-    assert harness.shows(_thread_text(harness, thread.id), "match.session_resumed")
+    assert harness.shows(all_public_text(harness, thread.id), "match.session_resumed")
 
     for i, (col, row) in enumerate(_WIN_MOVES[2:]):
         actor = harness.alice if i % 2 == 0 else harness.bob
-        board = await _click_tile(harness, actor, board, col, row)
+        board = await click_tile(actor, board, col, row)
 
     async def _finished() -> bool:
         status = await harness.db.fetchval(
@@ -190,7 +180,3 @@ async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
     )
     sources = [row["source"] for row in moves]
     assert sources == [f"tile_{c}{r}" for c, r in _WIN_MOVES]
-
-
-def _thread_text(harness: BotHarness, thread_id: int) -> str:
-    return "\n".join(text(m) for m in harness.discord.messages_in(thread_id))

@@ -10,8 +10,8 @@ import asyncpg
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import start_match
-from tests.harness.render import buttons, text, tile_button
+from tests.harness.driver import click_tile, start_match
+from tests.harness.render import buttons, text
 from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
@@ -70,17 +70,6 @@ async def _wait_board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
     return _board_in_thread(harness, thread_id)
 
 
-async def _click_tile(
-    harness: BotHarness, user: FakeUser, board: dict[str, Any], col: int, row: int
-) -> dict[str, Any]:
-    current = harness.discord.get_message(int(board["id"])) or board
-    tile = tile_button(current, col, row)
-    await user.click(current, custom_id=tile.custom_id)
-    updated = harness.discord.get_message(int(board["id"]))
-    assert updated is not None, f"board {board['id']} disappeared after click"
-    return updated
-
-
 async def _play_sequence(
     harness: BotHarness,
     thread_id: int,
@@ -91,7 +80,7 @@ async def _play_sequence(
     board = await _wait_board(harness, thread_id)
     actors = (first, second)
     for i, (col, row) in enumerate(moves):
-        board = await _click_tile(harness, actors[i % 2], board, col, row)
+        board = await click_tile(actors[i % 2], board, col, row)
     return board
 
 
@@ -99,11 +88,6 @@ async def _start_tictactoe(
     harness: BotHarness, creator: FakeUser, joiner: FakeUser
 ) -> Any:
     return await start_match(harness, "tictactoe", creator=creator, joiners=[joiner])
-
-
-def _interaction_text(user: FakeUser, result) -> str:
-    payloads = [p for p in (result.message, *result.followups, *user.ephemerals()) if p]
-    return "\n".join(text(p) for p in payloads)
 
 
 async def _tile_sources(harness: BotHarness, match_id: int) -> list[str]:
@@ -357,7 +341,7 @@ async def test_stats_across_wins_and_draw_match_profile(harness: BotHarness) -> 
         game="tictactoe",
         channel=harness.games_channel_id,
     )
-    alice_blob = _interaction_text(alice, alice_profile)
+    alice_blob = alice_profile.text()
     assert harness.shows(alice_blob, "profile.stats_title")
     assert harness.shows(alice_blob, "profile.stats", wins=2, losses=0, draws=1)
     assert harness.shows(alice_blob, "profile.stats_sub", played=3, rate=67)
@@ -368,7 +352,7 @@ async def test_stats_across_wins_and_draw_match_profile(harness: BotHarness) -> 
         game="tictactoe",
         channel=harness.games_channel_id,
     )
-    bob_blob = _interaction_text(bob, bob_profile)
+    bob_blob = bob_profile.text()
     assert harness.shows(bob_blob, "profile.stats", wins=0, losses=2, draws=1)
     assert harness.shows(bob_blob, "profile.stats_sub", played=3, rate=0)
 
@@ -380,7 +364,7 @@ async def test_concurrent_finishes_do_not_deadlock(harness: BotHarness) -> None:
     blocked = await alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    blocked_blob = _interaction_text(alice, blocked)
+    blocked_blob = blocked.text()
     assert harness.shows(blocked_blob, "errors.already_in_session"), blocked_blob
 
     thread_b = await _start_tictactoe(harness, carol, dave)
@@ -390,8 +374,8 @@ async def test_concurrent_finishes_do_not_deadlock(harness: BotHarness) -> None:
 
     col, row = _WIN_MOVES[-1]
     await asyncio.gather(
-        _click_tile(harness, alice, board_a, col, row),
-        _click_tile(harness, carol, board_b, col, row),
+        click_tile(alice, board_a, col, row),
+        click_tile(carol, board_b, col, row),
     )
 
     async def _both_completed() -> bool:
@@ -443,7 +427,7 @@ async def test_moves_persist_while_match_is_live(harness: BotHarness) -> None:
     expected: list[str] = []
     actors = (harness.alice, harness.bob)
     for i, (col, row_xy) in enumerate(_WIN_MOVES[:3]):
-        board = await _click_tile(harness, actors[i % 2], board, col, row_xy)
+        board = await click_tile(actors[i % 2], board, col, row_xy)
         expected.append(f"tile_{col}{row_xy}")
 
         async def _caught_up() -> bool:
@@ -479,7 +463,7 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
     still_live = await harness.alice.slash(
         "strife", subcommand="replay", match=live_code, channel=harness.games_channel_id
     )
-    live_blob = _interaction_text(harness.alice, still_live)
+    live_blob = still_live.text()
     assert harness.shows(live_blob, "common.replay_still_live"), live_blob
 
     board = await _play_sequence(
@@ -499,7 +483,7 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
     result = await harness.alice.slash(
         "strife", subcommand="replay", match=code, channel=harness.games_channel_id
     )
-    blob = _interaction_text(harness.alice, result)
+    blob = result.text()
     assert code in blob, blob
     assert harness.shows(blob, "replay.action_label"), blob
     assert any(
@@ -514,7 +498,7 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
         match=_UNKNOWN_CODE,
         channel=harness.games_channel_id,
     )
-    missing_blob = _interaction_text(harness.bob, missing)
+    missing_blob = missing.text()
     assert harness.shows(missing_blob, "common.match_not_found"), missing_blob
     assert harness.shows(missing_blob, "common_help.match_not_found"), missing_blob
 
@@ -524,7 +508,7 @@ async def test_abandoned_thread_delete_does_not_count_stats(
 ) -> None:
     thread = await _start_tictactoe(harness, harness.alice, harness.bob)
     board = await _wait_board(harness, thread.id)
-    await _click_tile(harness, harness.alice, board, 0, 0)
+    await click_tile(harness.alice, board, 0, 0)
 
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None and live["status"] == "live"
@@ -564,7 +548,7 @@ async def test_abandoned_thread_delete_does_not_count_stats(
         game="tictactoe",
         channel=harness.games_channel_id,
     )
-    blob = _interaction_text(harness.alice, profile)
+    blob = profile.text()
     assert harness.shows(blob, "profile.stats", wins=0, losses=0, draws=0), blob
     assert harness.shows(blob, "profile.stats_sub", played=0), blob
     assert harness.shows(blob, "profile.result_abandoned"), blob

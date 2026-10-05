@@ -125,6 +125,13 @@ def _emoji_text(emoji: Any) -> str | None:
     return str(emoji)
 
 
+def private_blob(user: Any) -> str:
+    """Flatten a user's DMs and ephemerals into one search string."""
+    dms = user.dms() if callable(getattr(user, "dms", None)) else ()
+    eph = user.ephemerals() if callable(getattr(user, "ephemerals", None)) else ()
+    return "\n".join(text(m) for m in (*dms, *eph))
+
+
 def text(message: dict[str, Any]) -> str:
     """Flatten content, embeds, and text-display components into one string."""
     parts: list[str] = []
@@ -225,6 +232,74 @@ def latest(channel_messages: list[dict[str, Any]]) -> dict[str, Any]:
     return channel_messages[-1]
 
 
+def refresh_message(harness: Any, message: dict[str, Any] | int) -> dict[str, Any]:
+    """Return the live payload for *message*, failing if Discord deleted it."""
+    mid = int(message["id"] if isinstance(message, dict) else message)
+    current = harness.discord.get_message(mid)
+    if current is None:
+        raise AssertionError(f"message {mid} is gone")
+    return current
+
+
+def find_lobby(
+    harness: Any,
+    *,
+    source: str = "join",
+    channel_id: int | None = None,
+    message_id: int | None = None,
+) -> dict[str, Any]:
+    """Return a lobby message that currently has a control with *source*."""
+    if message_id is not None:
+        return refresh_message(harness, int(message_id))
+    channel = int(channel_id or harness.games_channel_id)
+    for message in reversed(harness.discord.messages_in(channel)):
+        if any(button.source == source for button in buttons(message)):
+            return message
+        if any(sel.source == source for sel in selects(message)):
+            return message
+    raise AssertionError(f"no lobby with source={source!r} in channel {channel}")
+
+
+def find_board(
+    harness: Any,
+    thread_id: int,
+    *,
+    source_prefix: str,
+    count: int | None = None,
+) -> dict[str, Any]:
+    """Most recent public thread message whose buttons use *source_prefix*."""
+    for message in reversed(harness.thread_messages(int(thread_id))):
+        found = [
+            button
+            for button in buttons(message)
+            if (button.source or "").startswith(source_prefix)
+        ]
+        if not found:
+            continue
+        if count is None or len(found) == int(count):
+            return message
+    extra = f" count={count}" if count is not None else ""
+    raise AssertionError(f"no board with {source_prefix}*{extra} in thread {thread_id}")
+
+
+def find_live_rematch(
+    harness: Any,
+    *,
+    exclude_ids: set[int] | None = None,
+    channel_id: int | None = None,
+) -> dict[str, Any]:
+    """Most recent rematch offer with an enabled vote control (skips disabled/expired)."""
+    skip = exclude_ids or set()
+    channel = int(channel_id or harness.games_channel_id)
+    for message in reversed(harness.discord.messages_in(channel)):
+        if int(message["id"]) in skip:
+            continue
+        votes = [button for button in buttons(message) if button.source == "vote"]
+        if votes and any(not button.disabled for button in votes):
+            return message
+    raise AssertionError("no live rematch offer")
+
+
 def all_public_text(
     harness: Any,
     channel_or_thread_id: int,
@@ -258,13 +333,23 @@ def find_message(
     channel_messages: list[dict[str, Any]],
     *,
     contains: str | None = None,
+    source: str | None = None,
     button_label: str | None = None,
 ) -> dict[str, Any]:
-    """Return the most recent matching message in *channel_messages*."""
+    """Return the most recent matching message in *channel_messages*.
+
+    Prefer *source* (button or select custom-id source) over user-facing labels.
+    """
     for message in reversed(channel_messages):
         blob = text(message)
         if contains is not None and contains not in blob:
             continue
+        if source is not None:
+            has_source = any(b.source == source for b in buttons(message)) or any(
+                sel.source == source for sel in selects(message)
+            )
+            if not has_source:
+                continue
         if button_label is not None and not any(
             (b.label or "") == button_label for b in buttons(message)
         ):
@@ -273,6 +358,8 @@ def find_message(
     extras = []
     if contains is not None:
         extras.append(f"contains={contains!r}")
+    if source is not None:
+        extras.append(f"source={source!r}")
     if button_label is not None:
         extras.append(f"button_label={button_label!r}")
     raise AssertionError("no message matched " + (", ".join(extras) or "any filter"))

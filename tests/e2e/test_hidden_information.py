@@ -9,7 +9,14 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
-from tests.harness.render import all_public_text, buttons, describe, selects, text
+from tests.harness.render import (
+    all_public_text,
+    buttons,
+    describe,
+    private_blob,
+    selects,
+    text,
+)
 from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
@@ -89,10 +96,6 @@ class _PublicLog:
         )
 
 
-def _private_blob(user: FakeUser) -> str:
-    return "\n".join(text(m) for m in (*user.dms(), *user.ephemerals()))
-
-
 def _mention_in(blob: str, user: FakeUser) -> bool:
     return user.mention in blob or user.name in blob
 
@@ -135,13 +138,6 @@ def _find_control_message(
     )
 
 
-def _slash_blob(user: FakeUser, result) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    if not payloads:
-        payloads = user.ephemerals()[-2:]
-    return "\n".join(text(p) for p in payloads)
-
-
 def _assert_not_in_public(secret: str, public: _PublicLog, *, detail: str) -> None:
     joined = public.joined()
     assert secret not in joined, f"{detail} leaked publicly:\n{joined[-4000:]}"
@@ -156,10 +152,10 @@ def _assert_secret_held_by(
     detail: str,
 ) -> None:
     _assert_not_in_public(secret, public, detail=detail)
-    owner_blob = _private_blob(owner)
+    owner_blob = private_blob(owner)
     assert secret in owner_blob, f"{detail} never reached {owner.name}:\n{owner_blob}"
     for other in others:
-        blob = _private_blob(other)
+        blob = private_blob(other)
         assert secret not in blob, (
             f"{detail} visible to {other.name} (should be {owner.name} only):\n{blob}"
         )
@@ -295,7 +291,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     async def _roles_ready() -> dict[int, str] | None:
         found: dict[int, str] = {}
         for human in humans:
-            role = _role_from_private(_private_blob(human))
+            role = _role_from_private(private_blob(human))
             if role:
                 found[human.id] = role
         return found if len(found) == len(humans) else None
@@ -332,7 +328,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
         for other in others:
             if roles[other.id] == role:
                 continue
-            blob = _private_blob(other)
+            blob = private_blob(other)
             if unique:
                 assert unique not in blob, (
                     f"{other.name} saw {human.name}'s {role} instructions:\n{blob}"
@@ -394,7 +390,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     warned = remaining[0]
 
     async def _warning_dm() -> bool:
-        return harness.shows(_private_blob(warned), "match.turn_warning")
+        return harness.shows(private_blob(warned), "match.turn_warning")
 
     await harness.wait_for(
         _warning_dm,
@@ -407,12 +403,12 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     for other in humans:
         if other.id == warned.id:
             continue
-        assert not harness.shows(_private_blob(other), "match.turn_warning"), (
+        assert not harness.shows(private_blob(other), "match.turn_warning"), (
             f"turn warning leaked to {other.name}"
         )
 
     async def _timeout_dm() -> bool:
-        return harness.shows(_private_blob(warned), "match.hidden_action_timed_out")
+        return harness.shows(private_blob(warned), "match.hidden_action_timed_out")
 
     await harness.wait_for(
         _timeout_dm,
@@ -451,7 +447,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
         match=row["code"],
         channel=harness.games_channel_id,
     )
-    replay_blob = _slash_blob(harness.alice, replay)
+    replay_blob = replay.text()
     assert harness.shows(replay_blob, "common.replay_still_live"), replay_blob
     assert _YOUR_ROLE not in replay_blob, replay_blob
     live = await harness.match_row(match_id=row["id"])
@@ -469,12 +465,12 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
     )
 
     async def _dice_dms() -> bool:
-        return all(_DICE_HAND in _private_blob(h) for h in humans)
+        return all(_DICE_HAND in private_blob(h) for h in humans)
 
     await harness.wait_for(_dice_dms, timeout=8.0, message="dice DMs never arrived")
     public.capture(harness, thread.id)
     hands: dict[int, str] = {}
-    blobs = {human.id: _private_blob(human) for human in humans}
+    blobs = {human.id: private_blob(human) for human in humans}
     for human in humans:
         match = re.search(rf"{re.escape(_DICE_HAND)}:\s*(.+)", blobs[human.id])
         assert match, blobs[human.id]
@@ -496,7 +492,7 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
     assert alice_hand in peek or any(ch in peek for ch in alice_hand if ch.strip()), (
         peek
     )
-    bob_peek_before = _private_blob(harness.bob)
+    bob_peek_before = private_blob(harness.bob)
     assert alice_hand not in bob_peek_before or bob_peek_before.count(alice_hand) == (
         1 if hands[harness.bob.id] == alice_hand else 0
     )
@@ -548,7 +544,7 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
         match=row["code"],
         channel=harness.games_channel_id,
     )
-    assert harness.shows(_slash_blob(harness.alice, replay), "common.replay_still_live")
+    assert harness.shows(replay.text(), "common.replay_still_live")
 
 
 async def test_coup_influence_private_until_revealed(harness: BotHarness) -> None:
@@ -598,7 +594,7 @@ async def test_coup_influence_private_until_revealed(harness: BotHarness) -> Non
         match=row["code"],
         channel=harness.games_channel_id,
     )
-    replay_blob = _slash_blob(harness.alice, replay)
+    replay_blob = replay.text()
     assert harness.shows(replay_blob, "common.replay_still_live"), replay_blob
     assert "Your cards" not in replay_blob, replay_blob
 
@@ -611,19 +607,19 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
     )
 
     async def _privates_ready() -> bool:
-        return any(_YOU_ARE_SPY in _private_blob(h) for h in humans) and any(
-            _SECRET_LOCATION in _private_blob(h) for h in humans
+        return any(_YOU_ARE_SPY in private_blob(h) for h in humans) and any(
+            _SECRET_LOCATION in private_blob(h) for h in humans
         )
 
     await harness.wait_for(
         _privates_ready, timeout=8.0, message="spyfall private views never arrived"
     )
     public.capture(harness, thread.id)
-    spy = next(h for h in humans if _YOU_ARE_SPY in _private_blob(h))
+    spy = next(h for h in humans if _YOU_ARE_SPY in private_blob(h))
     villagers = [h for h in humans if h.id != spy.id]
     location = None
     for villager in villagers:
-        blob = _private_blob(villager)
+        blob = private_blob(villager)
         match = re.search(r"Secret location:\s*\*\*(.+?)\*\*", blob)
         assert match, blob
         if location is None:
@@ -641,12 +637,12 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
         detail="secret location",
     )
     for villager in villagers[1:]:
-        assert f"{_SECRET_LOCATION} **{location}**" in _private_blob(villager)
-    spy_blob = _private_blob(spy)
+        assert f"{_SECRET_LOCATION} **{location}**" in private_blob(villager)
+    spy_blob = private_blob(spy)
     assert _YOU_ARE_SPY in spy_blob, spy_blob
     assert _SECRET_LOCATION not in spy_blob, spy_blob
     for villager in villagers:
-        assert _YOU_ARE_SPY not in _private_blob(villager), _private_blob(villager)
+        assert _YOU_ARE_SPY not in private_blob(villager), private_blob(villager)
 
     joined = public.joined()
     assert _SECRET_LOCATION not in joined, joined
@@ -673,7 +669,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
         match=row["code"],
         channel=harness.games_channel_id,
     )
-    live_blob = _slash_blob(harness.alice, live_replay)
+    live_blob = live_replay.text()
     assert harness.shows(live_blob, "common.replay_still_live"), live_blob
     assert _SECRET_LOCATION not in live_blob, live_blob
     assert f"**Location:** {location}" not in live_blob, live_blob
@@ -708,7 +704,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
         match=finished["code"],
         channel=harness.games_channel_id,
     )
-    replay_blob = _slash_blob(harness.alice, replay)
+    replay_blob = replay.text()
     assert location in replay_blob, replay_blob
     assert "Spy" in replay_blob or spy.mention in replay_blob, replay_blob
 
@@ -767,7 +763,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     )
 
     async def _dice_ready() -> bool:
-        return all(_DICE_HAND in _private_blob(h) for h in humans)
+        return all(_DICE_HAND in private_blob(h) for h in humans)
 
     await harness.wait_for(_dice_ready, timeout=8.0, message="dice DMs missing")
     public.capture(harness, thread.id)
@@ -777,9 +773,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     result = await harness.carol.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    assert harness.shows(_slash_blob(harness.carol, result), "match.forfeited"), (
-        _slash_blob(harness.carol, result)
-    )
+    assert harness.shows(result.text(), "match.forfeited"), result.text()
     public.capture(harness, thread.id)
 
     async def _still_live() -> bool:
@@ -789,7 +783,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     await harness.wait_for(_still_live, message="forfeit ended the three-player match")
     board = _find_control_message(harness.thread_messages(thread.id), source="peek")
     peek_result = await harness.carol.click(board, source="peek")
-    peek_blob = _slash_blob(harness.carol, peek_result)
+    peek_blob = peek_result.text()
     assert harness.shows(peek_blob, "errors.not_a_player"), peek_blob
     assert "Your dice" not in peek_blob, peek_blob
 

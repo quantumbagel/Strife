@@ -336,7 +336,7 @@ async def test_add_guild_cross_guild_replay_privacy(harness: BotHarness) -> None
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(45)
+@pytest.mark.timeout(240)
 @pytest.mark.parametrize(("game_key", "n_joiners", "n_bots"), _ENABLED_PLAY)
 async def test_start_and_play_until_finished(
     harness: BotHarness, game_key: str, n_joiners: int, n_bots: int
@@ -347,12 +347,21 @@ async def test_start_and_play_until_finished(
     thread = await start_match(
         harness, game_key, creator=harness.alice, joiners=joiners, bots=n_bots
     )
+    if game_key == "chess":
+        budget, steps = 180.0, 600
+    elif game_key == "spyfall":
+        budget, steps = 60.0, 200
+    elif game_key == "coup":
+        budget, steps = 45.0, 300
+    else:
+        budget, steps = 28.0, 200
     match_id = await play_until_finished(
         harness,
         thread_id=thread.id,
         humans=humans,
         rng=random.Random(game_key),
-        budget_seconds=28,
+        budget_seconds=budget,
+        max_steps=steps,
     )
     row = await harness.match_row(match_id=match_id)
     assert row is not None

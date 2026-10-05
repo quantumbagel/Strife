@@ -402,6 +402,60 @@ class InteractionResult:
     modal: dict[str, Any] | None
     ephemeral: bool
     choices: list[dict[str, Any]] | None = None
+    _discord: FakeDiscord | None = field(default=None, repr=False, compare=False)
+    _user_id: int | None = field(default=None, repr=False, compare=False)
+
+    def view(self) -> dict[str, Any]:
+        """Live original or followup payload, else this user's latest ephemeral."""
+        candidates: list[dict[str, Any]] = []
+        if self.message is not None:
+            candidates.append(self.message)
+        candidates.extend(self.followups)
+        fake = self._discord
+        if fake is not None:
+            for payload in reversed(candidates):
+                current = fake.get_message(int(payload["id"]))
+                if current is not None:
+                    return current
+            if self._user_id is not None:
+                ephemerals = fake.ephemerals_for(self._user_id)
+                if ephemerals:
+                    return ephemerals[-1]
+        elif candidates:
+            return candidates[-1]
+        raise AssertionError("interaction produced no visible message")
+
+    def text(self) -> str:
+        """Flatten this interaction's callback message and followups.
+
+        Uses live payloads so later edits of the same messages are included.
+        Does not mix in unrelated ephemerals from the same user.
+        """
+        from tests.harness.render import text as flatten
+
+        fake = self._discord
+        seen: set[int] = set()
+        chunks: list[str] = []
+
+        def _add(payload: dict[str, Any] | None) -> None:
+            if not payload:
+                return
+            mid = int(payload.get("id") or 0)
+            live = payload
+            if fake is not None and mid:
+                live = fake.get_message(mid) or payload
+            if mid:
+                if mid in seen:
+                    return
+                seen.add(mid)
+            blob = flatten(live)
+            if blob:
+                chunks.append(blob)
+
+        _add(self.message)
+        for follow in self.followups:
+            _add(follow)
+        return "\n".join(chunks)
 
 
 @dataclass
@@ -434,6 +488,8 @@ class FakeDiscord:
         self.bot: discord.Client | None = None
         self._closed_dms: set[int] = set()
         self._fail_next: list[tuple[str, str, int, int | None, str | None]] = []
+        self.application_commands: list[dict[str, Any]] = []
+        self.guild_commands: dict[int, list[dict[str, Any]]] = {}
         self.add_user(self.bot_user_id, self.bot_username, bot=True)
 
     def add_user(self, user_id: int, name: str, *, bot: bool = False) -> StoredUser:
@@ -894,6 +950,8 @@ class FakeDiscord:
             modal=ix.modal,
             ephemeral=ix.ephemeral,
             choices=ix.choices,
+            _discord=self,
+            _user_id=ix.user_id,
         )
 
     def _author_payload(self) -> dict[str, Any]:
@@ -1217,12 +1275,34 @@ class FakeDiscord:
         if key == ("PUT", "/applications/{application_id}/commands"):
             commands = raw_body if isinstance(raw_body, list) else []
             return self._upsert_commands(commands)
+        if key == ("GET", "/applications/{application_id}/commands"):
+            return list(self.application_commands)
         if key == ("PUT", "/applications/{application_id}/guilds/{guild_id}/commands"):
             commands = raw_body if isinstance(raw_body, list) else []
             return self._upsert_commands(commands, guild_id=int(ids["guild_id"]))
         if key == (
+            "GET",
+            "/applications/{application_id}/guilds/{guild_id}/commands",
+        ):
+            return list(self.guild_commands.get(int(ids["guild_id"]), []))
+        if key == (
             "PUT",
             "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
+        ):
+            return None
+        if key == (
+            "DELETE",
+            "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
+        ):
+            return None
+        if key == (
+            "DELETE",
+            "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/{user_id}",
+        ):
+            return None
+        if key == (
+            "DELETE",
+            "/channels/{channel_id}/messages/{message_id}/reactions",
         ):
             return None
         if key == ("POST", "/channels/{channel_id}/typing"):
@@ -1282,6 +1362,15 @@ class FakeDiscord:
             return None
 
         raise AssertionError(f"unhandled Discord webhook route: {method} {path}")
+
+    def ensure_dm_channel(self, recipient_id: int) -> StoredChannel:
+        """Create the DM channel for *recipient_id* and feed CHANNEL_CREATE if new."""
+        existing = self.dms.get(int(recipient_id))
+        created = existing is None
+        channel = self._ensure_dm(int(recipient_id))
+        if created and self.bot is not None:
+            self.bot._connection.parse_channel_create(channel.payload(self))
+        return channel
 
     def _ensure_dm(self, recipient_id: int) -> StoredChannel:
         existing = self.dms.get(recipient_id)
@@ -1391,6 +1480,10 @@ class FakeDiscord:
             if guild_id is not None:
                 data["guild_id"] = str(guild_id)
             out.append(data)
+        if guild_id is None:
+            self.application_commands = list(out)
+        else:
+            self.guild_commands[int(guild_id)] = list(out)
         return out
 
     def _ix(self, token: str) -> StoredInteraction:

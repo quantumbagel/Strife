@@ -57,9 +57,7 @@ from strife.presentation.components import (
 from strife.settings import Settings, get_settings
 from tests.harness.bot import REPO_ROOT, BotHarness
 from tests.harness.driver import start_match
-from tests.harness.fake_discord import InteractionResult
-from tests.harness.render import buttons, find_message, text, tile_button
-from tests.harness.users import FakeUser
+from tests.harness.render import buttons, find_message, tile_button
 
 pytestmark = pytest.mark.e2e
 
@@ -300,12 +298,6 @@ def _move(
         turn_index=turn_index,
         created_at=created_at,
     )
-
-
-def _slash_blob(user: FakeUser, result: InteractionResult) -> str:
-    payloads = [p for p in (result.message, *result.followups) if p]
-    payloads.extend(user.ephemerals())
-    return "\n".join(text(p) for p in payloads if p)
 
 
 def _rewrite_scaffold_init(game_dir: Path) -> None:
@@ -1271,7 +1263,7 @@ async def test_scaffolded_game_loads_and_plays_through_discord(
         message="scaffolded Pass control never appeared",
     )
     for user in (harness.alice, harness.bob):
-        board = find_message(harness.thread_messages(thread.id), button_label="Pass")
+        board = find_message(harness.thread_messages(thread.id), source="pass")
         try:
             await user.click(board, source="pass")
         except AssertionError:
@@ -1294,7 +1286,7 @@ async def test_scaffolded_game_loads_and_plays_through_discord(
     replay = await harness.alice.slash(
         "strife", subcommand="replay", match=row["code"], channel=thread.id
     )
-    blob = _slash_blob(harness.alice, replay)
+    blob = replay.text()
     assert row["code"] in blob
     assert harness.shows(blob, "replay.action_label") or harness.shows(
         blob, "replay.title", code=row["code"]
@@ -1335,7 +1327,7 @@ async def test_live_host_game_end_timeout_replay(boot) -> None:
     replay = await harness.alice.slash(
         "strife", subcommand="replay", match=row["code"], channel=thread.id
     )
-    blob = _slash_blob(harness.alice, replay)
+    blob = replay.text()
     assert row["code"] in blob
     assert harness.shows(blob, "replay.title", code=row["code"]) or harness.shows(
         blob, "replay.action_label"
@@ -1371,7 +1363,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
 
     await harness.wait_for(_taken, timeout=8.0, message="bot takeover never logged")
     result = await harness.bob.slash("strife", subcommand="forfeit", channel=thread.id)
-    assert harness.t("match.forfeited") in _slash_blob(harness.bob, result)
+    assert harness.t("match.forfeited") in result.text()
 
     async def _done() -> bool:
         live = await harness.match_row(match_id=row["id"])
@@ -1391,7 +1383,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
         match=finished["code"],
         channel=harness.games_channel_id,
     )
-    blob = _slash_blob(harness.alice, replay)
+    blob = replay.text()
     assert finished["code"] in blob
     assert harness.shows(blob, "replay.notice_bot_takeover") or "bot" in blob.lower()
 
@@ -1426,7 +1418,7 @@ async def test_live_window_timeout_then_replay(boot) -> None:
     result = await harness.alice.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    assert harness.t("match.forfeited") in _slash_blob(harness.alice, result)
+    assert harness.t("match.forfeited") in result.text()
 
     async def _done() -> bool:
         live = await harness.match_row(match_id=row["id"])
@@ -1440,7 +1432,7 @@ async def test_live_window_timeout_then_replay(boot) -> None:
     replay = await harness.alice.slash(
         "strife", subcommand="replay", match=finished["code"]
     )
-    blob = _slash_blob(harness.alice, replay)
+    blob = replay.text()
     assert finished["code"] in blob
 
 

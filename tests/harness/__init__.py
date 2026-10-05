@@ -1,7 +1,19 @@
 """End-to-end test harness: real Strife bot wiring, fake Discord transport."""
 
 from tests.harness.bot import BotHarness, GuildRef, configure_games, write_fast_timeouts
-from tests.harness.driver import play_until_finished, start_match
+from tests.harness.driver import (
+    apply_lobby_settings,
+    click_tile,
+    interaction_view,
+    is_finished_status,
+    open_settings,
+    open_settings_tab,
+    play_until_finished,
+    spyfall_spy_and_location,
+    start_match,
+    wait_source,
+    wait_spyfall_secrets,
+)
 from tests.harness.fake_discord import FakeDiscord, InteractionResult
 from tests.harness.postgres import PostgresProvider
 from tests.harness.render import (
@@ -10,8 +22,13 @@ from tests.harness.render import (
     all_public_text,
     buttons,
     describe,
+    find_board,
+    find_live_rematch,
+    find_lobby,
     find_message,
     latest,
+    private_blob,
+    refresh_message,
     selects,
     text,
     tile_button,
@@ -28,15 +45,29 @@ __all__ = [
     "PostgresProvider",
     "SelectInfo",
     "all_public_text",
+    "apply_lobby_settings",
     "buttons",
+    "click_tile",
     "configure_games",
     "describe",
+    "find_board",
+    "find_live_rematch",
+    "find_lobby",
     "find_message",
+    "interaction_view",
+    "is_finished_status",
     "latest",
+    "open_settings",
+    "open_settings_tab",
     "play_until_finished",
+    "private_blob",
+    "refresh_message",
     "selects",
+    "spyfall_spy_and_location",
     "start_match",
     "text",
     "tile_button",
+    "wait_source",
+    "wait_spyfall_secrets",
     "write_fast_timeouts",
 ]
