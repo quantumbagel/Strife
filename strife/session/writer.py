@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 
 from strife.engine.players import Move
 from strife.logging import get_logger
+from strife.persistence.pool import is_retryable_db_failure
 from strife.persistence.repositories import MatchNotLive, MoveConflict
 
 log = get_logger("session.writer")
@@ -89,9 +90,13 @@ class MoveWriter:
             except (MatchNotLive, MoveConflict) as exc:
                 await self._fail(exc)
                 return False
-            except Exception:
+            except Exception as exc:
+                if not is_retryable_db_failure(exc):
+                    await self._fail(exc)
+                    return False
                 log.exception(
-                    "Failed to persist %s move(s) for match %s; retrying",
+                    "Failed to persist %s move(s) for match %s; "
+                    "retrying on a fresh connection",
                     len(batch),
                     self._match_id,
                 )

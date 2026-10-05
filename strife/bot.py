@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
-import asyncpg
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -25,7 +24,7 @@ from strife.logging import configure_logging, get_logger
 from strife.matchmaking.registries import SessionRegistries
 from strife.matchmaking.service import LobbyService, SessionFinalizer
 from strife.persistence.migrator import Migrator
-from strife.persistence.pool import create_pool
+from strife.persistence.pool import Pool, create_pool
 from strife.persistence.repositories import (
     GuildRepository,
     MatchRepository,
@@ -53,6 +52,7 @@ _SHUTDOWN_GAMES_TIMEOUT_SECONDS = 15.0
 _SHUTDOWN_OFFERS_TIMEOUT_SECONDS = 5.0
 _SHUTDOWN_TASKS_TIMEOUT_SECONDS = 5.0
 _SHUTDOWN_WORKERS_TIMEOUT_SECONDS = 5.0
+_SHUTDOWN_POOL_TIMEOUT_SECONDS = 5.0
 
 
 class StrifeCommandTree(app_commands.CommandTree):
@@ -81,7 +81,7 @@ class StrifeBot(commands.AutoShardedBot):
             tree_cls=StrifeCommandTree,
         )
         self.settings = settings
-        self.pool: asyncpg.Pool | None = None
+        self.pool: Pool | None = None
         self.game_registry: GameRegistry | None = None
         self.plugin_manager: PluginManager | None = None
         self.sessions: SessionRegistries | None = None
@@ -500,6 +500,15 @@ class StrifeBot(commands.AutoShardedBot):
             except TimeoutError:
                 log.warning("Timed out shutting down CPU workers")
             if self.pool:
-                await self.pool.close()
+                try:
+                    await asyncio.wait_for(
+                        self.pool.close(),
+                        timeout=_SHUTDOWN_POOL_TIMEOUT_SECONDS,
+                    )
+                except TimeoutError:
+                    log.warning(
+                        "Timed out closing the database pool; terminating connections"
+                    )
+                    self.pool.terminate()
         finally:
             await super().close()
