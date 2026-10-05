@@ -1207,46 +1207,50 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
 
     hands = await _hands_from_log(harness, int(row["id"]))
     total = sum(len(d) for d in hands.values())
+    # One more than the table holds, on a face below 6 so the same quantity at a
+    # lower face is a bid the raiser can pick and the game must refuse. Four dice
+    # cannot all show both 5 and 4, so such a face always exists.
     lie_face, lie_qty = next(
         (f, _count_face(hands, f, wild=False) + 1)
-        for f in (6, 5, 4, 3, 2, 1)
+        for f in (5, 4, 3, 2)
         if _count_face(hands, f, wild=False) < total
     )
     other = next(h for h in humans if h.id != actor.id)
     await _ld_bid(actor, thread.id, lie_qty, lie_face)
 
-    bids_before = len(
-        [m for m in await harness.moves(int(row["id"])) if m["source"] == "bid"]
-    )
     match_id = int(row["id"])
+
+    async def _accepted_bids() -> int:
+        # Every attempt is logged as the player's move; the game records an
+        # accepted bid as its own event, with no actor seat.
+        return len(
+            [
+                m
+                for m in await harness.moves(match_id)
+                if m["source"] == "bid" and m["actor_seat"] is None
+            ]
+        )
+
+    async def _lie_accepted() -> bool:
+        return await _accepted_bids() == 1
+
+    await harness.wait_for(_lie_accepted, message="opening lie was never accepted")
     raiser = _to_act(harness, thread.id, humans)
     board = _ld_board(harness, thread.id)
     qty_sel = next(s for s in selects(board) if s.source == "quantity")
     quantities = [int(v) for lab, v in qty_sel.options if str(v).isdigit()]
-    if lie_face < 6:
-        assert lie_qty in quantities
-        invalid_face = lie_face - 1 if lie_face > 1 else lie_face
-        val_sel = next(s for s in selects(board) if s.source == "value")
-        q_opt = next(v for lab, v in qty_sel.options if v == str(lie_qty))
-        v_opt = next(v for lab, v in val_sel.options if v == str(invalid_face))
-        await raiser.select(board, [q_opt], source="quantity")
-        board = harness.discord.get_message(int(board["id"])) or board
-        await raiser.select(board, [v_opt], source="value")
-        board = harness.discord.get_message(int(board["id"])) or board
-        await raiser.click(board, source="bid")
-
-        async def _invalid_bid_rejected() -> bool:
-            bids = len(
-                [m for m in await harness.moves(match_id) if m["source"] == "bid"]
-            )
-            return bids == bids_before
-
-        await harness.wait_for(
-            _invalid_bid_rejected, message="invalid bid was accepted"
-        )
-    else:
-        assert lie_qty not in quantities
-        assert quantities and min(quantities) == lie_qty + 1
+    assert lie_qty in quantities
+    val_sel = next(s for s in selects(board) if s.source == "value")
+    q_opt = next(v for lab, v in qty_sel.options if v == str(lie_qty))
+    v_opt = next(v for lab, v in val_sel.options if v == str(lie_face - 1))
+    await raiser.select(board, [q_opt], source="quantity")
+    board = harness.discord.get_message(int(board["id"])) or board
+    await raiser.select(board, [v_opt], source="value")
+    board = harness.discord.get_message(int(board["id"])) or board
+    await raiser.click(board, source="bid")
+    await harness.settle()
+    assert await _accepted_bids() == 1
+    assert _to_act(harness, thread.id, humans).id == raiser.id
 
     challenger = _to_act(harness, thread.id, humans)
     if challenger.id == actor.id:
