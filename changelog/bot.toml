@@ -2,6 +2,23 @@
 # Newest first. Game API versions go in platform.toml.
 
 [[release]]
+version = "1.3.0"
+date = "2026-10-04"
+summary = "Hidden roles stay hidden; safer shutdown, plugins, and uninstall."
+changed = [
+  "Plugin dependency installs can no longer upgrade, downgrade, or replace the bot's own packages",
+]
+fixed = [
+  "Mafia's thread header no longer shows who is acting at night",
+  "Shutdown no longer hangs when a bot and a player answer the same prompt at once",
+  "One malformed plugin.toml no longer stops the other plugins from loading",
+  "Two matches with the same players finishing at once can't deadlock",
+  "Uninstalling a game while one of its matches is still saving no longer leaves that match's history behind",
+  "A saved move that disagrees with the final log no longer gets silently overwritten",
+  "/strife about shows the right bot version",
+]
+
+[[release]]
 version = "1.2.0"
 date = "2026-10-04"
 summary = "Live matches pause and resume; lobby, match, and replay fixes."

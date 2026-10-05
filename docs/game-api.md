@@ -38,7 +38,7 @@ All rules randomness must come from `self.rng`. `play()` must not read wall-cloc
 
 ## Versions
 
-This host is **platform 3.1.0**.
+This host is **platform 3.2.0**.
 
 | Field | Meaning |
 |-------|---------|

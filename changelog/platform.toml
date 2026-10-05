@@ -2,6 +2,14 @@
 # Bump when GameContext or types games import change.
 
 [[release]]
+version = "3.2.0"
+date = "2026-10-04"
+summary = "Concealed actors for hidden-role turns."
+added = [
+  "request_input(s)(conceal_actors=True): the thread header names nobody for those seats, turn warnings go by DM, and a timeout skips the seat's action privately (no strike, takeover, or public notice)",
+]
+
+[[release]]
 version = "3.1.0"
 date = "2026-10-04"
 summary = "Form specs for bots, turn-based advance, stricter bot and event rows."
