@@ -15,6 +15,7 @@ from tests.harness.driver import open_settings, open_settings_tab
 from tests.harness.fake_discord import StoredChannel
 from tests.harness.render import (
     buttons,
+    decode_source,
     find_lobby,
     refresh_message,
     selects,
@@ -318,10 +319,8 @@ async def test_play_delete_original_failure_still_posts_lobby(
     )
     lobby = find_lobby(harness)
     assert _mentions(lobby, harness.alice)
-    blob = result.text()
-    assert harness.shows(blob, "lobby.created_in_channel") or _source_enabled(
-        lobby, "join"
-    )
+    assert _source_enabled(lobby, "join")
+    assert harness.shows(result.text(), "lobby.created_in_channel")
 
 
 async def test_play_send_500_reports_failed_to_start(harness: BotHarness) -> None:
@@ -900,12 +899,10 @@ async def test_int_modal_after_ownership_transfer_is_creator_only(
     result = await harness.alice.submit_modal(
         opened, **_modal_fields(opened.modal, "8")
     )
-    assert harness.shows(result.text(), "lobby.creator_only") or harness.shows(
-        result.text(), "lobby.already_dead"
-    )
-    assert "8" not in text(refresh_message(harness, lobby)) or harness.shows(
-        text(refresh_message(harness, lobby)), "lobby.waiting_for_players"
-    )
+    assert harness.shows(result.text(), "lobby.creator_only")
+    lobby = refresh_message(harness, lobby)
+    assert "Clock (minutes): 8" not in text(lobby)
+    assert "Clock (minutes): 0" in text(lobby)
 
 
 async def test_int_modal_rejected_while_match_is_starting(
@@ -965,7 +962,17 @@ async def test_settings_option_change_syncs_public_card_for_other_viewer(
     assert "Random" in text(lobby)
     bob_again = await open_settings(harness.bob, lobby)
     bob_again = await open_settings_tab(harness.bob, bob_again, "rules")
-    assert "Random" in text(bob_again) or "Random" in text(lobby)
+    opt_sel = next(sel for sel in selects(bob_again) if sel.source == "opt")
+    assert opt_sel.disabled
+    default_value = None
+    for component in walk_components(bob_again.get("components") or []):
+        if decode_source(component.get("custom_id")) != "opt":
+            continue
+        for option in component.get("options") or []:
+            if option.get("default"):
+                default_value = str(option.get("value") or "")
+                break
+    assert default_value == "random"
 
 
 async def test_member_left_guild_cannot_join(harness: BotHarness) -> None:
@@ -997,18 +1004,14 @@ async def test_no_channel_access_blocks_join_and_approve_target(
         refresh_message(harness, private), source="join"
     )
     blob = blocked_again.text()
-    assert harness.shows(blob, "errors.lobby_no_channel_access") or harness.shows(
-        blob, "errors.request_pending"
-    )
+    assert harness.shows(blob, "errors.lobby_no_channel_access")
     approve = await harness.alice.select(
         refresh_message(harness, private),
         [str(harness.carol.id)],
         source="approve",
     )
     approve_blob = approve.text()
-    assert harness.shows(approve_blob, "errors.lobby_target_no_channel_access") or (
-        not _mentions(refresh_message(harness, private), harness.carol)
-    )
+    assert harness.shows(approve_blob, "errors.lobby_target_no_channel_access")
     private = refresh_message(harness, private)
     assert not _mentions(private, harness.carol)
 
@@ -1103,6 +1106,12 @@ async def test_preapprove_empty_values_and_self_from_settings(
     pre_id = _custom_id(access, "preapprove")
     ctype = _select_type(access, "preapprove")
     await harness.alice.click_custom_id(access, pre_id, component_type=ctype, values=[])
+    access = refresh_message(harness, access)
+    revoke = next(
+        (sel for sel in selects(access) if sel.source == "revoke_approval"), None
+    )
+    if revoke is not None:
+        assert not revoke.options
     self_pre = await harness.alice.click_custom_id(
         access, pre_id, component_type=ctype, values=[str(harness.alice.id)]
     )
@@ -1140,19 +1149,20 @@ async def test_invalid_yaml_overrides_fall_back_to_defaults(boot) -> None:
         }
     )
     ttt = await _create_lobby(harness, harness.alice)
-    assert "True" not in text(ttt)
+    ttt_blob = text(ttt)
+    assert "First Move: Random" in ttt_blob
     await harness.alice.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
     dice = await _create_lobby(harness, harness.dave, "liars_dice")
     blob = text(dice)
-    assert "True" not in blob
-    assert "maybe" not in blob
+    assert "Dice Count: 5" in blob
+    assert harness.t("lobby.on_label") in blob
     await harness.dave.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
     chess = await _create_lobby(harness, harness.carol, "chess")
-    assert "nope" not in text(chess)
+    assert "Clock (minutes): 0" in text(chess)
 
 
 async def test_message_deleted_while_starting_does_not_cancel_launch(

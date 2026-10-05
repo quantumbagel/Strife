@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 import pytest
@@ -38,15 +39,6 @@ _WIN_BOB = (
     (1, 2),
 )
 _TRACE_MARKERS = ("Traceback", 'File "', "Traceback (most recent call last)")
-_ENABLED_CATALOG = (
-    "Tic-Tac-Toe",
-    "Mafia",
-    "Connect Four",
-    "Liar's Dice",
-    "Spyfall",
-    "Coup",
-    "Chess",
-)
 _CODE_RE = re.compile(r"#([2-9A-HJ-NP-Z]{6})")
 
 
@@ -242,7 +234,7 @@ async def test_profile_self_and_other_records_paging_and_jump(
     filtered = await harness.alice.slash(
         "strife", subcommand="profile", game="tictactoe"
     )
-    assert "Tic-Tac-Toe" in text(filtered.view())
+    assert harness.game_name("tictactoe") in text(filtered.view())
 
 
 async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> None:
@@ -260,7 +252,7 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     view = result.view()
     blob = text(view)
     assert code in blob
-    assert "Tic-Tac-Toe" in blob
+    assert harness.game_name("tictactoe") in blob
     assert harness.shows(blob, "replay.action_label", current=1)
     first = _button(view, source="first")
     prev = _button(view, source="prev")
@@ -335,7 +327,7 @@ async def test_replay_chess_board_image_does_not_crash(harness: BotHarness) -> N
     blob = text(view)
     _assert_no_traceback(blob)
     assert row["code"] in blob
-    assert "Chess" in blob
+    assert harness.game_name("chess") in blob
     assert harness.shows(blob, "replay.action_label")
     stored = harness.discord.messages[int(view["id"])]
     assert stored.attachment_filenames, "chess replay posted no board image"
@@ -347,16 +339,18 @@ async def test_replay_chess_board_image_does_not_crash(harness: BotHarness) -> N
 async def test_catalog_lists_games_details_play_now_and_paging(
     harness: BotHarness,
 ) -> None:
+    enabled = harness.enabled_games()
+    enabled_names = {meta.name for meta in enabled}
+    page_size = 3
+    pages = max(1, math.ceil(len(enabled) / page_size))
     result = await harness.alice.slash("strife", subcommand="catalog")
     view = result.view()
     blob = text(view)
-    assert harness.shows(blob, "catalog.title") or harness.shows(
-        blob, "catalog.subtitle"
-    )
-    assert harness.shows(blob, "catalog.subtitle", count=len(harness.enabled_games()))
+    assert harness.shows(blob, "catalog.header")
+    assert harness.shows(blob, "catalog.subtitle", count=len(enabled))
     assert "API Test" not in blob
     assert any(b.source == "play" for b in buttons(view))
-    first_page_names = [name for name in _ENABLED_CATALOG if name in blob]
+    first_page_names = [name for name in enabled_names if name in blob]
     assert first_page_names, blob
 
     next_btn = _button(view, source="next")
@@ -367,7 +361,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     assert page2 != blob
     jump_btn = _button(view, source="jump")
     assert harness.shows(jump_btn.label or "", "catalog.page", page=2), jump_btn.label
-    second_names = [name for name in _ENABLED_CATALOG if name in page2]
+    second_names = [name for name in enabled_names if name in page2]
     assert second_names
     assert set(second_names) != set(first_page_names)
 
@@ -375,14 +369,20 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     view = refresh_message(harness, view)
     assert first_page_names[0] in text(view)
 
+    last_page = pages
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal
-    await harness.alice.submit_modal(jump, **_modal_value(jump.modal, "3"))
+    await harness.alice.submit_modal(jump, **_modal_value(jump.modal, str(last_page)))
     view = refresh_message(harness, view)
-    page3 = text(view)
-    last_names = [name for name in _ENABLED_CATALOG if name in page3]
-    assert last_names, page3
+    page_last = text(view)
+    last_names = [name for name in enabled_names if name in page_last]
+    assert last_names, page_last
     assert set(last_names) != set(first_page_names)
+    assert harness.shows(
+        _button(view, source="jump").label or "",
+        "catalog.page",
+        page=last_page,
+    )
 
     catalog = await harness.alice.slash("strife", subcommand="catalog")
     view = catalog.view()
@@ -395,7 +395,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
             break
     assert lobby is not None
     lobby_blob = text(lobby)
-    assert any(name in lobby_blob for name in _ENABLED_CATALOG)
+    assert any(name in lobby_blob for name in enabled_names)
     how_to = [
         b
         for b in buttons(lobby)
@@ -497,7 +497,7 @@ async def test_server_settings_admin_sets_channel_member_refused(
         for m in reversed(harness.discord.messages_in(tables.id))
         if any(b.source == "join" for b in buttons(m))
     )
-    assert "Tic-Tac-Toe" in text(posted)
+    assert harness.game_name("tictactoe") in text(posted)
 
 
 async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) -> None:
@@ -555,12 +555,7 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
         moves = await harness.moves(
             (await harness.match_row(thread_id=thread.id))["id"]
         )
-        return any(
-            row["source"] == "move"
-            or "e4" in str(row["source"])
-            or "e2e4" in str(row["source"])
-            for row in moves
-        )
+        return any(row["source"] == "move" for row in moves)
 
     await harness.wait_for(
         _moved, timeout=8.0, message="chess slash move was not stored"
@@ -569,6 +564,8 @@ async def test_chess_slash_command_in_match_and_refusals(harness: BotHarness) ->
     assert row is not None
     assert row["status"] == "live"
     assert row["game_key"] == "chess"
+    sources = [m["source"] for m in await harness.moves(row["id"])]
+    assert "move" in sources
 
 
 async def test_error_presentation_is_friendly_ephemeral(harness: BotHarness) -> None:

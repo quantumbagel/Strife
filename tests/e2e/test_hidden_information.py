@@ -431,7 +431,12 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
         header = _header_message(harness, await _header_row(harness, thread.id))
         blob = text(header)
         public.capture(harness, thread.id)
-        return ": Timeout " in blob and any(h.mention in blob for h in humans)
+        if not harness.shows(blob, "lobby.awaiting_actions"):
+            return False
+        return any(
+            harness.shows(blob, "lobby.awaiting_action_line", player=h.mention)
+            for h in humans
+        )
 
     await harness.wait_for(
         _day_header, timeout=8.0, message="day vote header never listed voters"
@@ -439,7 +444,11 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     header = _header_message(harness, await _header_row(harness, thread.id))
     day_blob = text(header)
     assert not harness.shows(day_blob, "lobby.awaiting_hidden_actions"), day_blob
-    listed = [h for h in humans if f"{h.mention}: Timeout " in day_blob]
+    listed = [
+        h
+        for h in humans
+        if harness.shows(day_blob, "lobby.awaiting_action_line", player=h.mention)
+    ]
     assert listed, day_blob
     peek = await _click_peek(humans[0], thread.id)
     assert _YOUR_ROLE in peek or roles[humans[0].id].title() in peek, peek
@@ -494,9 +503,7 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
     peek = await _click_peek(harness.alice, thread.id)
     assert "Your dice" in peek, peek
     alice_hand = hands[harness.alice.id]
-    assert alice_hand in peek or any(ch in peek for ch in alice_hand if ch.strip()), (
-        peek
-    )
+    assert alice_hand in peek, peek
     bob_peek_before = private_blob(harness.bob)
     assert alice_hand not in bob_peek_before or bob_peek_before.count(alice_hand) == (
         1 if hands[harness.bob.id] == alice_hand else 0
@@ -656,9 +663,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
     assert f"**Location:** {location}" not in joined, joined
 
     spy_peek = await _click_peek(spy, thread.id)
-    assert _YOU_ARE_SPY.lower() in spy_peek.lower() or "spy" in spy_peek.lower(), (
-        spy_peek
-    )
+    assert "You are the spy" in spy_peek, spy_peek
     assert location not in spy_peek, spy_peek
     villager_peek = await _click_peek(villagers[0], thread.id)
     assert location in villager_peek, villager_peek
@@ -711,7 +716,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
     )
     replay_blob = replay.text()
     assert location in replay_blob, replay_blob
-    assert "Spy" in replay_blob or spy.mention in replay_blob, replay_blob
+    assert spy.mention in replay_blob, replay_blob
 
 
 async def test_closed_dms_fall_back_to_ephemeral_peek(harness: BotHarness) -> None:
@@ -738,8 +743,9 @@ async def test_closed_dms_fall_back_to_ephemeral_peek(harness: BotHarness) -> No
         _fallback, timeout=8.0, message="closed DMs never showed Peek or dm_failed"
     )
     joined = public.joined()
-    assert harness.shows(joined, "match.dm_failed"), joined[-3000:]
-    assert harness.alice.name in joined or harness.alice.mention in joined
+    assert harness.shows(
+        joined, "match.dm_failed", player=harness.alice.name
+    ), joined[-3000:]
     assert not any(_SECRET_LOCATION in text(m) for m in harness.alice.dms())
     assert not any(_YOU_ARE_SPY in text(m) for m in harness.alice.dms())
 

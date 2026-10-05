@@ -379,17 +379,7 @@ async def test_play_autocomplete_filters_and_empty(harness: BotHarness, boot) ->
 
     empty = await boot(
         games={
-            key: {"enabled": False}
-            for key in (
-                "tictactoe",
-                "connect_four",
-                "coup",
-                "liars_dice",
-                "mafia",
-                "spyfall",
-                "chess",
-                "test",
-            )
+            meta.key: {"enabled": False} for meta in harness.enabled_games()
         }
     )
     none = await empty.alice.autocomplete("play", focused="game")
@@ -464,7 +454,7 @@ async def test_join_leave_ready_slash_and_buttons(harness: BotHarness) -> None:
     off = await harness.alice.click(lobby, source="ready")
     assert harness.shows(off.text(), "lobby.ready_off")
     lobby = refresh_message(harness, lobby)
-    assert "(Waiting)" in text(lobby) or harness.t("lobby.not_ready") in text(lobby)
+    assert harness.t("lobby.not_ready") in text(lobby)
 
     again = await harness.alice.slash(
         "strife", subcommand="lobby ready", channel=harness.games_channel_id
@@ -570,9 +560,7 @@ async def test_kick_end_clear_ready_privacy_and_rules_commands(
     )
     assert harness.shows(cleared.text(), "lobby.ready_cleared")
     lobby = refresh_message(harness, lobby)
-    assert harness.t("lobby.ready") not in text(lobby) or harness.shows(
-        text(lobby), "lobby.waiting_to_ready", ready="0"
-    )
+    assert harness.shows(text(lobby), "lobby.waiting_to_ready", ready=0, total=2)
 
     private = await harness.alice.slash(
         "strife",
@@ -917,7 +905,7 @@ async def test_liars_dice_option_types_and_clear_ready_button(
     )
     assert harness.shows(set_int.text(), "lobby.option_set")
     lobby = refresh_message(harness, lobby)
-    assert "3" in text(lobby)
+    assert "Dice Count: 3" in text(lobby)
 
     await harness.alice.click(lobby, source="ready")
     lobby = refresh_message(harness, lobby)
@@ -967,7 +955,7 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
     )
     await harness.alice.submit_modal(opened, **_modal_fields(opened.modal, "10"))
     lobby = refresh_message(harness, lobby)
-    assert "10" in text(lobby)
+    assert "Clock (minutes): 10" in text(lobby)
 
     await harness.bob.click(refresh_message(harness, lobby), source="join")
     lobby = refresh_message(harness, lobby)
@@ -1464,7 +1452,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     await harness.dave.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
-    assert c4
+    assert harness.discord.get_message(int(c4["id"])) is None
 
     dice = await _create_lobby(harness, harness.carol, "liars_dice")
     bools = await harness.carol.autocomplete(
@@ -1486,7 +1474,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     await harness.carol.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
-    assert dice
+    assert harness.discord.get_message(int(dice["id"])) is None
 
     private = await _create_lobby(harness, harness.eve, private=True)
     empty_pending = await harness.eve.autocomplete(
@@ -1632,7 +1620,7 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
 
     dice = await _create_lobby(harness, harness.dave, "liars_dice")
     blob = text(dice)
-    assert "4" in blob
+    assert "Dice Count: 4" in blob
     assert harness.t("lobby.off_label") in blob
     await harness.dave.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
@@ -1773,13 +1761,12 @@ async def test_option_selects_on_rules_tab(harness: BotHarness) -> None:
     dice = refresh_message(harness, dice)
     blob = text(dice)
     assert harness.t("lobby.off_label") in blob
-    assert "3" in blob
+    assert "Dice Count: 3" in blob
     forged = await harness.carol.select(
         refresh_message(harness, view), ["not-a-choice"], source="opt"
     )
-    assert harness.shows(forged.text(), "common.error") or "3" in text(
-        refresh_message(harness, dice)
-    )
+    assert harness.shows(forged.text(), "common.error")
+    assert "Dice Count: 3" in text(refresh_message(harness, dice))
 
 
 async def test_access_tab_forged_self_kick_and_self_blacklist(

@@ -464,9 +464,10 @@ def test_scaffold_game_writes_package_and_games_yaml(
 
 
 def test_scaffold_game_error_exits(monkeypatch, tmp_path: Path) -> None:
-    code, _, _, out, _ = _run_scaffold(monkeypatch, tmp_path)
+    code, _, _, out, err = _run_scaffold(monkeypatch, tmp_path)
     assert code == 1
-    assert "usage:" in out.lower() or "scaffold" in out.lower()
+    assert "Scaffold a new Strife game" in out
+    assert not err.strip()
 
     code, _, _, _, err = _run_scaffold(monkeypatch, tmp_path, "123bad")
     assert code == 1
@@ -923,16 +924,20 @@ async def test_run_replay_divergences_and_leftovers() -> None:
     assert any(frame.turn_label == "Final" for frame in frames)
 
     ended = _studio("single")
+    ended_moves = [
+        _move(None, "game_end", {}, kind=LogEntryKind.SYSTEM, turn_index=0),
+        _move(None, "timeout", {}, kind=LogEntryKind.SYSTEM, turn_index=1),
+    ]
     frames = await run_replay(
         ended,
-        [
-            _move(None, "game_end", {}, kind=LogEntryKind.SYSTEM, turn_index=0),
-            _move(None, "timeout", {}, kind=LogEntryKind.SYSTEM, turn_index=1),
-        ],
+        ended_moves,
         emoji=_emoji(),
         started_at=None,
     )
-    assert log_ends_match([_move(None, "game_end", {}, kind=LogEntryKind.SYSTEM)])
+    assert log_ends_match(ended_moves[:1])
+    assert frames
+    assert frames[-1].turn_label == "Final"
+    assert len(frames) == 1
 
     skipped = _studio("single", skip_replay_frames=True)
     ctx = _ctx(skipped, script=[(0, "go", {})])
@@ -1312,7 +1317,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
     )
     blob = replay.text()
     assert finished["code"] in blob
-    assert harness.shows(blob, "replay.notice_bot_takeover") or "bot" in blob.lower()
+    assert harness.shows(blob, "replay.notice_bot_takeover"), blob
 
 
 async def test_live_window_timeout_then_replay(boot) -> None:
@@ -1356,11 +1361,18 @@ async def test_live_window_timeout_then_replay(boot) -> None:
     )
     finished = await harness.match_row(match_id=row["id"])
     assert finished is not None
+    assert finished["status"] == "completed"
+    sources = [m["source"] for m in await harness.moves(row["id"])]
+    assert any(
+        m["source"] == "timeout" and (m["arguments"] or {}).get("until") == "any"
+        for m in await harness.moves(row["id"])
+    )
+    assert "forfeit" in sources
     replay = await harness.alice.slash(
         "strife", subcommand="replay", match=finished["code"]
     )
     blob = replay.text()
-    assert finished["code"] in blob
+    assert harness.shows(blob, "replay.title", code=finished["code"]), blob
 
 
 # --- strife/__main__.py -----------------------------------------------------
@@ -1405,12 +1417,13 @@ def test_main_wires_settings_logging_and_start(monkeypatch) -> None:
     monkeypatch.setattr("strife.bot.StrifeBot.close", _close)
     try:
         strife_main.main()
+        level_after_run = logging.getLogger().level
     finally:
         get_settings.cache_clear()
         _restore_logging()
     assert started == ["test-token"]
     assert closes
-    assert logging.getLogger().level == logging.WARNING
+    assert level_after_run == logging.WARNING
     assert int(signal.SIGINT) in signals_seen
     assert int(signal.SIGTERM) in signals_seen
 

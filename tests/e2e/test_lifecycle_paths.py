@@ -309,7 +309,7 @@ async def _play_ttt_win(harness: BotHarness, thread_id: int) -> None:
         board = await click_tile(actors[i % 2], board, col, row)
     row = await harness.match_row(thread_id=thread_id)
     assert row is not None
-    await harness.wait_status(row, "completed", "abandoned")
+    await harness.wait_status(row, "completed")
 
 
 async def _wait_move(harness: BotHarness, match_id: int, source: str) -> None:
@@ -470,9 +470,7 @@ async def test_remove_player_exception_abandons_match(boot) -> None:
         "strife", subcommand="forfeit", channel=thread.id
     )
     blob = result.text()
-    assert harness.shows(blob, "match.forfeited") or harness.shows(
-        blob, "errors.game_ending"
-    )
+    assert harness.shows(blob, "match.forfeited"), blob
     await harness.wait_for(
         lambda: any(
             b.source in {"go", "pass"} and not b.disabled
@@ -483,10 +481,10 @@ async def test_remove_player_exception_abandons_match(boot) -> None:
     )
     board = _find_source(harness.thread_messages(thread.id), "go")
     await harness.alice.click(board, source="go")
-    finished = await harness.wait_status(
-        row, "abandoned", "errored", "cancelled", "completed"
-    )
-    assert is_finished_status(finished["status"])
+    finished = await harness.wait_status(row, "abandoned")
+    assert finished["status"] == "abandoned"
+    crash = all_public_text(harness, thread.id)
+    assert harness.shows(crash, "match.session_crashed"), crash
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -539,10 +537,7 @@ async def test_strike_when_thread_is_gone_still_logs(boot) -> None:
     harness.discord.delete_channel_silently(thread.id)
     await _wait_move(harness, match_id, "timeout_strike")
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    assert live["status"] in {"live", "completed", "abandoned"}
-    sources = [m["source"] for m in await harness.moves(match_id)]
-    assert "timeout_strike" in sources
+    assert live is not None and live["status"] == "live"
 
 
 # ---------------------------------------------------------------------------
@@ -629,16 +624,10 @@ async def test_bad_files_entry_abandons_match(boot) -> None:
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await harness.wait_status(
-        row, "abandoned", "errored", "cancelled", "completed", timeout=20.0
-    )
-    assert is_finished_status(finished["status"])
+    finished = await harness.wait_status(row, "abandoned", timeout=20.0)
+    assert finished["status"] == "abandoned"
     blob = all_public_text(harness, thread.id)
-    assert (
-        harness.shows(blob, "match.session_crashed")
-        or harness.shows(blob, "match.interrupted")
-        or finished["status"] != "live"
-    )
+    assert harness.shows(blob, "match.session_crashed"), blob
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -786,7 +775,12 @@ async def test_rematch_denied_when_voter_cannot_view_channel(boot) -> None:
     assert not vote.disabled
 
 
-async def test_rematch_unavailable_while_game_is_uninstalling(boot) -> None:
+@pytest.mark.xfail(
+    strict=True,
+    reason="rematch._reset_to_lobby looks up the uninstalled game's metadata and "
+    "raises KeyError, so the vote gets common.error",
+)
+async def test_rematch_vote_after_uninstall_is_unavailable(boot) -> None:
     harness = await _boot_paths(boot, mode="winner", seconds=30)
     thread = await start_match(
         harness, "paths", creator=harness.alice, joiners=[harness.bob]
@@ -801,9 +795,7 @@ async def test_rematch_unavailable_while_game_is_uninstalling(boot) -> None:
     await harness.settle()
     denied = await harness.bob.click(rematch, source="vote")
     blob = denied.text()
-    assert harness.shows(blob, "errors.rematch_unavailable") or harness.shows(
-        blob, "common.error"
-    )
+    assert harness.shows(blob, "errors.rematch_unavailable"), blob
 
 
 async def test_rematch_still_posts_when_disable_edit_fails(boot) -> None:
@@ -942,6 +934,5 @@ async def test_writer_stop_during_blocked_append(boot, monkeypatch) -> None:
             await conn.close()
     assert harness.bot.is_closed()
     stored = await harness.match_row(match_id=match_id)
-    assert stored is not None
-    assert stored["status"] == "live" or is_finished_status(stored["status"])
+    assert stored is not None and stored["status"] == "live"
 

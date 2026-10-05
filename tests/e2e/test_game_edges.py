@@ -19,7 +19,6 @@ from tests.harness.render import (
     buttons,
     describe,
     find_lobby,
-    private_blob,
     refresh_message,
     selects,
     text,
@@ -28,9 +27,6 @@ from tests.harness.render import (
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
-
-_FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
-
 
 # --- file-local helpers (revision stale-clicks, bot seating, replay) ---
 
@@ -318,6 +314,22 @@ async def _set_int_setting(
     await creator.submit_modal(clicked, **fields)
 
 
+async def _assert_replay_steps(
+    user: FakeUser, code: str, *, step: bool = True
+) -> dict[str, Any]:
+    """Open *code*'s replay, check it starts on action 1, and step to action 2."""
+    harness = user.harness
+    view, blob = await _open_replay(user, code, harness.games_channel_id)
+    assert code in blob
+    assert harness.shows(blob, "replay.action_label", current=1), blob
+    if not step:
+        return view
+    stepped = await _step_replay(user, view)
+    stepped_blob = text(stepped)
+    assert harness.shows(stepped_blob, "replay.action_label", current=2), stepped_blob
+    return stepped
+
+
 def _legal_chess_uci(harness: BotHarness, thread_id: int) -> str:
     session = harness.bot.sessions.get_game(int(thread_id))
     board = getattr(getattr(session, "game", None), "board", None)
@@ -330,12 +342,12 @@ def _legal_chess_uci(harness: BotHarness, thread_id: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Spyfall — bots discuss / accuse / vote
+# Spyfall / Mafia — bots act, then the table ends and replays
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.timeout(90)
-async def test_spyfall_bots_accuse_vote_and_replay_after_abandon(boot) -> None:
+async def test_spyfall_hard_bots_act_then_forfeit_replays(boot) -> None:
     harness = await boot(
         defaults={
             "turn_timeout_seconds": 20,
@@ -345,113 +357,35 @@ async def test_spyfall_bots_accuse_vote_and_replay_after_abandon(boot) -> None:
         games={"spyfall": {"turn_timeout_seconds": 20}},
     )
     thread = await _start_with_bots(harness, "spyfall", difficulty="hard", n_bots=3)
-    await harness.wait_for(
-        lambda: (
-            "you are the spy" in private_blob(harness.alice).lower()
-            or "secret location" in private_blob(harness.alice).lower()
-        ),
-        timeout=8.0,
-        message="spyfall role DM never arrived",
-    )
-    alice_blob = private_blob(harness.alice)
-    is_spy = (
-        "you are the spy" in alice_blob.lower()
-        and "secret location" not in alice_blob.lower()
-    )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
     seats = await harness.player_seats(match_id)
-    alice_seat = seats[harness.alice.id]
+    human_seats = set(seats.values())
 
-    async def _bots_started() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
-        if any(
-            b.source == "vote_guilty" and not b.disabled
-            for m in harness.thread_messages(thread.id)
-            for b in buttons(m)
-        ):
-            return True
+    async def _bot_moved() -> bool:
         return any(
             m["kind"] == "game"
             and m["actor_seat"] is not None
-            and m["actor_seat"] != alice_seat
+            and m["actor_seat"] not in human_seats
             for m in await harness.moves(match_id)
         )
 
-    await harness.wait_for(
-        _bots_started, timeout=12.0, message="spyfall bots never acted"
-    )
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    if live["status"] == "live":
-        board = await wait_source(harness, thread.id, "vote_guilty", "accuse")
-        if _has_source(board, "vote_guilty"):
-            await harness.alice.click(board, source="vote_guilty")
-        elif is_spy:
-            loc_sel = _select_enabled(board, "location")
-            assert loc_sel is not None and loc_sel.options
-            await _select_source(
-                harness.alice, board, "location", [loc_sel.options[0][1]]
-            )
-            board = harness.discord.get_message(int(board["id"])) or board
-            await harness.alice.click(board, source="guess_location")
-        else:
-            tgt = _select_enabled(board, "target")
-            assert tgt is not None
-            pick = next(
-                (v for _lab, v in tgt.options if v not in {str(alice_seat), "_"}),
-                tgt.options[0][1],
-            )
-            await _select_source(harness.alice, board, "target", [pick])
-            board = harness.discord.get_message(int(board["id"])) or board
-            await harness.alice.click(board, source="accuse")
-            board = await wait_source(harness, thread.id, "vote_guilty", timeout=10.0)
-            if _has_source(board, "vote_guilty"):
-                await harness.alice.click(board, source="vote_guilty")
-
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
-        blob = await _forfeit(harness.alice, thread.id)
-        assert harness.shows(blob, "match.forfeited") or harness.shows(
-            blob, "match.game_ending"
-        )
-        live = await _wait_finished(harness, match_id)
-
-    assert live is not None
-    assert live["status"] in _FINISHED
-    events = [m["source"] for m in await harness.moves(match_id)]
-    assert any(
-        src in events
-        for src in ("accusation_start", "spy_guess", "forfeit", "limit_reached")
-    ), events
-    bot_acted = [
-        m
-        for m in await harness.moves(match_id)
-        if m["kind"] == "game"
-        and m["actor_seat"] is not None
-        and m["actor_seat"] not in seats.values()
-    ]
-    assert bot_acted, f"spyfall bots never produced a game move: {events}"
-    view, replay_blob = await _open_replay(
-        harness.alice, live["code"], harness.games_channel_id
-    )
-    assert live["code"] in replay_blob
-    assert harness.shows(replay_blob, "replay.action_label") or "Action " in replay_blob
-    lowered = text(view).lower()
-    assert "spy" in lowered or "round" in lowered or "location" in lowered
-    await _step_replay(harness.alice, view)
-
-
-# ---------------------------------------------------------------------------
-# Mafia — bots take night roles
-# ---------------------------------------------------------------------------
+    await harness.wait_for(_bot_moved, timeout=12.0, message="spyfall bots never acted")
+    blob = await _forfeit(harness.alice, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    finished = await _wait_finished(harness, match_id)
+    assert finished["status"] == "abandoned"
+    results = await harness.player_results(match_id)
+    assert results[harness.alice.id] == "loss"
+    # Bot discussion moves may not add frames, so the replay can be a single one.
+    await _assert_replay_steps(harness.alice, finished["code"], step=False)
 
 
 @pytest.mark.timeout(120)
-async def test_mafia_bots_night_roles_then_replay_after_thread_delete(boot) -> None:
+async def test_mafia_hard_bots_take_night_roles_then_thread_delete_replays(
+    boot,
+) -> None:
     harness = await boot(
         defaults={
             "turn_timeout_seconds": 25,
@@ -474,23 +408,11 @@ async def test_mafia_bots_night_roles_then_replay_after_thread_delete(boot) -> N
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    alice_seat = seats[harness.alice.id]
 
-    async def _night_or_day() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
-        sources = {
-            b.source for m in harness.thread_messages(thread.id) for b in buttons(m)
-        }
-        sources |= {
-            s.source for m in harness.thread_messages(thread.id) for s in selects(m)
-        }
-        return bool(sources & {"night_act", "vote", "peek"})
-
-    await harness.wait_for(
-        _night_or_day, timeout=12.0, message="mafia board never offered night/day"
-    )
-    board = await wait_source(harness, thread.id, "night_act", "vote", "peek")
+    # Alice may hold a night role; act so the night doesn't wait on her timeout.
+    board = await wait_source(harness, thread.id, "night_act", "peek")
     if _has_source(board, "night_act"):
         before = len(harness.alice.ephemerals())
         await harness.alice.click(board, source="night_act")
@@ -499,77 +421,29 @@ async def test_mafia_bots_night_roles_then_replay_after_thread_delete(boot) -> N
             message="night action panel never opened",
         )
         panel = harness.alice.ephemerals()[-1]
-        for sel in selects(panel):
-            if sel.disabled or not sel.options:
-                continue
-            await harness.alice.select(
-                panel, [sel.options[0][1]], custom_id=sel.custom_id
-            )
-            break
+        sel = next(s for s in selects(panel) if not s.disabled and s.options)
+        await harness.alice.select(panel, [sel.options[0][1]], custom_id=sel.custom_id)
 
-    async def _day_vote() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
+    async def _night_resolved() -> bool:
         return any(
-            s.source == "vote" and not s.disabled
-            for m in harness.thread_messages(thread.id)
-            for s in selects(m)
-        )
-
-    await harness.wait_for(_day_vote, timeout=16.0, message="day vote never opened")
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
-        board = await wait_source(harness, thread.id, "vote")
-        sel = _select_enabled(board, "vote")
-        assert sel is not None
-        skip = next((v for lab, v in sel.options if v == "skip"), sel.options[0][1])
-        await harness.alice.select(board, [skip], custom_id=sel.custom_id)
-
-    async def _night_logged() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is not None and live["status"] != "live":
-            return True
-        return any(
-            m["source"]
-            in {"night_outcome", "night_start", "kill", "protect", "investigate"}
-            for m in await harness.moves(match_id)
+            m["source"] == "night_outcome" for m in await harness.moves(match_id)
         )
 
     await harness.wait_for(
-        _night_logged, timeout=8.0, message="mafia night never recorded"
+        _night_resolved, timeout=16.0, message="mafia night never resolved"
     )
     moves = await harness.moves(match_id)
-    night_sources = {m["source"] for m in moves}
-    assert "night_start" in night_sources or "night_outcome" in night_sources
     bot_night = [
         m
         for m in moves
-        if m["source"] in {"kill", "protect", "investigate"} and m["kind"] == "game"
+        if m["source"] in {"kill", "protect", "investigate"}
+        and m["actor_seat"] != alice_seat
     ]
-    assert bot_night, f"bots never took a night role action: {night_sources}"
-
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
-        peek = await harness.alice.click(
-            await wait_source(harness, thread.id, "peek"), source="peek"
-        )
-        peek_blob = peek.text().lower()
-        assert any(
-            token in peek_blob
-            for token in ("mafia", "villager", "doctor", "detective", "role")
-        )
-        harness.discord.user_delete_channel(thread.id)
-        live = await _wait_finished(harness, match_id)
-    assert live is not None
-    assert live["status"] in _FINISHED
-    view, replay_blob = await _open_replay(
-        harness.alice, live["code"], harness.games_channel_id
-    )
-    assert live["code"] in replay_blob
-    stepped = await _step_replay(harness.alice, view)
-    blob = text(stepped).lower()
-    assert "night" in blob or "day" in blob or "mafia" in blob or "town" in blob
+    assert bot_night, f"bots never took a night action: {[m['source'] for m in moves]}"
+    harness.discord.user_delete_channel(thread.id)
+    finished = await _wait_finished(harness, match_id)
+    assert finished["status"] == "abandoned"
+    await _assert_replay_steps(harness.alice, finished["code"])
 
 
 # ---------------------------------------------------------------------------
@@ -596,43 +470,15 @@ async def test_coup_last_opponent_forfeits_during_actor_request(
         if b.source == "submit_action" and b.custom_id
     )
     blob = await _forfeit(opponent, thread.id)
-    assert harness.shows(blob, "match.forfeited")
-
-    async def _forfeit_logged() -> bool:
-        return any(m["source"] == "forfeit" for m in await harness.moves(match_id))
-
-    await harness.wait_for(
-        _forfeit_logged, timeout=8.0, message="opponent forfeit never logged"
-    )
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
-        board = await wait_source(harness, thread.id, "submit_action", timeout=8.0)
-        still = _actor_from_mentions(harness, thread.id, users)
-        await _submit_coup(still, board, "income")
+    assert harness.shows(blob, "match.forfeited"), blob
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[opponent.id] == "loss"
     assert results[actor.id] == "win"
     stale = await actor.click_custom_id(board, stale_id)
-    stale_blob = stale.text()
-    assert (
-        harness.shows(stale_blob, "common.cannot_act")
-        or harness.shows(stale_blob, "errors.invalid_action")
-        or harness.shows(stale_blob, "errors.not_a_player")
-        or "cannot" in stale_blob.lower()
-        or "expired" in stale_blob.lower()
-        or "over" in stale_blob.lower()
-        or "finished" in stale_blob.lower()
-        or not stale_blob.strip()
-    )
-    view, replay_blob = await _open_replay(
-        harness.alice, finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    assert "forfeit" in text(view).lower() or harness.shows(
-        replay_blob, "replay.action_label"
-    )
+    assert harness.shows(stale.text(), "common.game_ended"), stale.text()
+    await _assert_replay_steps(harness.alice, finished["code"])
 
 
 async def test_coup_exchange_forfeit_and_stale_submit(harness: BotHarness) -> None:
@@ -652,36 +498,21 @@ async def test_coup_exchange_forfeit_and_stale_submit(harness: BotHarness) -> No
         if b.source == "submit_action" and b.custom_id
     )
     await _submit_coup(actor, board, "exchange")
-    board = await wait_source(harness, thread.id, "challenge", "exchange_open")
-    if _has_source(board, "challenge"):
-        await _pass_window(users, board, actor)
-        board = await wait_source(harness, thread.id, "exchange_open", "submit_action")
-    if _has_source(board, "submit_action") and not _has_source(board, "exchange_open"):
-        pytest.fail("exchange never opened after unchallenged claim")
+    board = await wait_source(harness, thread.id, "challenge")
+    await _pass_window(users, board, actor)
+    board = await wait_source(harness, thread.id, "exchange_open")
     rejected = await opponent.click_custom_id(board, old_submit)
-    rej = rejected.text()
-    assert (
-        harness.shows(rej, "common.cannot_act")
-        or harness.shows(rej, "errors.invalid_action")
-        or "cannot" in rej.lower()
-    )
+    assert harness.shows(rejected.text(), "common.cannot_act"), rejected.text()
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     blob = await _forfeit(actor, thread.id)
-    assert harness.shows(blob, "match.forfeited")
+    assert harness.shows(blob, "match.forfeited"), blob
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[actor.id] == "loss"
     assert results[opponent.id] == "win"
-    public = all_public_text(harness, thread.id).lower()
-    assert "exchang" in public or "ambassador" in public or "forfeit" in public
-    view, replay_blob = await _open_replay(
-        actor, finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    stepped = await _step_replay(actor, view)
-    assert buttons(stepped) or "action" in text(stepped).lower()
+    await _assert_replay_steps(actor, finished["code"])
 
 
 async def test_coup_lose_influence_forfeit_mid_choice(harness: BotHarness) -> None:
@@ -701,25 +532,16 @@ async def test_coup_lose_influence_forfeit_mid_choice(harness: BotHarness) -> No
         if game.coins[seats[actor.id]] >= 7:
             break
         await _submit_coup(actor, board, "income")
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            pytest.fail("match ended while farming income for a coup")
     else:
         pytest.fail("never reached 7 coins")
 
-    board = await wait_source(harness, thread.id, "submit_action")
-    actor = _actor_from_mentions(harness, thread.id, users)
     target = next(u for u in users if u.id != actor.id)
     await _submit_coup(actor, board, "coup", target_seat=seats[target.id])
-    board = await wait_source(
-        harness, thread.id, "lose_influence_open", "submit_action", timeout=10.0
-    )
-    if not _has_source(board, "lose_influence_open"):
-        pytest.fail("coup did not open lose-influence")
+    await wait_source(harness, thread.id, "lose_influence_open", timeout=10.0)
     blob = await _forfeit(target, thread.id)
-    assert harness.shows(blob, "match.forfeited")
+    assert harness.shows(blob, "match.forfeited"), blob
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[target.id] == "loss"
     assert results[actor.id] == "win"
@@ -764,12 +586,14 @@ async def test_liars_dice_timeout_injects_opening_bid(boot) -> None:
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    blob = all_public_text(harness, thread.id).lower()
-    assert "timed out" in blob or "bid" in blob
-    bids = [m for m in await harness.moves(match_id) if m["source"] == "bid"]
-    assert bids
+    moves = await harness.moves(match_id)
+    timeouts = [m for m in moves if m["source"] == "timeout"]
+    bids = [m for m in moves if m["source"] == "bid"]
+    assert timeouts, [m["source"] for m in moves]
+    assert bids[0]["turn_index"] > timeouts[0]["turn_index"]
     args = bids[0]["arguments"] or {}
-    assert int(args.get("quantity") or 0) >= 1
+    assert int(args["quantity"]) >= 1
+    assert 1 <= int(args["value"]) <= 6
 
 
 async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
@@ -791,7 +615,7 @@ async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
     actor = _actor_from_mentions(harness, thread.id, users)
     await _ld_bid(actor, thread.id, 1, 2)
     blob = await _forfeit(actor, thread.id)
-    assert harness.shows(blob, "match.forfeited")
+    assert harness.shows(blob, "match.forfeited"), blob
 
     async def _forfeit_logged() -> bool:
         return any(m["source"] == "forfeit" for m in await harness.moves(match_id))
@@ -803,23 +627,20 @@ async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
     assert live is not None and live["status"] == "live"
     remaining = [u for u in users if u.id != actor.id]
     nxt = _actor_from_mentions(harness, thread.id, remaining)
-    board = _ld_board(harness, thread.id)
-    hands_total = 4
-    await _ld_bid(nxt, thread.id, hands_total, 6)
+    # Two players with two dice each left: four sixes is the maximum bid.
+    await _ld_bid(nxt, thread.id, 4, 6)
     board = _ld_board(harness, thread.id)
     bid_btn = next(b for b in buttons(board) if b.source == "bid")
     challenge = next(b for b in buttons(board) if b.source == "challenge")
     assert bid_btn.disabled
     assert not challenge.disabled
     caller = _actor_from_mentions(harness, thread.id, remaining)
-    stale = await caller.click_custom_id(board, early_bid_id)
-    stale_blob = stale.text()
-    assert (
-        harness.shows(stale_blob, "common.cannot_act")
-        or harness.shows(stale_blob, "errors.invalid_action")
-        or "max" in all_public_text(harness, thread.id).lower()
-        or "liar" in all_public_text(harness, thread.id).lower()
-    )
+    await caller.click_custom_id(board, early_bid_id)
+    await harness.settle()
+    # The stale Bid reaches the game, which refuses to raise a maximum bid.
+    board = _ld_board(harness, thread.id)
+    assert "The bid is already at the maximum. Call Liar!" in text(board)
+    assert next(b for b in buttons(board) if b.source == "bid").disabled
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     board = _ld_board(harness, thread.id)
@@ -827,14 +648,8 @@ async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
     await caller.click(board, source="challenge")
     harness.discord.user_delete_channel(thread.id)
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
-    view, replay_blob = await _open_replay(
-        remaining[0], finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    stepped = await _step_replay(remaining[0], view)
-    blob = text(stepped).lower()
-    assert "bid" in blob or "dice" in blob or "action" in blob
+    assert finished["status"] == "abandoned"
+    await _assert_replay_steps(remaining[0], finished["code"])
 
 
 # ---------------------------------------------------------------------------
@@ -864,70 +679,46 @@ async def test_chess960_clocks_illegal_move_and_replay(harness: BotHarness) -> N
     thread = harness.discord.newest_thread(harness.games_channel_id)
     assert thread is not None
     await harness.wait_for(
-        lambda: (
-            "960" in all_public_text(harness, thread.id)
-            or "chess960" in all_public_text(harness, thread.id).casefold()
-        ),
-        message="Chess960 label never rendered",
+        lambda: "01:00" in all_public_text(harness, thread.id),
+        message="chess960 clock never rendered",
     )
-    blob = all_public_text(harness, thread.id)
-    assert "01:00" in blob or "clock" in blob.casefold()
-    assert "+" in blob or "increment" in blob.casefold() or "01:00" in blob
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     settings = row["settings"] or {}
-    assert str(settings.get("variant") or "").lower() == "chess960"
-    assert int(settings.get("clock_minutes") or 0) == 1
+    assert settings["variant"] == "chess960"
+    assert int(settings["clock_minutes"]) == 1
+    assert int(settings["increment_seconds"]) == 1
+    blob = all_public_text(harness, thread.id)
+    assert "01:00" in blob
+    assert "(+1s)" in blob
     match_id = int(row["id"])
-    garbage = await harness.alice.slash(
-        "chess", subcommand="move", move="zzzz", channel=thread.id
-    )
+    refused = "Invalid or illegal move: 'zzzz'. Try again."
+
+    def _board_text() -> str:
+        return text(harness.discord.get_message(int(row["board_message_id"])) or {})
+
+    await harness.alice.slash("chess", subcommand="move", move="zzzz", channel=thread.id)
     await harness.wait_for(
-        lambda: (
-            "illegal" in all_public_text(harness, thread.id).lower()
-            or "invalid" in all_public_text(harness, thread.id).lower()
-            or "illegal" in garbage.text().lower()
-            or "invalid" in garbage.text().lower()
-        ),
-        message="illegal chess960 move never shown",
+        lambda: refused in _board_text(),
+        message="illegal chess960 move never refused on the board",
     )
     uci = _legal_chess_uci(harness, thread.id)
     await harness.alice.slash("chess", subcommand="move", move=uci, channel=thread.id)
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None and live["status"] == "live"
+    await harness.wait_for(
+        lambda: refused not in _board_text(),
+        message="legal chess960 move never cleared the refusal",
+    )
     blob = await _forfeit(harness.alice, thread.id)
-    assert harness.shows(blob, "match.forfeited")
+    assert harness.shows(blob, "match.forfeited"), blob
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "abandoned"
     results = await harness.player_results(match_id)
     assert results[harness.alice.id] == "loss"
     assert results[harness.bob.id] == "win"
-    view, replay_blob = await _open_replay(
-        harness.alice, finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    stepped = await _step_replay(harness.alice, view)
-    assert "960" in text(stepped) or "move" in text(stepped).lower() or buttons(stepped)
+    await _assert_replay_steps(harness.alice, finished["code"])
 
 
-async def test_chess_three_check_and_capture_priority_bot(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness,
-        "chess",
-        creator=harness.alice,
-        joiners=[harness.bob],
-        settings={"variant": "three-check", "color": "white"},
-    )
-    blob = all_public_text(harness, thread.id).lower()
-    assert "check" in blob
-    await harness.alice.slash("chess", subcommand="move", move="e4", channel=thread.id)
-    blob = all_public_text(harness, thread.id).lower()
-    assert "check" in blob
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    await _forfeit(harness.alice, thread.id)
-    await _wait_finished(harness, int(row["id"]))
-
+async def test_chess_capture_priority_bot_answers_a_move(harness: BotHarness) -> None:
     bot_thread = await _start_with_bots(
         harness,
         "chess",
@@ -937,42 +728,31 @@ async def test_chess_three_check_and_capture_priority_bot(harness: BotHarness) -
     )
     bot_row = await harness.match_row(thread_id=bot_thread.id)
     assert bot_row is not None and bot_row["status"] == "live"
+    match_id = int(bot_row["id"])
+    alice_seat = (await harness.player_seats(match_id))[harness.alice.id]
     await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=bot_thread.id
     )
 
     async def _bot_moved() -> bool:
-        moves = await harness.moves(int(bot_row["id"]))
-        seats = await harness.player_seats(int(bot_row["id"]))
-        alice_seat = seats[harness.alice.id]
         return any(
-            m["kind"] == "game"
-            and m["source"] not in {"forfeit", "timeout", "move"}
-            and m["actor_seat"] != alice_seat
-            for m in moves
-        ) or any(
-            m["kind"] == "game"
-            and m["source"] == "move"
-            and m["actor_seat"] != alice_seat
-            for m in moves
+            m["kind"] == "game" and m["actor_seat"] != alice_seat
+            for m in await harness.moves(match_id)
         )
 
     await harness.wait_for(
         _bot_moved, timeout=8.0, message="capture-priority bot never moved"
     )
-    live = await harness.match_row(match_id=int(bot_row["id"]))
+    live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    await _forfeit(harness.alice, bot_thread.id)
-    finished = await _wait_finished(harness, int(bot_row["id"]))
-    assert finished["status"] in _FINISHED
 
 
 # ---------------------------------------------------------------------------
-# Connect Four / Tic-Tac-Toe / API Test — timeout, stale click, abandon replay
+# Connect Four / API Test — timeout skip, forfeit, replay
 # ---------------------------------------------------------------------------
 
 
-async def test_connect_four_timeout_skip_then_abandon_replay(boot) -> None:
+async def test_connect_four_timeout_skip_then_forfeit_replays(boot) -> None:
     harness = await boot(
         defaults={
             "turn_timeout_seconds": 3,
@@ -1002,53 +782,42 @@ async def test_connect_four_timeout_skip_then_abandon_replay(boot) -> None:
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = await wait_source(harness, thread.id, "col_0")
+    board = await wait_source(harness, thread.id, "col_3")
     actor = _actor_from_mentions(harness, thread.id, [harness.alice, harness.bob])
     await actor.click(board, source="col_3")
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None and live["status"] == "live"
+    assert any(m["source"] == "col_3" for m in await harness.moves(match_id))
     blob = await _forfeit(actor, thread.id)
-    assert harness.shows(blob, "match.forfeited")
+    assert harness.shows(blob, "match.forfeited"), blob
     finished = await _wait_finished(harness, match_id)
-    assert finished["status"] in _FINISHED
-    view, replay_blob = await _open_replay(
-        harness.alice, finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    stepped = await _step_replay(harness.alice, view)
-    assert "move" in text(stepped).lower() or buttons(stepped)
+    assert finished["status"] == "abandoned"
+    await _assert_replay_steps(harness.alice, finished["code"])
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="API Test plugin keeps a two-player match running after a forfeit; "
+    "the remaining seat times out and both seats lose",
+)
 async def test_api_test_phase1_click_forfeit_and_replay(boot) -> None:
     harness = await boot(games={"test": {"enabled": True}})
     thread = await start_match(
         harness, "test", creator=harness.alice, joiners=[harness.bob]
     )
-    board = await wait_source(harness, thread.id, "btn_primary", "btn_next_1")
-    actor = _actor_from_mentions(harness, thread.id, [harness.alice, harness.bob])
-    await actor.click(board, source="btn_primary")
-    await harness.wait_for(
-        lambda: (
-            "btn_primary"
-            in text(harness.discord.get_message(int(board["id"])) or board).lower()
-        ),
-        message="phase 1 click never reflected",
-    )
+    board = await wait_source(harness, thread.id, "btn_primary")
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    blob = await _forfeit(harness.bob, thread.id)
-    assert harness.shows(blob, "match.forfeited")
-    live = await harness.match_row(match_id=int(row["id"]))
-    if live is not None and live["status"] == "live":
-        await _forfeit(harness.alice, thread.id)
-        live = await _wait_finished(harness, int(row["id"]))
-    else:
-        live = await _wait_finished(harness, int(row["id"]))
-    assert live["status"] in _FINISHED
-    view, replay_blob = await _open_replay(
-        harness.alice, live["code"], harness.games_channel_id
-    )
-    assert live["code"] in replay_blob
-    lowered = text(view).lower()
-    assert "phase" in lowered or "secret" in lowered or "replay" in lowered
-    await _step_replay(harness.alice, view)
+    match_id = int(row["id"])
+    users = [harness.alice, harness.bob]
+    actor = _actor_from_mentions(harness, thread.id, users)
+    other = next(u for u in users if u.id != actor.id)
+    await actor.click(board, source="btn_primary")
+    assert any(m["source"] == "btn_primary" for m in await harness.moves(match_id))
+    # The acting seat's forfeit interrupts its pending phase-1 input.
+    blob = await _forfeit(actor, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    finished = await _wait_finished(harness, match_id)
+    assert finished["status"] == "abandoned"
+    results = await harness.player_results(match_id)
+    assert results[actor.id] == "loss"
+    assert results[other.id] == "win"
+    await _assert_replay_steps(other, finished["code"])

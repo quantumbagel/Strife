@@ -21,7 +21,6 @@ from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
-_FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
 _WIN = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
 
 _PATHS_TOML = """\
@@ -488,7 +487,7 @@ async def test_until_all_partial_resume_second_seat_still_votes(boot) -> None:
     board = await wait_source(harness, thread.id, "vote")
     await harness.bob.click(board, source="vote")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     votes = [m for m in await harness.moves(match_id) if m["source"] == "vote"]
     assert len(votes) >= 2, votes
 
@@ -511,11 +510,23 @@ async def test_until_any_resume_before_call_then_one_seat_closes(boot) -> None:
     board = await wait_source(harness, thread.id, "call")
     await harness.alice.click(board, source="call")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     assert any(m["source"] == "call" for m in await harness.moves(match_id))
 
 
-async def test_query_and_slash_rejected_while_match_is_resuming(boot) -> None:
+async def test_query_and_slash_rejected_while_match_is_resuming(
+    boot, monkeypatch
+) -> None:
+    from strife.session.game_session import GameSession
+
+    real_run = GameSession._run
+
+    async def _delayed_run(self) -> None:
+        if self._resuming:
+            await asyncio.sleep(1.5)
+        await real_run(self)
+
+    monkeypatch.setattr(GameSession, "_run", _delayed_run)
     harness = await _boot_paths(boot, mode="ticks")
     thread = await start_match(
         harness,
@@ -529,54 +540,59 @@ async def test_query_and_slash_rejected_while_match_is_resuming(boot) -> None:
     match_id = int(row["id"])
     await wait_source(harness, thread.id, "pass")
     old_bot = harness.bot
-    seen: list[Any] = []
+    saw_resuming = False
 
-    async def _act_on_new_bot() -> None:
+    async def _reject_while_resuming() -> None:
+        nonlocal saw_resuming
         deadline = asyncio.get_running_loop().time() + 20.0
         while asyncio.get_running_loop().time() < deadline:
-            if harness.bot is not old_bot and not harness.bot.is_closed():
-                try:
-                    board = find_message(
-                        harness.thread_messages(thread.id), source="peek"
-                    )
-                    seen.append(await harness.alice.click(board, source="peek"))
-                except Exception as exc:  # noqa: BLE001
-                    seen.append(exc)
-                try:
-                    seen.append(
-                        await harness.alice.slash(
-                            "paths", subcommand="go", channel=thread.id, note="x"
-                        )
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    seen.append(exc)
+            if harness.bot is old_bot or harness.bot.is_closed():
+                await asyncio.sleep(0.005)
+                continue
+            slash = await harness.alice.slash(
+                "paths", subcommand="go", channel=thread.id, note="x"
+            )
+            slash_blob = slash.text()
+            if harness.shows(slash_blob, "errors.match_resuming") or harness.shows(
+                slash_blob, "errors_help.match_resuming"
+            ):
+                saw_resuming = True
                 return
-            await asyncio.sleep(0.01)
-        seen.append(AssertionError("new bot never appeared"))
+            try:
+                board = find_message(
+                    harness.thread_messages(thread.id), source="pass"
+                )
+                peeked = await harness.alice.click(board, source="peek")
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.005)
+                continue
+            peek_blob = peeked.text()
+            if harness.shows(peek_blob, "errors.match_resuming") or harness.shows(
+                peek_blob, "errors_help.match_resuming"
+            ):
+                saw_resuming = True
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("resume finished before match_resuming rejection")
 
-    task = asyncio.create_task(_act_on_new_bot())
+    task = asyncio.create_task(_reject_while_resuming())
     await harness.restart()
     await asyncio.wait_for(task, timeout=20.0)
-    blobs = []
-    for item in seen:
-        if hasattr(item, "text"):
-            blobs.append(item.text())
-        else:
-            blobs.append(str(item))
-    combined = "\n".join(blobs)
-    resumed = harness.shows(combined, "errors.match_resuming") or harness.shows(
-        combined, "errors_help.match_resuming"
+    assert saw_resuming
+
+    async def _peek_ready() -> bool:
+        board = find_message(harness.thread_messages(thread.id), source="pass")
+        peeked = await harness.alice.click(board, source="peek")
+        blob = peeked.text()
+        return "path-secret" in blob and not harness.shows(blob, "errors.match_resuming")
+
+    await harness.wait_for(
+        _peek_ready, timeout=15.0, message="peek never succeeded after resume"
     )
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    if not resumed:
-        assert live["status"] == "live", combined
-    board = await wait_source(harness, thread.id, "pass")
-    peeked = await harness.alice.click(board, source="peek")
-    assert "path-secret" in peeked.text(), peeked.text()
+    board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
 
 
 async def test_divergent_checkpoint_on_resume_interrupts(boot) -> None:
@@ -611,8 +627,7 @@ async def test_divergent_checkpoint_on_resume_interrupts(boot) -> None:
         timeout=8.0,
         message="divergent checkpoint was not interrupted",
     )
-    abandoned = await harness.match_row(match_id=match_id)
-    assert abandoned is not None and abandoned["status"] == "abandoned"
+    await harness.wait_status(match_id, "abandoned")
     await _assert_released(harness, harness.alice, harness.bob)
 
 
@@ -643,8 +658,11 @@ async def test_metadata_then_event_gap_resumes_live_event(boot) -> None:
     assert live is not None and live["status"] == "live"
     board = await wait_source(harness, thread.id, "pass")
     await harness.alice.click(board, source="pass")
+    moves = await harness.moves(match_id)
+    assert any(m["source"] == "timeout_strike" for m in moves)
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
+    assert any(m["source"] == "pass" for m in await harness.moves(match_id))
 
 
 # --- input: bots, empty actors, slash, concurrent, query timeout --------------
@@ -664,12 +682,11 @@ async def test_until_any_mixed_bot_failure_closes_window(boot) -> None:
     assert row is not None
     match_id = int(row["id"])
     await wait_source(harness, thread.id, "call")
-    finished = await harness.wait_status(
-        match_id, "completed", "abandoned", timeout=12.0
-    )
-    assert finished["status"] in _FINISHED
+    finished = await harness.wait_status(match_id, "completed", timeout=12.0)
+    assert finished["status"] == "completed"
     sources = [m["source"] for m in await harness.moves(match_id)]
-    assert "timeout" in sources or "call" in sources, sources
+    assert "timeout" in sources, sources
+    assert "call" not in sources, sources
 
 
 async def test_until_all_mixed_bot_failure_humans_still_finish(boot) -> None:
@@ -690,7 +707,7 @@ async def test_until_all_mixed_bot_failure_humans_still_finish(boot) -> None:
     board = find_message(harness.thread_messages(thread.id), source="vote")
     await harness.bob.click(board, source="vote")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     votes = [m for m in await harness.moves(match_id) if m["source"] == "vote"]
     timeouts = [m for m in await harness.moves(match_id) if m["source"] == "timeout"]
     assert len(votes) >= 2, await harness.moves(match_id)
@@ -738,7 +755,7 @@ async def test_query_timeout_shows_error_and_match_stays_live(
     board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
 
 
 async def test_slash_go_while_form_field_named_go_is_rejected(boot) -> None:
@@ -768,7 +785,7 @@ async def test_slash_go_while_form_field_named_go_is_rejected(boot) -> None:
     board = find_message(harness.thread_messages(thread.id), source="submit")
     await harness.alice.click(board, source="submit")
     finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     assert any(m["source"] == "submit" for m in await harness.moves(match_id))
 
 
@@ -793,12 +810,13 @@ async def test_concurrent_same_tile_records_once(harness: BotHarness) -> None:
             blobs.append(result.text())
         else:
             blobs.append(str(result))
-    rejected = any(
-        harness.shows(blob, "common.cannot_act")
-        or harness.shows(blob, "errors.invalid_action")
+    rejections = sum(
+        1
         for blob in blobs
+        if harness.shows(blob, "common.cannot_act")
+        or harness.shows(blob, "errors.invalid_action")
     )
-    assert rejected or len(tiles) == 1
+    assert rejections == 1, blobs
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
 
@@ -966,6 +984,9 @@ async def test_archived_board_update_50083_unarchive_forbidden_keeps_live(
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
+    board = _board(harness, thread.id)
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
 async def test_board_404_then_archived_unarchive_500_keeps_live(
@@ -989,6 +1010,9 @@ async def test_board_404_then_archived_unarchive_500_keeps_live(
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
+    board = _board(harness, thread.id)
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
 async def test_board_message_persist_denied_match_stays_playable(

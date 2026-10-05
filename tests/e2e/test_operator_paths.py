@@ -498,7 +498,11 @@ async def test_treediff_local_only_and_remote_only(harness: BotHarness) -> None:
     remote_only = await _owner_admin(
         harness, "strife/treediff", contains="Remote only", channel=dm
     )
-    assert "play" in remote_only or "strife" in remote_only or "chess" in remote_only
+    assert "Remote only:" in remote_only
+    assert any(
+        name in remote_only
+        for name in ("play", "strife", "chess", "connect_four", "tictactoe")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +527,7 @@ async def test_install_removed_key_save_failure_keeps_removed(boot, tmp_path) ->
     )
     assert "oprev" not in await _play_choices(harness)
     assert not (harness.plugins_dir / "oprev").exists()
-    assert "OSError" in reply or "IsADirectory" in reply or "failed" in reply.lower()
+    assert "IsADirectoryError" in reply
 
 
 async def test_first_plugins_yaml_create_and_atomic_write_cleanup(
@@ -559,7 +563,7 @@ async def test_first_plugins_yaml_create_and_atomic_write_cleanup(
         harness, f"strife/install {repo2}", contains="failed", timeout=20.0
     )
     assert "opcln" not in await _play_choices(harness)
-    assert "OSError" in failed or "failed" in failed.lower()
+    assert "TypeError" in failed
 
 
 async def test_update_explicit_ref_and_reused_pinned_ref(boot, tmp_path) -> None:
@@ -572,8 +576,8 @@ async def test_update_explicit_ref_and_reused_pinned_ref(boot, tmp_path) -> None
     reused = await _owner_admin(
         harness, "strife/update opref", contains="Updated **opref**"
     )
-    assert "Reused" in reused or "pinned ref" in reused.lower()
-    assert "commit" in reused.lower() or "`" in reused
+    assert "Reused the pinned ref" in reused
+    assert "`" in reused
 
     _bump_and_commit(repo, "third")
     explicit = await _owner_admin(
@@ -599,7 +603,8 @@ async def test_update_host_protected_dep_keeps_old_files(boot, tmp_path) -> None
     refused = await _owner_admin(
         harness, "strife/update ophostu main", contains="host-protected"
     )
-    assert "packaging" in refused.lower() or "host-protected" in refused
+    assert "host-protected distribution" in refused
+    assert "packaging" in refused
     assert "ophostu" in await _play_choices(harness)
     installed_toml = (harness.plugins_dir / "ophostu" / "plugin.toml").read_text(
         encoding="utf-8"
@@ -626,15 +631,13 @@ async def test_update_plugin_deletes_backup_so_revert_fails(boot, tmp_path) -> N
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "eat backup on import")
     reply = await _owner_admin(
-        harness, "strife/update opeat main", contains="opeat", timeout=20.0
+        harness,
+        "strife/update opeat main",
+        contains="Restoring the previous files also failed",
+        timeout=20.0,
     )
-    assert (
-        "Restoring the previous" in reply
-        or "also failed" in reply.lower()
-        or "backup" in reply.lower()
-        or "restored" in reply.lower()
-    )
-    assert "opeat" in await _play_choices(harness) or "backup" in reply.lower()
+    assert "opeat" in reply
+    assert "opeat" in await _play_choices(harness)
 
 
 async def test_install_load_fail_cannot_save_rollback_state(boot, tmp_path) -> None:
@@ -652,15 +655,13 @@ async def test_install_load_fail_cannot_save_rollback_state(boot, tmp_path) -> N
     _git(repo, "commit", "-m", "break yaml on import")
     harness = await boot()
     reply = await _owner_admin(
-        harness, f"strife/install {repo}", contains="opbrk", timeout=20.0
+        harness,
+        f"strife/install {repo}",
+        contains="install was rolled back",
+        timeout=20.0,
     )
-    assert (
-        "incomplete" in reply.lower()
-        or "could not write" in reply.lower()
-        or "rolled back" in reply.lower()
-        or "failed to load" in reply.lower()
-        or "also failed" in reply.lower()
-    )
+    assert "install was rolled back" in reply
+    assert "opbrk" in reply
     assert "opbrk" not in await _play_choices(harness)
 
 
@@ -682,8 +683,12 @@ async def test_update_swap_cleans_partial_dest(boot, tmp_path, monkeypatch) -> N
         return real_move(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("strife.plugins.manager.shutil.move", _move)
-    failed = await _owner_admin(harness, "strife/update oppart main", contains="Failed")
-    assert "oppart" in failed or "replace" in failed.lower()
+    failed = await _owner_admin(
+        harness,
+        "strife/update oppart main",
+        contains="Failed to replace plugin directory",
+    )
+    assert "oppart" in failed
     assert "oppart" in await _play_choices(harness)
     assert (harness.plugins_dir / "oppart" / "plugin.toml").is_file()
     assert not (harness.plugins_dir / "oppart" / "partial").exists()
@@ -753,18 +758,13 @@ async def test_concurrent_uninstall_of_builtin(harness: BotHarness) -> None:
 
     def _replied() -> bool:
         blob = _new_bot_text(harness, before, channel)
-        return (
-            "Uninstalled" in blob or "already uninstalled" in blob or "Unknown" in blob
-        )
+        return "Uninstalled **spyfall**" in blob or "already uninstalled" in blob
 
     await harness.wait_for(_replied, message="no concurrent uninstall reply")
     blob = _new_bot_text(harness, before, channel)
     assert "spyfall" not in await _play_choices(harness)
-    assert (
-        "Uninstalled **spyfall**" in blob
-        or "already uninstalled" in blob
-        or "Unknown plugin" in blob
-    )
+    assert "Uninstalled **spyfall**" in blob
+    assert "spyfall" in (_plugins_yaml(harness).get("removed") or [])
 
 
 async def test_uninstall_skips_other_live_game(harness: BotHarness) -> None:
@@ -785,7 +785,7 @@ async def test_uninstall_skips_other_live_game(harness: BotHarness) -> None:
     live_c4 = await harness.match_row(thread_id=c4.id)
     assert live_c4 is not None and live_c4["status"] == "live"
     gone_ttt = await harness.match_row(thread_id=ttt.id)
-    assert gone_ttt is None or gone_ttt["status"] != "live"
+    assert gone_ttt is None
 
 
 def _write_hang_plugin(dest: Path) -> None:
@@ -853,7 +853,7 @@ async def test_uninstall_reports_still_saving_when_session_hangs(
         contains="ophang",
         timeout=20.0,
     )
-    assert "Uninstalled **ophang**" in reply or "still saving" in reply
+    assert "still saving" in reply or "Uninstalled **ophang**" in reply
     assert "ophang" not in await _play_choices(harness)
 
 

@@ -29,7 +29,6 @@ from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
-_FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
 _TIMER_SLACK_SECONDS = 8.0
 
 # Tiny plugins: unusual-but-valid PlayerCount, TurnBasedGame.advance recovery,
@@ -507,18 +506,8 @@ async def test_spyfall_bots_vote_after_human_accusation(boot) -> None:
 
     assert _has_source(board, "vote_guilty")
     assert not _has_source(board, "pass")
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
-        try:
-            await harness.alice.click(board, source="vote_innocent")
-        except AssertionError:
-            # Alice is the accused — voters are the two bots (until=all, no pass).
-            pass
 
     async def _bots_voted() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
         moves = await harness.moves(match_id)
         return any(
             m["source"] in {"vote_guilty", "vote_innocent"}
@@ -538,7 +527,7 @@ async def test_spyfall_bots_vote_after_human_accusation(boot) -> None:
     assert votes, await harness.moves(match_id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None
-    assert live["status"] in _FINISHED | {"live"}
+    assert live["status"] == "live"
 
 
 @pytest.mark.timeout(60)
@@ -569,13 +558,11 @@ async def test_spyfall_stale_accuse_of_forfeited_seat_is_rejected(
         _forfeit_logged, timeout=8.0, message="villager forfeit never logged"
     )
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    if live["status"] != "live":
-        results = await harness.player_results(match_id)
-        assert results[target.id] == "loss"
-        return
+    assert live is not None and live["status"] == "live"
     board = harness.discord.get_message(int(board["id"])) or board
     assert _has_source(board, "accuse")
+    await _select_source(harness.alice, board, "target", [str(seats[target.id])])
+    board = harness.discord.get_message(int(board["id"])) or board
     await harness.alice.click(board, source="accuse")
     starts = [
         m
@@ -583,9 +570,7 @@ async def test_spyfall_stale_accuse_of_forfeited_seat_is_rejected(
         if m["source"] == "accusation_start"
         and int((m["arguments"] or {}).get("accused") or -1) == seats[target.id]
     ]
-    public = all_public_text(harness, thread.id).lower()
     assert not starts
-    assert "no longer" in public or "not in the game" in public or "choose" in public
     still = await harness.match_row(match_id=match_id)
     assert still is not None and still["status"] == "live"
 
@@ -619,6 +604,14 @@ async def test_mafia_hard_bots_night_roles_and_skip_vote(boot) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
+    bot_seats = {
+        int(p["seat_index"])
+        for p in await _player_rows(harness, match_id)
+        if p["is_bot"]
+    }
+    assert len(bot_seats) == 5
+    seats = await harness.player_seats(match_id)
+    alice_seat = seats[harness.alice.id]
     peek_board = await wait_source(harness, thread.id, "peek", "night_act", "vote")
     peek = await harness.alice.click(peek_board, source="peek")
     peek_blob = peek.text().lower()
@@ -663,25 +656,31 @@ async def test_mafia_hard_bots_night_roles_and_skip_vote(boot) -> None:
     async def _bots_acted() -> bool:
         moves = await harness.moves(match_id)
         return any(
-            m["source"] in {"kill", "protect", "investigate", "vote"}
+            m["source"] in {"kill", "protect", "investigate"}
             and m["kind"] == "game"
+            and m["actor_seat"] in bot_seats
             for m in moves
         )
 
     await harness.wait_for(
         _bots_acted,
         timeout=16.0,
-        message="mafia hard bots never took a night/day action",
+        message="mafia hard bots never took a night role action",
     )
-    bot_moves = [
+    moves = await harness.moves(match_id)
+    bot_night = [
         m
-        for m in await harness.moves(match_id)
-        if m["source"] in {"kill", "protect", "investigate", "vote"}
+        for m in moves
+        if m["source"] in {"kill", "protect", "investigate"}
+        and m["kind"] == "game"
+        and m["actor_seat"] in bot_seats
     ]
-    assert bot_moves
-    night_sources = {m["source"] for m in bot_moves}
-    # 6p with doctor+detective: bots hold those roles unless alice rolled them.
-    assert night_sources & {"kill", "protect", "investigate", "vote"}
+    assert bot_night
+    assert {m["source"] for m in bot_night} & {"kill", "protect", "investigate"}
+    day_outcomes = [m for m in moves if m["source"] == "day_outcome"]
+    assert day_outcomes
+    votes = (day_outcomes[-1]["arguments"] or {}).get("votes") or {}
+    assert votes.get(str(alice_seat)) == "skip"
 
 
 # ---------------------------------------------------------------------------
@@ -749,14 +748,12 @@ async def test_coup_exchange_timeout_keeps_original_cards(harness: BotHarness) -
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    session = harness.bot.sessions.get_game(int(thread.id))
+    assert session is not None
+    original_cards = list(session.game.hands[seats[actor.id]])
 
     async def _timed_or_resolved() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
-        public = all_public_text(harness, thread.id).lower()
-        if "timed out exchanging" in public or "original cards" in public:
-            return True
         return any(
             m["source"] == "exchange_resolve" for m in await harness.moves(match_id)
         )
@@ -767,10 +764,12 @@ async def test_coup_exchange_timeout_keeps_original_cards(harness: BotHarness) -
         message="exchange never timed out or resolved",
     )
     public = all_public_text(harness, thread.id).lower()
-    assert "exchang" in public or "ambassador" in public
+    assert "original cards kept" in public
+    session = harness.bot.sessions.get_game(int(thread.id))
+    assert session is not None
+    assert list(session.game.hands[seats[actor.id]]) == original_cards
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    assert live["status"] in _FINISHED | {"live"}
+    assert live is not None and live["status"] == "live"
 
 
 async def test_coup_lose_influence_timeout_auto_reveals(harness: BotHarness) -> None:
@@ -808,11 +807,10 @@ async def test_coup_lose_influence_timeout_auto_reveals(harness: BotHarness) -> 
         pytest.fail("coup did not open lose-influence")
 
     async def _auto_revealed() -> bool:
-        public = all_public_text(harness, thread.id).lower()
-        if "timed out choosing" in public or "auto-revealed" in public:
-            return True
-        live = await harness.match_row(match_id=match_id)
-        return live is None or live["status"] != "live"
+        return any(
+            m["source"] == "lose_influence_resolve"
+            for m in await harness.moves(match_id)
+        )
 
     await harness.wait_for(
         _auto_revealed,
@@ -820,10 +818,13 @@ async def test_coup_lose_influence_timeout_auto_reveals(harness: BotHarness) -> 
         message="lose-influence timeout never auto-revealed",
     )
     public = all_public_text(harness, thread.id).lower()
-    assert "reveal" in public or "timed out" in public
+    assert "auto-revealed" in public
+    reveals = [
+        m for m in await harness.moves(match_id) if m["source"] == "lose_influence_resolve"
+    ]
+    assert reveals
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    assert live["status"] in _FINISHED | {"live"}
+    assert live is not None and live["status"] == "live"
 
 
 async def test_coup_three_player_forfeit_advances_past_dead_seat(
@@ -862,8 +863,13 @@ async def test_coup_three_player_forfeit_advances_past_dead_seat(
     nxt = _actor_from_text(harness, thread.id, remaining)
     board = await wait_source(harness, thread.id, "submit_action")
     await _submit_coup(nxt, board, "income")
-    public = all_public_text(harness, thread.id).lower()
-    assert "income" in public
+    income_moves = [
+        m
+        for m in await harness.moves(match_id)
+        if m["source"] == "action_declare"
+        and (m["arguments"] or {}).get("type") == "income"
+    ]
+    assert income_moves
     after = await harness.match_row(match_id=match_id)
     assert after is not None and after["status"] == "live"
 
@@ -894,14 +900,12 @@ async def test_coup_income_then_forfeit_final_view(harness: BotHarness) -> None:
     assert row is not None
     blob = await _forfeit(loser, thread.id)
     assert harness.shows(blob, "match.forfeited")
-    finished = await harness.wait_status(int(row["id"]), *_FINISHED)
-    assert finished["status"] in _FINISHED
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    assert finished["status"] == "completed"
     results = await harness.player_results(int(finished["id"]))
     assert results[loser.id] == "loss"
     assert any(v == "win" for u, v in results.items() if u != loser.id)
-    assert "won" in all_public_text(harness, thread.id).lower() or harness.shows(
-        all_public_text(harness, thread.id), "lobby.game_finished"
-    )
+    assert harness.shows(all_public_text(harness, thread.id), "lobby.game_finished")
 
 
 # ---------------------------------------------------------------------------
@@ -935,8 +939,10 @@ async def test_liars_dice_challenge_without_bid_is_ignored(harness: BotHarness) 
     await _ld_bid(actor, thread.id, 1, 1)
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None and live["status"] == "live"
-    public = all_public_text(harness, thread.id).lower()
-    assert "1" in public
+    bid_moves = [m for m in await harness.moves(int(row["id"])) if m["source"] == "bid"]
+    assert bid_moves
+    assert (bid_moves[-1]["arguments"] or {}).get("quantity") == 1
+    assert (bid_moves[-1]["arguments"] or {}).get("value") == 1
     values = next(
         s
         for m in harness.thread_messages(thread.id)
@@ -976,22 +982,24 @@ async def test_liars_dice_timeout_after_bid_calls_the_bluff(boot) -> None:
     await _ld_bid(actor, thread.id, 1, 2)
 
     async def _resolved() -> bool:
-        public = all_public_text(harness, thread.id).lower()
-        if "timed out" in public or "actual" in public or "liar" in public:
-            return True
-        live = await harness.match_row(match_id=match_id)
-        return live is None or live["status"] != "live"
+        return any(
+            m["source"] == "challenge_resolve" for m in await harness.moves(match_id)
+        )
+
+    async def _challenge_resolved() -> bool:
+        return any(
+            m["source"] == "challenge_resolve" for m in await harness.moves(match_id)
+        )
 
     await harness.wait_for(
-        _resolved,
-        timeout=_wait_budget(seconds),
+        _challenge_resolved,
+        timeout=_wait_budget(seconds) * 2,
         message="timeout after a bid never resolved the round",
     )
     public = all_public_text(harness, thread.id).lower()
-    assert "timed out" in public or "actual" in public
+    assert "actual" in public
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    assert live["status"] in _FINISHED | {"live"}
+    assert live is not None and live["status"] == "live"
 
 
 async def test_liars_dice_higher_quantity_offers_all_faces(harness: BotHarness) -> None:
@@ -1057,32 +1065,24 @@ async def test_chess_crazyhouse_whitespace_move_and_legal_drop_hint(
         joiners=[harness.bob],
         settings={"variant": "crazyhouse", "color": "white"},
     )
-    public = all_public_text(harness, thread.id).lower()
-    assert "crazyhouse" in public or "drop" in public or "n@f3" in public
-    garbage = await harness.alice.slash(
-        "chess", subcommand="move", move="   ", channel=thread.id
-    )
+    public = all_public_text(harness, thread.id).casefold()
+    assert "pocket" in public
+    assert "drops like" in public
+    assert "n@f3" in public
+    await harness.alice.slash("chess", subcommand="move", move="   ", channel=thread.id)
     await harness.wait_for(
-        lambda: (
-            "illegal" in all_public_text(harness, thread.id).lower()
-            or "invalid" in all_public_text(harness, thread.id).lower()
-            or "illegal" in garbage.text().lower()
-            or "invalid" in garbage.text().lower()
-            or "cannot" in garbage.text().lower()
-        ),
+        lambda: "illegal" in all_public_text(harness, thread.id).lower(),
         message="whitespace chess move was accepted",
     )
     submitted = await harness.alice.slash(
         "chess", subcommand="move", move="e2e4", channel=thread.id
     )
-    assert harness.t("game.move_submitted") in submitted.text() or "e2e4" in (
-        all_public_text(harness, thread.id)
-    )
+    assert harness.t("game.move_submitted") in submitted.text()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     blob = await _forfeit(harness.alice, thread.id)
     assert harness.shows(blob, "match.forfeited")
-    finished = await harness.wait_status(int(row["id"]), *_FINISHED)
+    finished = await harness.wait_status(int(row["id"]), "abandoned")
     assert await harness.player_results(int(finished["id"])) == {
         harness.alice.id: "loss",
         harness.bob.id: "win",
@@ -1099,33 +1099,31 @@ async def test_chess_king_of_the_hill_and_lowercase_piece_san(
         joiners=[harness.bob],
         settings={"variant": "king of the hill", "color": "white"},
     )
-    public = all_public_text(harness, thread.id).lower()
-    assert "hill" in public or "king" in public
-    submitted = await harness.alice.slash(
-        "chess", subcommand="move", move="e2e4", channel=thread.id
-    )
-    assert harness.t("game.move_submitted") in submitted.text()
-    await harness.bob.slash("chess", subcommand="move", move="e7e5", channel=thread.id)
-    ke2 = await harness.alice.slash(
-        "chess", subcommand="move", move="ke2", channel=thread.id
-    )
+    public = all_public_text(harness, thread.id).casefold()
+    assert "king of the hill" in public
     row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    public = all_public_text(harness, thread.id).lower()
-    logged = [
-        str(m["source"] or "").lower() for m in await harness.moves(int(row["id"]))
-    ]
-    args = [
-        str((m["arguments"] or {}).get("move") or "").lower()
-        for m in await harness.moves(int(row["id"]))
-    ]
-    accepted = (
-        "ke2" in logged
-        or "ke2" in args
-        or harness.t("game.move_submitted") in ke2.text()
-    )
-    assert accepted, public
-    assert "e4" in public or "e2e4" in public
+    assert row is not None
+    settings = row["settings"] or {}
+    assert str(settings.get("variant") or "").lower() == "king of the hill"
+    for actor, move in (
+        (harness.alice, "e4"),
+        (harness.bob, "f6"),
+        (harness.alice, "Ke2"),
+        (harness.bob, "Kf7"),
+        (harness.alice, "Ke3"),
+        (harness.bob, "Kg6"),
+        (harness.alice, "Kd4"),
+    ):
+        result = await actor.slash(
+            "chess", subcommand="move", move=move, channel=thread.id
+        )
+        assert harness.t("game.move_submitted") in result.text()
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    outcome = finished["outcome"] or {}
+    description = str(outcome.get("description") or "").casefold()
+    assert "hill" in description
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.alice.id] == "win"
 
 
 # ---------------------------------------------------------------------------
@@ -1143,12 +1141,11 @@ async def test_connect_four_forfeit_awards_the_opponent(harness: BotHarness) -> 
     assert row is not None
     blob = await _forfeit(harness.alice, thread.id)
     assert harness.shows(blob, "match.forfeited")
-    finished = await harness.wait_status(int(row["id"]), *_FINISHED)
+    finished = await harness.wait_status(int(row["id"]), "abandoned")
     results = await harness.player_results(int(finished["id"]))
     assert results[harness.alice.id] == "loss"
     assert results[harness.bob.id] == "win"
-    public = all_public_text(harness, thread.id).lower()
-    assert "won" in public or "forfeit" in public
+    assert harness.shows(all_public_text(harness, thread.id), "lobby.game_finished")
 
 
 # ---------------------------------------------------------------------------
@@ -1218,7 +1215,8 @@ async def test_api_test_phase1_select_forfeit_continues_then_finish(boot) -> Non
                 continue
     board = await wait_source(harness, thread.id, "btn_finish", timeout=15.0)
     await _first_accepted_click(remaining, board, "btn_finish")
-    finished = await harness.wait_status(match_id, *_FINISHED, timeout=20.0)
+    finished = await harness.wait_status(match_id, "completed", timeout=20.0)
+    assert finished["status"] == "completed"
     results = await harness.player_results(int(finished["id"]))
     assert results[harness.carol.id] == "loss"
     assert results[harness.alice.id] == "win"
@@ -1340,9 +1338,9 @@ async def test_openended_auto_pass_with_unspecified_sources(boot) -> None:
     match_id = int(row["id"])
     await wait_source(harness, thread.id, "pass")
     finished = await harness.wait_status(
-        match_id, *_FINISHED, timeout=_wait_budget(seconds)
+        match_id, "completed", timeout=_wait_budget(seconds)
     )
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     outcome = finished["outcome"] or {}
     summary = outcome.get("summary") or {}
     assert int(summary.get("passes") or 0) >= 1

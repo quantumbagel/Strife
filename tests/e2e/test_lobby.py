@@ -265,7 +265,7 @@ async def test_settings_creator_only_and_applied_in_started_match(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    assert "Creator" in _blob(lobby)
+    assert "First Move: Creator" in _blob(lobby)
 
     outsider = await harness.carol.click(lobby, source="settings")
     assert harness.shows(outsider.text(), "errors.not_in_lobby")
@@ -294,11 +294,7 @@ async def test_settings_creator_only_and_applied_in_started_match(
 
     view = await _lobby_settings_tab(harness.alice, lobby, "rules")
     option = next(
-        (
-            sel
-            for sel in selects(view)
-            if "first move" in (sel.placeholder or "").casefold() or sel.source == "opt"
-        ),
+        (sel for sel in selects(view) if sel.source == "opt"),
         None,
     )
     assert option is not None, describe(view)

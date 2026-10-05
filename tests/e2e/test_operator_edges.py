@@ -372,7 +372,7 @@ async def test_plugins_dir_replaced_with_file_skips_installed(boot) -> None:
     listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
     assert "tictactoe" in listing
     assert "tictactoe" in await _play_choices(harness)
-    assert "oppass" not in listing
+    assert "oppass:" not in listing
 
 
 async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
@@ -419,7 +419,7 @@ async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
 
     listing = await _owner_admin(harness, "strife/plugins", contains="oppass")
     assert "ghost" not in listing
-    assert "opnodeps" in listing or "NOT loaded" in listing
+    assert "opnodeps" in listing
 
     opened = await harness.alice.slash("strife", subcommand="about")
     view = opened.view()
@@ -445,7 +445,8 @@ async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
     thread = await start_match(
         harness, "opemj", creator=harness.alice, joiners=[harness.bob]
     )
-    assert harness.thread_messages(thread.id)
+    board = find_message(harness.thread_messages(thread.id), source="pass")
+    assert board is not None
 
 
 def _game_button_id(harness: BotHarness, view: dict, key: str) -> str | None:
@@ -509,7 +510,7 @@ async def test_stale_changes_button_after_uninstall(boot) -> None:
     assert "opchg" not in await _play_choices(harness)
     clicked = await harness.alice.click_custom_id(view, stale_id)
     blob = clicked.text()
-    assert harness.shows(blob, "changes.empty") or "opchg" in blob
+    assert harness.shows(blob, "changes.empty")
 
 
 # ---------------------------------------------------------------------------
@@ -536,9 +537,9 @@ async def test_short_sha_install_and_unknown_full_sha(boot, tmp_path) -> None:
     missing = await _owner_admin(
         harness,
         f"strife/install {repo} {'ab' * 20}",
-        contains="not found",
+        contains="was not found",
     )
-    assert "ab" in missing.lower() or "Commit" in missing or "not found" in missing
+    assert "ab" * 20 in missing
 
 
 async def test_update_missing_toml_and_key_mismatch(boot, tmp_path) -> None:
@@ -612,9 +613,15 @@ async def test_games_yaml_write_and_rollback_write_errors(
     assert "opyw" in ok
     assert "opyw" in await _play_choices(harness)
 
-    rolled = await _owner_admin(harness, f"strife/install {bad}", contains="opyb")
-    assert "failed" in rolled.lower() or "incomplete" in rolled.lower()
-    assert not (harness.plugins_dir / "opyb").exists() or "incomplete" in rolled.lower()
+    rolled = await _owner_admin(
+        harness,
+        f"strife/install {bad}",
+        contains="Rolling back also failed",
+        timeout=20.0,
+    )
+    assert "opyb" in rolled
+    assert "disk full" in rolled
+    assert "opyb" not in await _play_choices(harness)
 
 
 async def test_update_swap_backup_and_move_failure(boot, tmp_path, monkeypatch) -> None:
@@ -638,8 +645,12 @@ async def test_update_swap_backup_and_move_failure(boot, tmp_path, monkeypatch) 
         return real_move(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("strife.plugins.manager.shutil.move", _move)
-    failed = await _owner_admin(harness, "strife/update opswap main", contains="Failed")
-    assert "opswap" in failed or "replace" in failed.lower() or "Failed" in failed
+    failed = await _owner_admin(
+        harness,
+        "strife/update opswap main",
+        contains="Failed to replace plugin directory",
+    )
+    assert "opswap" in failed
     assert "opswap" in await _play_choices(harness)
     assert (harness.plugins_dir / "opswap" / "plugin.toml").is_file()
 
@@ -664,14 +675,12 @@ async def test_install_rollback_cannot_delete_folder(
     monkeypatch.setattr("strife.plugins.manager.shutil.rmtree", _rmtree)
     harness = await boot()
     reply = await _owner_admin(
-        harness, f"strife/install {repo}", contains="opstuck", timeout=20.0
+        harness,
+        f"strife/install {repo}",
+        contains="Rollback of 'opstuck' was incomplete",
+        timeout=20.0,
     )
-    assert (
-        "incomplete" in reply.lower()
-        or "could not delete" in reply.lower()
-        or "rolled back" in reply.lower()
-        or "failed to load" in reply.lower()
-    )
+    assert "could not delete" in reply
     assert "opstuck" not in await _play_choices(harness)
 
 
@@ -695,7 +704,9 @@ async def test_never_loaded_plugin_update_and_restore_paths(boot, tmp_path) -> N
     assert "opneed2" not in await _play_choices(harness)
 
     as_builtin = await _owner_admin(
-        harness, "strife/install opneed2", contains="not a builtin"
+        harness,
+        "strife/install opneed2",
+        contains="is not a builtin plugin",
     )
     assert "opneed2" in as_builtin
 
@@ -724,13 +735,17 @@ async def test_install_uppercase_is_invalid_builtin_restore(
     harness: BotHarness,
 ) -> None:
     reply = await _owner_admin(
-        harness, "strife/install NOTVALID", contains="neither a builtin"
+        harness,
+        "strife/install NOTVALID",
+        contains="is neither a builtin plugin key nor a git URL",
     )
-    assert "NOTVALID" in reply or "git URL" in reply
+    assert "NOTVALID" in reply
     dotted = await _owner_admin(
-        harness, "strife/install not-a-repo.git", contains="git"
+        harness,
+        "strife/install not-a-repo.git",
+        contains="git clone failed",
     )
-    assert "failed" in dotted.lower() or "clone" in dotted.lower()
+    assert "clone failed" in dotted
 
 
 # ---------------------------------------------------------------------------
@@ -802,7 +817,7 @@ async def test_leftover_wipe_fails_when_bot_backends_die(harness: BotHarness) ->
 
 async def test_treediff_after_guild_sync(harness: BotHarness) -> None:
     synced = await _owner_admin(harness, "strife/sync local", contains="Synced")
-    assert "guild" in synced.lower() or "this guild" in synced.lower()
+    assert "this guild" in synced.lower()
     diff = await _owner_admin(harness, "strife/treediff", contains="Remote:")
     assert "Local" in diff
     remote_n = int(diff.split("Remote:", 1)[1].split("command", 1)[0].strip())
@@ -826,7 +841,7 @@ async def test_sync_on_start_install_reports_synced_count(boot, tmp_path) -> Non
     failed_sync = await _owner_admin(
         harness, f"strife/install {repo2}", contains="Installed **opsync2**"
     )
-    assert "strife/sync" in failed_sync or "Synced" in failed_sync
+    assert "Run `strife/sync`" in failed_sync
 
 
 async def test_sync_plugin_deps_fakes_pip(boot, tmp_path, monkeypatch) -> None:
@@ -866,15 +881,39 @@ async def test_sync_plugin_deps_fakes_pip(boot, tmp_path, monkeypatch) -> None:
     assert "oppip2" not in await _play_choices(harness)
 
 
-async def test_dotgit_and_relative_source_normalize(harness: BotHarness) -> None:
+async def test_dotgit_and_relative_source_normalize(
+    harness: BotHarness, monkeypatch
+) -> None:
+    recorded: list[list[str]] = []
+    real = subprocess.run
+
+    def _run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(cmd))
+        if "clone" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="fatal: repository not found"
+            )
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr("strife.plugins.manager.subprocess.run", _run)
     relative = await _owner_admin(
-        harness, "strife/install ./no-such-plugin-repo", contains="git"
+        harness,
+        "strife/install ./no-such-plugin-repo",
+        contains="git clone failed",
     )
-    assert "failed" in relative.lower() or "clone" in relative.lower()
+    joined = " ".join(" ".join(c) for c in recorded)
+    assert "./no-such-plugin-repo" in joined or "no-such-plugin-repo" in joined
+    assert "clone failed" in relative
+
+    recorded.clear()
     abs_path = await _owner_admin(
-        harness, "strife/install /tmp/no-such-strife-plugin", contains="git"
+        harness,
+        "strife/install /tmp/no-such-strife-plugin",
+        contains="git clone failed",
     )
-    assert "failed" in abs_path.lower() or "clone" in abs_path.lower()
+    abs_joined = " ".join(" ".join(c) for c in recorded)
+    assert "/tmp/no-such-strife-plugin" in abs_joined
+    assert "clone failed" in abs_path
 
 
 async def test_scheme_less_github_url_and_bare_owner_repo(
@@ -898,15 +937,17 @@ async def test_scheme_less_github_url_and_bare_owner_repo(
     )
     joined = " ".join(" ".join(c) for c in recorded)
     assert "https://github.com/you/strife-e2e-nope" in joined
-    assert "failed" in httpsish.lower() or "clone" in httpsish.lower()
+    assert "git clone failed" in httpsish
 
     recorded.clear()
     ssh = await _owner_admin(
-        harness, "strife/install github.com:you/strife-e2e-nope.git", contains="git"
+        harness,
+        "strife/install github.com:you/strife-e2e-nope.git",
+        contains="git clone failed",
     )
     ssh_joined = " ".join(" ".join(c) for c in recorded)
     assert "github.com:you/strife-e2e-nope.git" in ssh_joined
-    assert "failed" in ssh.lower() or "clone" in ssh.lower()
+    assert "git clone failed" in ssh
 
     bare = await _owner_admin(
         harness, "strife/install you/strife-e2e-nope", contains="no host"

@@ -21,7 +21,6 @@ from tests.harness.render import (
     all_public_text,
     buttons,
     find_board,
-    find_live_rematch,
     find_lobby,
     refresh_message,
     text,
@@ -549,29 +548,30 @@ async def test_concealed_timeout_dms_skip_and_does_not_strike(boot) -> None:
     assert row is not None
     dms_before = len(harness.alice.dms())
     await harness.wait_for(
-        lambda: (
-            any(
-                harness.shows(text(m), "match.turn_warning")
-                for m in harness.alice.dms()
-            )
-            or len(harness.alice.dms()) > dms_before
+        lambda: any(
+            harness.shows(text(m), "match.turn_warning")
+            for m in harness.alice.dms()
         ),
         timeout=12.0,
         message="concealed turn warning never arrived in DMs",
     )
+    warning_dm = next(
+        m
+        for m in harness.alice.dms()[dms_before:]
+        if harness.shows(text(m), "match.turn_warning")
+    )
+    assert harness.shows(text(warning_dm), "match.turn_warning")
     public = all_public_text(harness, thread.id)
     assert not harness.shows(public, "match.turn_warning"), public
     await _wait_move(harness, int(row["id"]), "pass")
     live = await harness.match_row(match_id=int(row["id"]))
-    assert live is not None
-    assert live["status"] in {"live", "completed"}
+    assert live is not None and live["status"] == "live"
     sources = [m["source"] for m in await harness.moves(int(row["id"]))]
     assert "timeout_strike" not in sources
     assert "bot_takeover" not in sources
     dm_blob = "\n".join(text(m) for m in harness.alice.dms())
-    assert harness.shows(dm_blob, "match.hidden_action_timed_out") or harness.shows(
-        dm_blob, "match.turn_warning"
-    )
+    assert harness.shows(dm_blob, "match.turn_warning")
+    assert harness.shows(dm_blob, "match.hidden_action_timed_out")
 
 
 async def test_concealed_timeout_with_closed_dms_still_skips(boot) -> None:
@@ -688,36 +688,27 @@ async def test_last_human_takeover_ends_match_and_disables_rematch(boot) -> None
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-
-    async def _ended() -> bool:
-        live = await harness.match_row(match_id=int(row["id"]))
-        return live is not None and live["status"] != "live"
-
+    finished = await harness.wait_status(row, "abandoned", timeout=20.0)
+    assert finished["status"] == "abandoned"
     await harness.wait_for(
-        _ended, timeout=20.0, message="last-human takeover never ended"
-    )
-    finished = await harness.match_row(match_id=int(row["id"]))
-    assert finished is not None
-    assert is_finished_status(finished["status"])
-    rematch = None
-    try:
-        rematch = find_live_rematch(harness)
-    except AssertionError:
-        rematch = None
-    if rematch is None:
-        results = [
-            m
+        lambda: any(
+            b.source == "vote"
             for m in harness.discord.messages_in(harness.games_channel_id)
-            if any(b.source == "vote" for b in buttons(m))
-        ]
-        assert results, "results card never posted"
-        rematch = results[-1]
+            for b in buttons(m)
+        ),
+        message="results card never posted",
+    )
+    results = [
+        m
+        for m in harness.discord.messages_in(harness.games_channel_id)
+        if any(b.source == "vote" for b in buttons(m))
+    ]
+    assert results, "results card never posted"
+    rematch = results[-1]
     vote = next(b for b in buttons(rematch) if b.source == "vote")
     assert vote.disabled
     blob = text(rematch)
-    assert harness.shows(blob, "match.rematch_label") or harness.shows(
-        blob, "match.result_taken_over"
-    )
+    assert harness.shows(blob, "match.result_taken_over")
 
 
 async def test_removal_when_no_other_active_seat_ends_the_game(boot) -> None:
@@ -728,14 +719,12 @@ async def test_removal_when_no_other_active_seat_ends_the_game(boot) -> None:
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    finished = await harness.wait_status(row, "abandoned", "completed")
-    assert is_finished_status(finished["status"])
+    finished = await harness.wait_status(row, "abandoned")
+    assert finished["status"] == "abandoned"
     players = await harness.player_results(int(row["id"]))
     assert players[harness.alice.id] == "loss"
     blob = all_public_text(harness, thread.id)
-    assert harness.shows(blob, "lobby.game_finished") or is_finished_status(
-        finished["status"]
-    )
+    assert harness.shows(blob, "lobby.game_finished"), blob
 
 
 async def test_timeout_races_a_click_exactly_one_action_lands(boot) -> None:
@@ -778,29 +767,17 @@ async def test_timeout_races_a_click_exactly_one_action_lands(boot) -> None:
     moves = await harness.moves(match_id)
     tiles = [m for m in moves if m["source"] == "tile_00"]
     timeouts = [m for m in moves if m["source"] == "timeout"]
-    assert bool(tiles) ^ bool(timeouts)
+    assert bool(tiles) ^ bool(timeouts), (tiles, timeouts, click_res)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    stale_id = None
-    for rev in stored.revisions:
-        for button in buttons(rev):
-            if button.source == "tile_00" and button.custom_id:
-                stale_id = button.custom_id
-                break
-        if stale_id:
-            break
-    if stale_id:
-        stale = await harness.alice.click_custom_id(old_payload, stale_id)
-        blob = stale.text()
-        assert (
-            harness.shows(blob, "common.cannot_act")
-            or harness.shows(blob, "errors.invalid_action")
-            or tile_button(
-                harness.discord.get_message(int(board["id"])) or board, 0, 0
-            ).disabled
-        ), blob
-    elif isinstance(click_res, Exception):
-        assert timeouts, click_res
+    stale = await harness.alice.click_custom_id(old_payload, tile.custom_id)
+    blob = stale.text()
+    assert harness.shows(blob, "common.cannot_act"), blob
+    moves = await harness.moves(match_id)
+    tiles = [m for m in moves if m["source"] == "tile_00"]
+    timeouts = [m for m in moves if m["source"] == "timeout"]
+    assert len(tiles) <= 1
+    assert bool(tiles) ^ bool(timeouts)
 
 
 async def test_play_hang_abandons_with_crash_notice(boot) -> None:
@@ -835,11 +812,6 @@ async def test_turn_warning_fetch_fails_when_thread_is_gone(boot) -> None:
     harness.discord.delete_channel_silently(thread.id)
 
     async def _scheduler_ran() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None:
-            return False
-        if live["status"] != "live":
-            return True
         return any(m["source"] == "timeout" for m in await harness.moves(match_id))
 
     await harness.wait_for(
@@ -850,7 +822,9 @@ async def test_turn_warning_fetch_fails_when_thread_is_gone(boot) -> None:
     await harness.eve.slash("play", game="tictactoe", channel=harness.games_channel_id)
     find_lobby(harness, source="join")
     live = await harness.match_row(match_id=match_id)
-    assert live is not None
+    assert live is not None and live["status"] == "live"
+    sources = [m["source"] for m in await harness.moves(match_id)]
+    assert "timeout" in sources
 
 
 # ---------------------------------------------------------------------------
@@ -868,9 +842,7 @@ async def test_results_winner_seat_text(boot) -> None:
     await harness.wait_status(row, "completed")
     rematch = await harness.wait_live_rematch()
     blob = text(rematch)
-    assert harness.shows(blob, "match.winner", winner=harness.alice.mention) or (
-        harness.alice.mention in blob
-    )
+    assert harness.shows(blob, "match.winner", winner=harness.alice.mention), blob
 
 
 async def test_results_winning_faction_text(boot) -> None:
@@ -917,7 +889,7 @@ async def test_results_abandoned_uses_winner_fallback(boot) -> None:
     ]
     assert results
     blob = text(results[-1])
-    assert harness.shows(blob, "match.winner") or harness.bob.mention in blob
+    assert harness.shows(blob, "match.winner", winner=harness.bob.mention), blob
 
 
 # ---------------------------------------------------------------------------
@@ -944,9 +916,7 @@ async def test_rematch_deleted_parent_channel_is_unavailable(boot) -> None:
         rematch, vote.custom_id, channel_id=dm_id
     )
     blob = denied.text()
-    assert harness.shows(blob, "errors.rematch_unavailable") or harness.shows(
-        blob, "common.error"
-    )
+    assert harness.shows(blob, "errors.rematch_unavailable"), blob
 
 
 async def test_rematch_deleted_guild_is_unavailable(boot) -> None:
@@ -969,9 +939,7 @@ async def test_rematch_deleted_guild_is_unavailable(boot) -> None:
         rematch, vote.custom_id, channel_id=dm_id
     )
     blob = denied.text()
-    assert harness.shows(blob, "errors.rematch_unavailable") or harness.shows(
-        blob, "common.error"
-    )
+    assert harness.shows(blob, "errors.rematch_unavailable"), blob
 
 
 async def test_rematch_after_restart_has_no_live_offer(boot) -> None:
@@ -989,9 +957,7 @@ async def test_rematch_after_restart_has_no_live_offer(boot) -> None:
     rematch = refresh_message(harness, rematch)
     denied = await harness.alice.click(rematch, source="vote", allow_disabled=True)
     blob = denied.text()
-    assert harness.shows(blob, "errors.rematch_unavailable") or harness.shows(
-        blob, "errors.no_session"
-    )
+    assert harness.shows(blob, "errors.rematch_unavailable"), blob
 
 
 async def test_rematch_lobby_post_failure_restores_the_offer(boot) -> None:
@@ -1040,9 +1006,7 @@ async def test_rematch_member_fetch_http_error_is_unavailable(boot) -> None:
     )
     denied = await harness.bob.click(rematch, source="vote")
     blob = denied.text()
-    assert harness.shows(blob, "errors.rematch_unavailable") or harness.shows(
-        blob, "common.error"
-    )
+    assert harness.shows(blob, "errors.rematch_unavailable"), blob
 
 
 async def test_forfeit_button_on_busy_error_ends_the_match(harness: BotHarness) -> None:
@@ -1103,16 +1067,16 @@ async def test_empty_and_undecodable_custom_ids(harness: BotHarness) -> None:
     bad = _malformed_signed_id(harness, P.G_MOVE, int(lobby["id"]))
     result = await harness.alice.click_custom_id(lobby, bad)
     blob = result.text()
-    assert harness.shows(blob, "common.error") or harness.shows(
-        blob, "common.button_expired"
-    )
+    assert harness.shows(blob, "common.error"), blob
     await harness.alice.dispatch_component(lobby, "nope")
+    nope = await harness.alice.click_custom_id(lobby, "nope")
+    assert harness.shows(nope.text(), "common.button_expired"), nope.text()
+    lobby = refresh_message(harness, lobby)
+    assert any(b.source == "join" and not b.disabled for b in buttons(lobby))
     expired = await harness.alice.click_custom_id(
         lobby, f"{P.G_MOVE}{int(lobby['id'])}/~expiredtoken.AA"
     )
-    assert harness.shows(expired.text(), "common.button_expired") or harness.shows(
-        expired.text(), "common.error"
-    )
+    assert harness.shows(expired.text(), "common.button_expired"), expired.text()
 
 
 async def test_disable_ended_game_survives_edit_failure(harness: BotHarness) -> None:
@@ -1125,17 +1089,15 @@ async def test_disable_ended_game_survives_edit_failure(harness: BotHarness) -> 
     await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    await harness.wait_status(row, "abandoned", "completed")
+    await harness.wait_status(row, "abandoned")
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=500
     )
-    ended = await harness.eve.click(
+    ended = await harness.alice.click(
         board, custom_id=tile.custom_id, allow_disabled=True
     )
     blob = ended.text()
-    assert harness.shows(blob, "common.game_ended") or harness.shows(
-        blob, "errors.not_a_player"
-    )
+    assert harness.shows(blob, "common.game_ended"), blob
 
 
 async def test_query_peek_with_file_attachment(boot) -> None:
@@ -1156,13 +1118,11 @@ async def test_query_peek_with_file_attachment(boot) -> None:
     await harness.wait_for(_peek_ready, message="files peek never appeared")
     board = _find_source(harness.thread_messages(thread.id), "peek")
     peeked = await harness.alice.click(board, source="peek")
-    assert peeked.text().strip() or peeked.view() is not None
     view = peeked.view()
     assert view is not None
     atts = view.get("attachments") or []
-    assert any(str(a.get("filename") or "").endswith(".txt") for a in atts) or (
-        "secret" in text(view).lower()
-    )
+    assert any(str(a.get("filename") or "") == "peek.txt" for a in atts), atts
+    assert "secret" in text(view).lower(), text(view)
     assert not any(m["source"] == "peek" for m in await harness.moves(int(row["id"])))
 
 
@@ -1235,7 +1195,7 @@ async def test_command_error_feedback_send_failure_is_swallowed(
         await harness.alice.slash("strife", subcommand="catalog")
     # Bot stays up: a later command still works.
     opened = await harness.alice.slash("strife", subcommand="about")
-    assert harness.shows(opened.text(), "about.title") or opened.text().strip()
+    assert harness.shows(opened.text(), "about.title")
 
 
 async def test_sync_on_start_failure_still_boots(boot) -> None:

@@ -472,9 +472,9 @@ async def test_unknown_quoting_and_usage_errors(harness: BotHarness) -> None:
     assert "confirm" in db_hint
 
     nohost = await _owner_admin(
-        harness, "strife/install owner/reponame", contains="host"
+        harness, "strife/install owner/reponame", contains="has no host"
     )
-    assert "github.com" in nohost or "host" in nohost.lower()
+    assert "github.com/owner/reponame" in nohost
 
 
 async def test_sync_clear_treediff_global_local_guild_and_dm(
@@ -504,9 +504,9 @@ async def test_sync_clear_treediff_global_local_guild_and_dm(
 
     dm = harness.ensure_dm_channel(harness.owner)
     dm_reply = await _owner_admin(
-        harness, "strife/sync local", contains="DM", channel=dm
+        harness, "strife/sync local", contains="needs a server channel", channel=dm
     )
-    assert "local" in dm_reply.lower() or "server" in dm_reply.lower()
+    assert "not a DM" in dm_reply
 
     bad_target = await _owner_admin(
         harness, "strife/sync not-a-guild", contains="Invalid target"
@@ -516,8 +516,11 @@ async def test_sync_clear_treediff_global_local_guild_and_dm(
     assert "sync" in extra.lower()
 
     diff = await _owner_admin(harness, "strife/treediff", contains="Remote:")
-    assert "Local" in diff
-    assert "only" in diff.lower() or "Remote:" in diff
+    assert "Local top-level:" in diff
+    remote_n = int(diff.split("Remote:", 1)[1].split("command", 1)[0].strip())
+    local_n = int(diff.split("Local top-level:", 1)[1].split("command", 1)[0].strip())
+    assert remote_n >= 2
+    assert local_n >= 2
 
     cleared_guild = await _owner_admin(
         harness, "strife/clear local", contains="Cleared"
@@ -678,13 +681,10 @@ async def test_plugins_listing_loaded_hidden_and_not_loaded(boot) -> None:
         }
     )
     listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
-    assert "tictactoe" in listing
-    assert "builtin" in listing
-    assert "loaded" in listing
-    assert "test" in listing
-    assert "hidden" in listing
-    assert "opboom" in listing
-    assert "NOT loaded" in listing
+    assert "tictactoe: builtin" in listing
+    assert "test: builtin" in listing
+    assert "hidden by games.yaml" in listing
+    assert "opboom" in listing and "NOT loaded" in listing
     assert "opdep" in listing
     assert "pytest" in listing
     choices = await _play_choices(harness)
@@ -750,13 +750,13 @@ async def test_install_file_url_and_disabled_overlay_kept(boot, tmp_path) -> Non
         f"strife/install file://{repo}",
         contains="Installed **ophide**",
     )
-    assert "Disabled" in reply or "enabled" in reply.lower()
+    assert "Disabled in games.yaml" in reply
     games = _games_yaml(harness)
     assert games["games"]["ophide"]["enabled"] is False
     assert games["games"]["ophide"]["turn_timeout_seconds"] == 9
     assert "ophide" not in await _play_choices(harness)
     listing = await _owner_admin(harness, "strife/plugins", contains="ophide")
-    assert "hidden" in listing or "ophide" in listing
+    assert "hidden by games.yaml" in listing
 
 
 async def test_install_rollback_when_plugin_fails_to_load(boot, tmp_path) -> None:
@@ -792,7 +792,7 @@ async def test_install_missing_dep_keeps_files_and_advises_restart(
     assert (harness.plugins_dir / "opneed" / "plugin.toml").is_file()
     assert "opneed" not in await _play_choices(harness)
     listing = await _owner_admin(harness, "strife/plugins", contains="opneed")
-    assert "NOT loaded" in listing or "opneed" in listing
+    assert "NOT loaded" in listing
 
 
 async def test_restore_uninstalled_builtin(harness: BotHarness) -> None:
@@ -801,20 +801,23 @@ async def test_restore_uninstalled_builtin(harness: BotHarness) -> None:
         "strife/uninstall tictactoe confirm",
         contains="Uninstalled **tictactoe**",
     )
-    assert "builtin" in gone.lower() or "tictactoe" in gone
+    assert "builtin" in gone.lower()
     state = _plugins_yaml(harness)
     assert "tictactoe" in (state.get("removed") or [])
     assert "tictactoe" not in await _play_choices(harness)
 
-    with_ref = await _owner_admin(
-        harness, "strife/install tictactoe main", contains="git ref"
+    await _owner_admin(
+        harness,
+        "strife/install tictactoe main",
+        contains="Builtin restore does not take a git ref",
     )
-    assert "Builtin" in with_ref or "ref" in with_ref.lower()
 
     already = await _owner_admin(
-        harness, "strife/install connect_four", contains="already"
+        harness,
+        "strife/install connect_four",
+        contains="'connect_four' is already installed",
     )
-    assert "connect_four" in already or "already" in already.lower()
+    assert "connect_four" in already
 
     restored = await _owner_admin(
         harness, "strife/install tictactoe", contains="Installed **tictactoe**"
@@ -823,7 +826,7 @@ async def test_restore_uninstalled_builtin(harness: BotHarness) -> None:
     assert "tictactoe" not in (_plugins_yaml(harness).get("removed") or [])
     assert "tictactoe" in await _play_choices(harness)
     listing = await _owner_admin(harness, "strife/plugins", contains="tictactoe")
-    assert "uninstalled" not in listing.split("tictactoe", 1)[1][:80]
+    assert "tictactoe: builtin (active, loaded)" in listing
 
 
 async def test_update_refused_while_live_and_rolls_back_bad_code(
@@ -857,7 +860,7 @@ async def test_update_refused_while_live_and_rolls_back_bad_code(
         harness, "strife/update opup", contains="Updated **opup**"
     )
     assert "1.0.1" in reused
-    assert "default branch" in reused or "Reused" in reused or "Ref:" in reused
+    assert "Ref: default branch" in reused
 
     _commit_break_init(repo)
     rolled = await _owner_admin(harness, "strife/update opup main", contains="restored")
@@ -874,8 +877,10 @@ async def test_update_refused_while_live_and_rolls_back_bad_code(
         harness, "strife/update tictactoe", contains="not a git"
     )
     assert "tictactoe" in reused
-    bad_key = await _owner_admin(harness, "strife/update NOTVALID", contains="Invalid")
-    assert "NOTVALID" in bad_key or "Invalid" in bad_key
+    bad_key = await _owner_admin(
+        harness, "strife/update NOTVALID", contains="Invalid plugin key"
+    )
+    assert "NOTVALID" in bad_key
 
 
 async def test_update_missing_dep_restores_and_mentions_sync_deps(
@@ -893,7 +898,8 @@ async def test_update_missing_dep_restores_and_mentions_sync_deps(
     reply = await _owner_admin(
         harness, "strife/update opud", contains="not-a-real-strife-extra"
     )
-    assert "sync-deps" in reply or "STRIFE_SYNC_PLUGIN_DEPS" in reply
+    assert "sync-deps" in reply
+    assert "STRIFE_SYNC_PLUGIN_DEPS" in reply
     assert "opud" in await _play_choices(harness)
     installed_toml = (harness.plugins_dir / "opud" / "plugin.toml").read_text(
         encoding="utf-8"
@@ -953,11 +959,10 @@ async def test_uninstall_unknown_leftover_and_no_confirm(
     )
     # Leftover rows cannot be created through Discord after a successful wipe;
     # the operator command still offers a second confirm to drop orphans.
-    match_id = await harness.db.fetchval(
+    await harness.db.execute(
         """
         INSERT INTO matches (code, game_key, guild_id, seed, settings, status)
         VALUES ('OPLEFT', 'spyfall', $1, 1, '{}'::jsonb, 'completed')
-        RETURNING id
         """,
         harness.guild_id,
     )
@@ -980,7 +985,12 @@ async def test_uninstall_unknown_leftover_and_no_confirm(
         )
         == 0
     )
-    assert match_id is not None
+    assert (
+        await harness.db.fetchval(
+            "SELECT count(*) FROM user_game_stats WHERE game_key = 'spyfall'"
+        )
+        == 0
+    )
 
 
 async def test_install_rejects_builtin_key_existing_dir_and_host_dep(
@@ -1027,28 +1037,34 @@ async def test_install_rejects_builtin_key_existing_dir_and_host_dep(
     exists = await _owner_admin(
         harness, f"strife/install {dest_exists}", contains="already exists"
     )
-    assert "opdest" in exists or "exists" in exists.lower()
+    assert "Plugin directory already exists" in exists
+    assert "opdest" in exists
 
     host = await _owner_admin(
         harness, f"strife/install {host_repo}", contains="host-protected"
     )
-    assert "packaging" in host.lower() or "host-protected" in host
-    url_dep = await _owner_admin(harness, f"strife/install {url_repo}", contains="URL")
-    assert "URL" in url_dep or "VCS" in url_dep
+    assert "packaging" in host
+    assert "host-protected distribution" in host
+    url_dep = await _owner_admin(
+        harness, f"strife/install {url_repo}", contains="URL, VCS, and path"
+    )
+    assert "not allowed" in url_dep
 
     missing_git = await _owner_admin(
-        harness, "strife/install /no/such/strife-plugin-repo", contains="git"
+        harness,
+        "strife/install /no/such/strife-plugin-repo",
+        contains="git clone failed",
     )
-    assert "failed" in missing_git.lower() or "clone" in missing_git.lower()
+    assert "clone failed" in missing_git
 
     def _git_timeout(cmd: list[str], **kwargs: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd, 120)
 
     monkeypatch.setattr("strife.plugins.manager.subprocess.run", _git_timeout)
     timed = await _owner_admin(
-        harness, f"strife/install {host_repo}", contains="timed out"
+        harness, f"strife/install {host_repo}", contains="timed out after 120s"
     )
-    assert "git" in timed.lower()
+    assert "git clone timed out" in timed
 
     def _no_git(cmd: list[str], **kwargs: Any) -> Any:
         raise FileNotFoundError("git")
@@ -1057,7 +1073,7 @@ async def test_install_rejects_builtin_key_existing_dir_and_host_dep(
     nogit = await _owner_admin(
         harness, f"strife/install {host_repo}", contains="git is not installed"
     )
-    assert "PATH" in nogit or "git" in nogit.lower()
+    assert "not on PATH" in nogit
 
 
 async def test_games_yaml_errors_do_not_block_install(boot, tmp_path) -> None:
@@ -1095,8 +1111,12 @@ async def test_games_yaml_errors_do_not_block_install(boot, tmp_path) -> None:
         harness, f"strife/install {repo4}", contains="Installed **oplist**"
     )
     assert "oplist" in listed
-    again = await _owner_admin(harness, f"strife/install {repo4}", contains="already")
-    assert "oplist" in again or "already" in again.lower()
+    again = await _owner_admin(
+        harness,
+        f"strife/install {repo4}",
+        contains="Plugin 'oplist' is already installed",
+    )
+    assert "oplist" in again
 
     yaml_path.write_text("[]\n", encoding="utf-8")
     repo5 = _git_plugin_repo(tmp_path / "src5", key="oplist2", name="Root List")
@@ -1275,8 +1295,13 @@ def test_cli_sync_deps_pins_constraints_and_pip_errors(tmp_path, monkeypatch) ->
     assert "discord-py==" in constraints or "asyncpg==" in constraints
     assert "strife==" not in constraints
 
+    import sys
+    from io import StringIO
+
     run_conflict, _ = _fake_pip("conflict")
     monkeypatch.setattr("strife.plugins.deps.subprocess.run", run_conflict)
+    err = StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
     rc = main(
         [
             "sync-deps",
@@ -1287,9 +1312,12 @@ def test_cli_sync_deps_pins_constraints_and_pip_errors(tmp_path, monkeypatch) ->
         ]
     )
     assert rc == 1
+    assert "conflicts with the bot's own packages" in err.getvalue()
 
     run_fail, _ = _fake_pip("fail")
     monkeypatch.setattr("strife.plugins.deps.subprocess.run", run_fail)
+    err = StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
     rc = main(
         [
             "sync-deps",
@@ -1300,9 +1328,12 @@ def test_cli_sync_deps_pins_constraints_and_pip_errors(tmp_path, monkeypatch) ->
         ]
     )
     assert rc == 1
+    assert "pip install failed for" in err.getvalue()
 
-    run_to, _ = _fake_pip("timeout")
+    run_to, _rec_to = _fake_pip("timeout")
     monkeypatch.setattr("strife.plugins.deps.subprocess.run", run_to)
+    err = StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
     rc = main(
         [
             "sync-deps",
@@ -1313,12 +1344,13 @@ def test_cli_sync_deps_pins_constraints_and_pip_errors(tmp_path, monkeypatch) ->
         ]
     )
     assert rc == 1
+    assert "pip install timed out" in err.getvalue()
 
     run_ok2, rec_builtin = _fake_pip("ok")
     monkeypatch.setattr("strife.plugins.deps.subprocess.run", run_ok2)
     rc = main(["sync-deps", "--builtins-only"])
     assert rc == 0
-    if rec_builtin.get("cmd"):
-        joined = " ".join(rec_builtin["cmd"])
-        assert "chess>=" in joined or "resvg-py" in joined
+    joined = " ".join(rec_builtin["cmd"])
+    assert "chess>=" in joined
+    assert "resvg-py" in joined
 

@@ -287,35 +287,25 @@ async def test_stats_across_wins_and_draw_match_profile(harness: BotHarness) -> 
     alice, bob = harness.alice, harness.bob
 
     thread = await _start_tictactoe(harness, alice, bob)
-    board = await _play_sequence(harness, thread.id, alice, bob, _WIN_MOVES)
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="first match never showed a winner",
-    )
+    await _play_sequence(harness, thread.id, alice, bob, _WIN_MOVES)
     row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "completed"
+    assert row is not None
+    await harness.wait_status(row, "completed")
 
     thread = await _start_tictactoe(harness, alice, bob)
-    board = await _play_sequence(harness, thread.id, alice, bob, _WIN_MOVES)
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="second match never showed a winner",
-    )
+    await _play_sequence(harness, thread.id, alice, bob, _WIN_MOVES)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    await harness.wait_status(row, "completed")
 
     thread = await _start_tictactoe(harness, alice, bob)
-    board = await _play_sequence(harness, thread.id, alice, bob, _DRAW_MOVES)
-    await harness.wait_for(
-        lambda: (
-            "draw" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="third match never showed a draw",
-    )
+    await _play_sequence(harness, thread.id, alice, bob, _DRAW_MOVES)
     draw_row = await harness.match_row(thread_id=thread.id)
-    assert draw_row is not None and draw_row["status"] == "completed"
+    assert draw_row is not None
+    await harness.wait_status(draw_row, "completed")
+    draw_results = await harness.player_results(int(draw_row["id"]))
+    assert draw_results[alice.id] == "draw"
+    assert draw_results[bob.id] == "draw"
 
     statuses = [
         r["status"]
@@ -466,15 +456,12 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
     live_blob = still_live.text()
     assert harness.shows(live_blob, "common.replay_still_live"), live_blob
 
-    board = await _play_sequence(
+    await _play_sequence(
         harness, thread.id, harness.alice, harness.bob, _WIN_MOVES
     )
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="match never finished for replay",
-    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    await harness.wait_status(row, "completed")
     finished = await harness.match_row(thread_id=thread.id)
     assert finished is not None and finished["status"] == "completed"
     code = finished["code"]

@@ -17,17 +17,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO / "templates" / "game-plugin"
-_BUILTIN_PLAY = (
-    "tictactoe",
-    "connect_four",
-    "coup",
-    "liars_dice",
-    "mafia",
-    "spyfall",
-    "chess",
-)
-
-
 def _write_template_plugin(dest: Path, *, key: str, name: str) -> None:
     """Copy ``templates/game-plugin`` and stamp a unique, deterministic key."""
     if dest.exists():
@@ -241,10 +230,10 @@ async def test_boot_template_plugin_is_playable(boot) -> None:
 
     choices = await _play_choices(harness)
     assert "my_game" in choices
-    for key in _BUILTIN_PLAY:
-        assert key in choices, (
-            f"builtin {key} missing from /play after third-party boot"
-        )
+    enabled_keys = {meta.key for meta in harness.enabled_games()}
+    for key in enabled_keys:
+        assert key in choices, f"enabled game {key} missing from /play autocomplete"
+    assert "my_game" in enabled_keys
 
     match_id = await _play_pass_to_win(harness, "my_game")
     row = await harness.match_row(match_id=match_id)
@@ -326,7 +315,9 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
 
     state = _plugins_yaml(harness)
     assert "gitpass" in (state.get("installed") or {})
-    assert str(repo) in str((state["installed"]["gitpass"] or {}).get("source") or repo)
+    installed_src = (state["installed"]["gitpass"] or {}).get("source")
+    assert installed_src is not None
+    assert str(repo) == str(installed_src)
     games = yaml.safe_load(
         (harness.config_dir / "games.yaml").read_text(encoding="utf-8")
     )
@@ -482,21 +473,14 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
     assert "tictactoe" in (_plugins_yaml(harness).get("removed") or [])
     assert "tictactoe" not in await _play_choices(harness)
 
-    thread_blob = "\n".join(text(m) for m in harness.thread_messages(live_thread.id))
-    games_blob = "\n".join(
-        text(m) for m in harness.discord.messages_in(harness.games_channel_id)
-    )
-    visible = f"{thread_blob}\n{games_blob}".lower()
     board_now = harness.discord.get_message(board_id)
     tiles_now = [
         b for b in buttons(board_now or {}) if (b.source or "").startswith("tile_")
     ]
-    abandoned_notice = "uninstalled" in visible or "abandoned" in visible
-    board_disabled = bool(tiles_now) and all(b.disabled for b in tiles_now)
-    stored_thread = harness.discord.channels.get(live_thread.id)
-    thread_locked = stored_thread is not None and stored_thread.locked
-    assert abandoned_notice or board_disabled or thread_locked, (
-        f"live match was not visibly abandoned (board={board_now})"
+    assert board_now is not None
+    assert tiles_now
+    assert all(b.disabled for b in tiles_now), (
+        f"live match board still interactive after uninstall (board={board_now})"
     )
 
     for actor in (harness.alice, harness.bob, harness.carol):

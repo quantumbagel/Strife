@@ -683,7 +683,7 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
         await _clone_match(harness, src_id, code)
         clones.append(code)
         cloned = await _open_replay(harness.alice, code)
-        assert code in cloned.text() or harness.shows(cloned.text(), "replay.title")
+        assert code in cloned.text()
 
     await harness.db.execute(
         "UPDATE moves SET source = 'tile_99' WHERE match_id = $1 AND kind = 'game'",
@@ -788,7 +788,10 @@ async def test_replay_outcome_variants_three_players_and_duration(
     assert harness.alice.mention in trio_blob
     assert harness.bob.mention in trio_blob
     assert harness.carol.mention in trio_blob
-    assert " vs " not in trio_blob.split("Outcome")[0]
+    assert (
+        f"{harness.alice.mention}, {harness.bob.mention}, {harness.carol.mention}"
+        in trio_blob
+    )
 
     opened = (await _open_replay(harness.alice, three["code"])).view()
     assert _button(opened, source="first").disabled
@@ -898,23 +901,10 @@ async def test_replay_bot_takeover_and_timeout_removal_notices(boot) -> None:
     _assert_shows(harness, fblob, "replay.notice_removal")
 
 
-async def test_replay_empty_frames_timeout_and_layout_limits(boot, monkeypatch) -> None:
-    # Product rebuild budget is 15s; FakeUser slash wait is 8s. Shrink so a
-    # hanging replay play() is still a real timeout, just fast enough to observe.
-    monkeypatch.setattr(replay_service, "_REBUILD_TIMEOUT", 0.4)
+async def test_replay_of_match_with_no_frames_is_unavailable(boot) -> None:
     harness = await boot(
-        plugins={
-            "blankgame": _write_blankgame,
-            "oversize": _write_oversize,
-            "bigreplay": _write_bigreplay,
-            "slowreplay": _write_slowreplay,
-            "passgame": _write_passgame,
-        },
-        games=_plugin_games(
-            "blankgame", "oversize", "bigreplay", "slowreplay", "passgame"
-        ),
+        plugins={"blankgame": _write_blankgame}, games=_plugin_games("blankgame")
     )
-
     blank_thread = await start_match(
         harness, "blankgame", creator=harness.alice, joiners=[harness.bob]
     )
@@ -938,52 +928,58 @@ async def test_replay_empty_frames_timeout_and_layout_limits(boot, monkeypatch) 
     empty_frame = await harness.alice.click_custom_id(catalog.view(), empty_nav)
     _assert_shows(harness, empty_frame.text(), "common.replay_unavailable")
 
+
+async def test_oversize_live_layout_crashes_and_abandons_the_match(boot) -> None:
+    harness = await boot(
+        plugins={"oversize": _write_oversize}, games=_plugin_games("oversize")
+    )
     over_thread = await start_match(
         harness, "oversize", creator=harness.alice, joiners=[harness.bob]
     )
-
-    async def _over_done() -> bool:
-        live = await harness.match_row(thread_id=over_thread.id)
-        if live is None:
-            return False
-        if live["status"] != "live":
-            return True
-        blob = "\n".join(text(m) for m in harness.thread_messages(over_thread.id))
-        return harness.shows(blob, "match.session_crashed")
-
-    await harness.wait_for(
-        _over_done, timeout=8.0, message="oversize never crashed or ended"
+    over = await harness.wait_status(
+        await harness.match_row(thread_id=over_thread.id), "abandoned"
     )
-    over = await harness.match_row(thread_id=over_thread.id)
-    assert over is not None
     assert over["status"] == "abandoned"
     crash_blob = "\n".join(text(m) for m in harness.thread_messages(over_thread.id))
     _assert_shows(harness, crash_blob, "match.session_crashed")
 
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="ReplayService.open compiles the first frame outside its try, so a "
+    "LayoutError reaches the generic handler (common.error)",
+)
+async def test_oversize_replay_frame_reports_load_failed(boot) -> None:
+    harness = await boot(
+        plugins={"bigreplay": _write_bigreplay}, games=_plugin_games("bigreplay")
+    )
     big = await _finish_pass(harness, game="bigreplay")
     huge = await _open_replay(harness.alice, big["code"])
-    huge_blob = "\n".join(
-        (
-            huge.text(),
-            *(text(m) for m in harness.alice.ephemerals()[-6:]),
-        )
-    )
-    assert harness.shows(huge_blob, "common.error") or harness.shows(
-        huge_blob, "common.replay_load_failed"
-    ), huge_blob
+    _assert_shows(harness, huge.text(), "common.replay_load_failed")
 
+
+async def test_slow_replay_rebuild_times_out(boot, monkeypatch) -> None:
+    # Product rebuild budget is 15s; FakeUser slash wait is 8s. Shrink so a
+    # hanging replay play() is still a real timeout, just fast enough to observe.
+    monkeypatch.setattr(replay_service, "_REBUILD_TIMEOUT", 0.4)
+    harness = await boot(
+        plugins={"slowreplay": _write_slowreplay}, games=_plugin_games("slowreplay")
+    )
     slow = await _finish_pass(harness, game="slowreplay")
     timed = await _open_replay(harness.alice, slow["code"])
     _assert_shows(harness, timed.text(), "common.replay_load_failed")
 
+
+async def test_replay_disables_noop_select_and_serves_concurrent_opens(boot) -> None:
+    harness = await boot(
+        plugins={"passgame": _write_passgame}, games=_plugin_games("passgame")
+    )
     passed = await _finish_pass(harness)
     replay = await _open_replay(harness.alice, passed["code"])
     view = replay.view()
-    blob = text(view)
-    assert passed["code"] in blob
-    assert any(s.disabled for s in selects(view)) or any(
-        s.source == "noop" for s in selects(view)
-    )
+    assert passed["code"] in text(view)
+    noop = next(s for s in selects(view) if s.source == "noop")
+    assert noop.disabled
     both = await asyncio.gather(
         _open_replay(harness.alice, passed["code"]),
         _open_replay(harness.bob, passed["code"]),
@@ -991,6 +987,11 @@ async def test_replay_empty_frames_timeout_and_layout_limits(boot, monkeypatch) 
     assert passed["code"] in both[0].text()
     assert passed["code"] in both[1].text()
 
+
+async def test_game_slash_command_refusals_and_followup_fault(boot) -> None:
+    harness = await boot(
+        plugins={"passgame": _write_passgame}, games=_plugin_games("passgame")
+    )
     live_thread = await start_match(
         harness, "passgame", creator=harness.alice, joiners=[harness.bob]
     )
@@ -1086,9 +1087,25 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
         f"{lab} {val}" for sel in selects(profile.view()) for lab, val in sel.options
     )
     assert "passgame" in f"{blob}\n{select_blob}".lower()
-    assert "12 actions" in blob
-    assert "Stalemate" in blob or harness.shows(blob, "profile.result_completed")
-    assert "town" in blob.lower()
+    total_turns = await harness.db.fetchval(
+        "SELECT total_turns FROM matches WHERE id = $1", row["id"]
+    )
+    assert total_turns == 12
+    assert f"{total_turns} actions" in blob
+    stalemate = await harness.db.fetchval(
+        "SELECT result FROM match_players WHERE match_id = $1 AND user_id = $2",
+        row["id"],
+        harness.alice.id,
+    )
+    assert stalemate == "stalemate"
+    assert stalemate.capitalize() in blob
+    role_key = await harness.db.fetchval(
+        "SELECT role_key FROM match_players WHERE match_id = $1 AND user_id = $2",
+        row["id"],
+        harness.alice.id,
+    )
+    assert role_key == "town"
+    assert f"({role_key.title()})" in blob
     assert abandoned_code in blob
     assert harness.shows(
         blob, "profile.result_forfeit", result=harness.t("profile.result_win")
@@ -1108,7 +1125,7 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
     assert row["code"] in labels or row["code"] in {
         str(c.get("value") or "") for c in choices
     }
-    assert "12 actions" in labels or "passgame" in labels.lower()
+    assert f"{total_turns} actions" in labels or "passgame" in labels.lower()
 
     shown = profile.view()
     ghost_id = harness.discord.ids.next()
@@ -1134,9 +1151,9 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
     assert jump.modal
     await harness.alice.submit_modal(jump, **_modal_fields(jump.modal, "1"))
     after = refresh_message(harness, shown)
-    assert "ghost" in text(after).lower() or harness.shows(
-        text(after), "profile.no_matches"
-    )
+    after_blob = text(after)
+    assert "ghost" in after_blob.lower()
+    _assert_shows(harness, after_blob, "profile.no_matches")
 
     other = await harness.add_guild("Elsewhere", users=[harness.alice])
     away = await harness.alice.slash(
@@ -1207,7 +1224,7 @@ async def test_live_replay_include_live_and_profile_pagination_end(
     view = page.view()
     blob = text(view)
     assert _button(view, source="next").disabled
-    assert any(code in blob for code in extras) or finished["code"] in blob
+    assert any(code in blob for code in extras)
     assert not _button(view, source="prev").disabled
 
     invalid = await harness.alice.slash("strife", subcommand="replay", match="!!!!!!")
@@ -1312,10 +1329,7 @@ async def test_autocomplete_member_fetch_fallback_and_option_value(
     )
     unknown_blob = " ".join(str(c.get("name") or "") for c in unknown)
     assert str(ghost_id) in " ".join(str(c.get("value") or "") for c in unknown)
-    assert (
-        harness.shows(unknown_blob, "autocomplete.unknown_user_label", user_id=ghost_id)
-        or "ghost" in unknown_blob.lower()
-    )
+    assert "ghost" in unknown_blob.lower()
 
     _leave_guild(harness, harness.carol.id)
     left = await harness.alice.autocomplete(
@@ -1364,10 +1378,14 @@ async def test_game_slash_followup_fault_and_replay_autocomplete_duration(
         "strife", focused="match", subcommand="replay", match=finished["code"][:2]
     )
     names = " ".join(str(c.get("name") or "") for c in choices)
-    assert finished["code"] in names or finished["code"] in {
+    assert finished["code"] in {
         str(c.get("value") or "") for c in choices
-    }
-    assert "7 actions" in names
+    } or finished["code"] in names
+    total_turns = await harness.db.fetchval(
+        "SELECT total_turns FROM matches WHERE id = $1", finished["id"]
+    )
+    assert total_turns == 7
+    assert f"{total_turns} actions" in names
 
     thread = await start_match(
         harness,
@@ -1390,7 +1408,7 @@ async def test_game_slash_followup_fault_and_replay_autocomplete_duration(
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     sources = [m["source"] for m in await harness.moves(row["id"])]
-    assert "move" in sources or any("e4" in str(s) for s in sources)
+    assert "move" in sources
 
 
 async def test_forfeit_from_lobby_and_replay_from_live_code_hash(
@@ -1412,9 +1430,4 @@ async def test_forfeit_from_lobby_and_replay_from_live_code_hash(
     dm_replay = await harness.alice.slash(
         "strife", subcommand="replay", match="222222", channel=dm
     )
-    blob = dm_replay.text()
-    assert (
-        harness.shows(blob, "common.match_not_found")
-        or harness.shows(blob, "errors.guild_only")
-        or "guild" in blob.lower()
-    )
+    _assert_shows(harness, dm_replay.text(), "common.match_not_found")

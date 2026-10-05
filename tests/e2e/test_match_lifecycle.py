@@ -200,12 +200,9 @@ async def _play_ttt_win(harness: BotHarness, thread_id: int) -> dict[str, Any]:
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN_MOVES):
         board = await click_tile(actors[i % 2], board, col, row)
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="tictactoe never showed a winner",
-    )
+    row = await harness.match_row(thread_id=thread_id)
+    assert row is not None
+    await harness.wait_status(row, "completed")
     return harness.discord.get_message(int(board["id"])) or board
 
 
@@ -385,9 +382,8 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
     )
     blob = all_public_text(harness, thread.id)
     assert harness.alice.mention in blob
-    assert harness.shows(blob, "match.strike_title", player=harness.alice.mention) or (
-        harness.shows(blob, "match.strike_body", current=1, max=2)
-    )
+    assert harness.shows(blob, "match.strike_title", player=harness.alice.mention)
+    assert harness.shows(blob, "match.strike_body", current=1, max=2)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
 
@@ -550,14 +546,12 @@ async def test_forfeit_two_player_opponent_wins_and_stats(fast: BotHarness) -> N
     blob = result.text()
     assert harness.shows(blob, "match.forfeited")
 
-    async def _done() -> bool:
-        live = await harness.match_row(thread_id=thread.id)
-        return live is not None and live["status"] != "live"
-
-    await harness.wait_for(_done, timeout=8.0, message="forfeit never ended the match")
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    assert row["status"] in {"abandoned", "completed"}
+    await harness.wait_status(row, "abandoned")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    assert row["status"] == "abandoned"
     players = await _match_players(harness, row["id"])
     assert players[harness.alice.id]["result"] == "loss"
     assert players[harness.bob.id]["result"] == "win"
@@ -669,8 +663,8 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
         m for m in _ready_lobbies(harness) if int(m["id"]) not in readies_before
     )
     new_text = text(new_lobby)
-    assert harness.alice.mention in new_text or harness.alice.name in new_text
-    assert harness.bob.mention in new_text or harness.bob.name in new_text
+    assert harness.shows(new_text, "lobby.players_title")
+    assert harness.shows(new_text, "lobby.waiting_to_ready", ready=0, total=2)
 
     denied = await harness.carol.slash(
         "strife",
@@ -693,10 +687,11 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
     access = clicked.message or settings_view
     access = harness.discord.get_message(int(access["id"])) or access
     settings_blob = text(access)
-    assert (
-        str(harness.carol.id) in settings_blob
-        or harness.carol.mention in settings_blob
-        or harness.carol.name.lower() in settings_blob.lower()
+    assert harness.shows(settings_blob, "lobby.access_control_title")
+    assert harness.shows(
+        settings_blob,
+        "lobby.blacklisted_label",
+        blacklist=f"User ID: {harness.carol.id}",
     ), settings_blob
 
 
@@ -727,12 +722,7 @@ async def test_until_any_race_exactly_one_move(fast: BotHarness) -> None:
         bob_res.text(),
         carol_res.text(),
     )
-    polite = [
-        b
-        for b in blobs
-        if harness.shows(b, "common.cannot_act")
-        or harness.shows(b, "errors.invalid_action")
-    ]
+    polite = [b for b in blobs if harness.shows(b, "common.cannot_act")]
     assert len(polite) == 1, blobs
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None

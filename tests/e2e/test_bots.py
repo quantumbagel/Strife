@@ -643,11 +643,11 @@ async def test_bot_heavy_max_table_finishes(boot, game_key: str) -> None:
     harness = await boot(games=_slow_games(game_key))
     difficulties = _declared_difficulties(harness, game_key)
     difficulty = difficulties[0]
-    n_bots = int(spec["bots"])
     registry = harness.bot.game_registry
     assert registry is not None
     maximum = registry.metadata(game_key).player_count.max_players
-    assert maximum == n_bots + 1, (game_key, maximum, n_bots)
+    n_bots = maximum - 1
+    assert n_bots == int(spec["bots"]), (game_key, maximum, spec["bots"])
     thread = await _start_bot_match(
         harness,
         game_key,

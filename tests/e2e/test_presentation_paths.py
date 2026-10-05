@@ -537,9 +537,9 @@ async def test_layout_ok_compiles_host_widgets_forms_and_replay(boot) -> None:
     assert row["code"] in replay_blob
     assert "path done" in replay_blob
     assert any(b.source == "jump" for b in buttons(view))
-    assert harness.shows(
-        replay_blob, "replay.action_label_detail", label="Final"
-    ) or harness.shows(replay_blob, "replay.action_label_detail", label="Opening")
+    _assert_shows(
+        harness, replay_blob, "replay.action_label_detail", label="Final"
+    )
 
 
 async def test_invalid_layouts_crash_the_live_session(boot) -> None:
@@ -602,7 +602,12 @@ async def test_invalid_player_result_is_stored_null(boot) -> None:
     profile = await harness.alice.slash("strife", subcommand="profile")
     blob = text(profile.view())
     assert row["code"] in blob
-    assert harness.shows(blob, "profile.result_completed") or "Tied oddly" in blob
+    outcome = await harness.db.fetchval(
+        "SELECT outcome FROM matches WHERE id = $1", row["id"]
+    )
+    player_desc = (outcome or {}).get("player_descriptions", {}).get("0")
+    assert player_desc
+    assert player_desc in blob
 
 
 async def test_finish_move_conflict_abandons_instead_of_staying_live(
@@ -653,14 +658,12 @@ async def test_finish_move_conflict_abandons_instead_of_staying_live(
 
     async def _notified() -> bool:
         blob = "\n".join(text(m) for m in harness.thread_messages(thread.id))
-        return harness.shows(blob, "match.save_failed") or harness.shows(
-            blob, "match.interrupted"
-        )
+        return harness.shows(blob, "match.save_failed")
 
     await harness.wait_for(
         _notified,
         timeout=12.0,
-        message="conflicted finish never posted save_failed",
+        message="conflicted finish never posted match.save_failed",
     )
 
 
@@ -745,9 +748,9 @@ async def test_profile_ownerless_nav_result_fallbacks_and_guild_only(
     _assert_shows(harness, mixed_blob, "profile.result_win")
     _assert_shows(harness, mixed_blob, "profile.result_loss")
     _assert_shows(harness, mixed_blob, "profile.result_draw")
-    assert odd_code in mixed_blob or draw_code in mixed_blob
-    assert "Resigned" in mixed_blob or harness.shows(
-        mixed_blob, "profile.result_forfeit"
+    assert odd_code in mixed_blob
+    _assert_shows(
+        harness, mixed_blob, "profile.result_forfeit", result="Resigned"
     )
 
     shown = mixed.view()
@@ -759,9 +762,8 @@ async def test_profile_ownerless_nav_result_fallbacks_and_guild_only(
     )
     stepped = await harness.alice.click_custom_id(shown, ownerless)
     step_blob = stepped.text()
-    assert harness.alice.name.lower() in step_blob.lower() or harness.shows(
-        step_blob, "profile.recent"
-    )
+    _assert_shows(harness, step_blob, "profile.recent", page=1)
+    assert harness.alice.name.lower() in step_blob.lower()
 
     jump_id = harness.signed_custom_id(
         P.PROF_NAV,
@@ -773,9 +775,9 @@ async def test_profile_ownerless_nav_result_fallbacks_and_guild_only(
     assert jump.modal
     await harness.alice.submit_modal(jump, **_modal_fields(jump.modal, "1"))
     after = refresh_message(harness, shown)
-    assert harness.alice.name.lower() in text(after).lower() or harness.shows(
-        text(after), "profile.no_matches"
-    )
+    after_blob = text(after)
+    _assert_shows(harness, after_blob, "profile.recent", page=1)
+    assert win_code in after_blob
 
     dm = harness.ensure_dm_channel(harness.alice)
     dm_click = await harness.alice.click_custom_id(shown, ownerless, channel_id=dm)
@@ -793,10 +795,11 @@ async def test_forfeit_concurrent_slash_mention_kick_and_bool_option(
         harness.alice.slash("strife", subcommand="forfeit", channel=thread.id),
     )
     blobs = (first.text(), second.text())
-    assert any(harness.shows(b, "match.forfeited") for b in blobs)
-    assert any(
-        harness.shows(b, "errors.not_in_game") or harness.shows(b, "errors.game_ending")
-        for b in blobs
+    assert sum(harness.shows(b, "match.forfeited") for b in blobs) == 1
+    assert (
+        sum(harness.shows(b, "errors.not_in_game") for b in blobs)
+        + sum(harness.shows(b, "errors.game_ending") for b in blobs)
+        == 1
     )
 
     await harness.carol.slash("play", game="tictactoe")
@@ -819,8 +822,11 @@ async def test_forfeit_concurrent_slash_mention_kick_and_bool_option(
     lobby = refresh_message(harness, lobby)
     assert harness.dave.mention not in text(lobby)
 
-    dice = await harness.eve.slash("play", game="liars_dice")
-    assert dice
+    await harness.eve.slash("play", game="liars_dice")
+    find_message(
+        harness.discord.messages_in(harness.games_channel_id),
+        source="join",
+    )
     bools = await harness.eve.autocomplete(
         "strife",
         focused="value",
@@ -844,9 +850,7 @@ async def test_forfeit_concurrent_slash_mention_kick_and_bool_option(
         key="dice_count",
         value="zzz",
     )
-    assert missed == [] or all(
-        str(c.get("value") or "").startswith("notice:") for c in missed
-    )
+    assert missed == []
     unknown = await harness.eve.slash(
         "strife", subcommand="lobby deny", user="not-a-user"
     )
@@ -921,7 +925,7 @@ async def test_replay_corrupt_deleted_and_missing_winner_seat(
         {"summary": {"winner": 99}},
     )
     seat_blob = text((await _open_replay(harness.alice, seat_code)).view())
-    assert "99" in seat_blob
+    _assert_shows(harness, seat_blob, "match.winner", winner="Seat 99")
 
 
 async def test_server_cache_miss_fetch_fault_and_stale_admin_click(

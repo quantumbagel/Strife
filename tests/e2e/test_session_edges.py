@@ -26,7 +26,6 @@ from tests.harness.users import FakeUser
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
-_FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
 
 _EDGES_TOML = """\
 key = "edges"
@@ -456,7 +455,7 @@ async def test_resume_message_fetch_500_recreates_board(harness: BotHarness) -> 
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     board = _board(harness, thread.id)
-    assert int(board["id"]) != old_board or tile_button(board, 0, 0)
+    assert int(board["id"]) != old_board
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
@@ -642,16 +641,12 @@ async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
         if (b.source or "").startswith("tile_") and not b.disabled
     ]
     assert enabled, text(board)
-    result = await harness.bob.click(board, source=enabled[0])
-    blob = result.text()
-    applied = any(
-        m["source"] == enabled[0] and m["kind"] == "game"
+    chosen = enabled[0]
+    await harness.bob.click(board, source=chosen)
+    assert any(
+        m["source"] == chosen and m["kind"] == "game"
         for m in await harness.moves(match_id)
     )
-    rejected = harness.shows(blob, "common.cannot_act") or harness.shows(
-        blob, "errors.invalid_action"
-    )
-    assert applied or rejected, blob
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
 
@@ -775,6 +770,19 @@ async def test_resume_player_left_guild_match_stays_playable(
     ]
     assert enabled, text(board)
 
+    async def _another_tile() -> bool:
+        moves = await harness.moves(match_id)
+        return any(
+            str(m["source"]).startswith("tile_") and m["source"] != "tile_00"
+            for m in moves
+        )
+
+    await harness.wait_for(
+        _another_tile, timeout=30.0, message="no tile move after bob left guild"
+    )
+    live = await harness.match_row(match_id=match_id)
+    assert live is not None and live["status"] == "live"
+
 
 # --- header / board update failures ------------------------------------------
 
@@ -820,10 +828,12 @@ async def test_header_update_403_keeps_match_live(harness: BotHarness) -> None:
     )
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
-    header = harness.discord.get_message(header_id)
-    assert header is not None
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
+    assert int(live["header_message_id"] or 0) == header_id
+    board = _board(harness, thread.id)
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
 # --- query / forms / conceal / stale clicks -----------------------------------
@@ -868,7 +878,7 @@ async def test_query_ephemeral_file_and_query_failure(boot) -> None:
     board = find_message(harness.thread_messages(thread.id), source="pass")
     await harness.alice.click(board, source="pass")
     finished = await _wait_abandoned(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
 
 
 async def test_form_fields_invalid_value_then_submit(boot) -> None:
@@ -903,7 +913,7 @@ async def test_form_fields_invalid_value_then_submit(boot) -> None:
     go = next(m for m in await harness.moves(match_id) if m["source"] == "go")
     assert (go["arguments"] or {}).get("color") == "blue"
     finished = await _wait_abandoned(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
 
 
 async def test_until_all_concealed_with_bots_hides_pending(boot) -> None:
@@ -927,16 +937,19 @@ async def test_until_all_concealed_with_bots_hides_pending(boot) -> None:
         timeout=8.0,
         message="concealed until=all header never hid actors",
     )
-    public = all_public_text(harness, thread.id)
-    assert harness.alice.mention not in public or harness.shows(
-        public, "lobby.awaiting_hidden_actions"
-    )
+    header_row = await harness.match_row(thread_id=thread.id)
+    assert header_row is not None and header_row["header_message_id"]
+    header = harness.discord.get_message(int(header_row["header_message_id"]))
+    assert header is not None
+    header_blob = text(header)
+    assert harness.shows(header_blob, "lobby.awaiting_hidden_actions")
+    assert not harness.shows(header_blob, "lobby.awaiting_action_line")
     board = find_message(harness.thread_messages(thread.id), source="vote")
     await harness.alice.click(board, source="vote")
     board = find_message(harness.thread_messages(thread.id), source="vote")
     await harness.bob.click(board, source="vote")
     finished = await _wait_abandoned(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     votes = [m for m in await harness.moves(match_id) if m["source"] == "vote"]
     assert len(votes) >= 2
 
@@ -955,9 +968,10 @@ async def test_until_any_bots_only_finishes_or_times_out(boot) -> None:
     assert row is not None
     match_id = int(row["id"])
     finished = await _wait_abandoned(harness, match_id)
-    assert finished["status"] in _FINISHED
+    assert finished["status"] == "completed"
     sources = [m["source"] for m in await harness.moves(match_id)]
-    assert "pass" in sources or "timeout" in sources, sources
+    assert "timeout" in sources, sources
+    assert "pass" not in sources, sources
 
 
 async def test_stale_click_occupied_tile_rejected(harness: BotHarness) -> None:
@@ -978,9 +992,7 @@ async def test_stale_click_occupied_tile_rejected(harness: BotHarness) -> None:
     before = [m["source"] for m in await harness.moves(match_id)]
     result = await harness.alice.click_custom_id(board, stale_id)
     blob = result.text()
-    assert harness.shows(blob, "common.cannot_act") or harness.shows(
-        blob, "errors.invalid_action"
-    ), blob
+    assert harness.shows(blob, "common.cannot_act"), blob
     after = [m["source"] for m in await harness.moves(match_id)]
     assert after == before
     live = await harness.match_row(match_id=match_id)
@@ -1026,17 +1038,17 @@ async def test_pause_during_finalize_lock_then_restart(harness: BotHarness) -> N
 
     finished = await harness.match_row(match_id=match_id)
     assert finished is not None
-    assert finished["status"] in _FINISHED or finished["status"] == "live"
-    blob = all_public_text(harness, thread.id)
     if finished["status"] == "live":
         await _wait_resumed(harness, thread.id)
-        assert harness.shows(blob, "match.session_resumed") or harness.shows(
-            all_public_text(harness, thread.id), "match.session_paused"
-        )
+        moves = await harness.moves(match_id)
+        assert any(m["source"] == "tile_22" for m in moves), moves
+        live = await harness.match_row(match_id=match_id)
+        assert live is not None and live["status"] == "live"
     else:
-        assert harness.shows(blob, "lobby.game_finished") or harness.shows(
-            blob, "match.save_failed"
-        )
+        assert finished["status"] == "completed"
+        results = await harness.player_results(match_id)
+        assert results[harness.alice.id] == "win"
+        assert results[harness.bob.id] == "loss"
 
 
 async def test_finalize_discord_errors_still_complete(harness: BotHarness) -> None:
@@ -1144,10 +1156,10 @@ async def test_terminate_backends_during_finish_retries_or_saves_failed(
     if finished["status"] == "completed":
         results = await harness.player_results(match_id)
         assert results[harness.alice.id] == "win"
+        assert results[harness.bob.id] == "loss"
     else:
-        assert (
-            harness.shows(blob, "match.save_failed") or finished["status"] in _FINISHED
-        )
+        assert finished["status"] == "live"
+        assert harness.shows(blob, "match.save_failed")
         await _assert_released(harness, harness.alice, harness.bob)
 
 
@@ -1238,10 +1250,9 @@ async def test_writer_blocked_then_restart_persists(harness: BotHarness) -> None
         await conn.close()
     row = await harness.match_row(match_id=match_id)
     assert row is not None
-    assert row["status"] == "live" or row["status"] in _FINISHED
-    if row["status"] == "live":
-        await _wait_resumed(harness, thread.id)
-        assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
-        board = _board(harness, thread.id)
-        await click_tile(harness.bob, board, 1, 0)
-        assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
+    assert row["status"] == "live"
+    await _wait_resumed(harness, thread.id)
+    assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
+    board = _board(harness, thread.id)
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))

@@ -198,41 +198,29 @@ async def test_signed_custom_id_only_acts_on_its_own_match(
     stolen = tile_button(board_a, 0, 0)
     assert stolen.custom_id
 
-    result = await harness.alice.click_custom_id(
+    await harness.alice.click_custom_id(
         board_b, stolen.custom_id, channel_id=thread_b.id
     )
-    blob = result.text()
     after_a = await _match_fingerprint(harness, thread_a.id)
     after_b = await _match_fingerprint(harness, thread_b.id)
     assert after_b["status"] == before_b["status"]
     assert after_b["move_sources"] == before_b["move_sources"]
     assert after_b["tile_disabled"] == before_b["tile_disabled"]
-    a_applied = after_a["move_sources"] != before_a["move_sources"]
-    if a_applied:
-        seats = await harness.player_seats(before_a["id"])
-        alice_seat = seats[harness.alice.id]
-        moves = await harness.moves(before_a["id"])
-        tile_moves = [m for m in moves if str(m["source"]).startswith("tile_")]
-        assert [m["source"] for m in tile_moves] == ["tile_00"]
-        assert int(tile_moves[0]["actor_seat"]) == alice_seat
-        assert after_a["status"] == "live"
-    else:
-        assert (
-            harness.shows(blob, "errors.not_a_player")
-            or harness.shows(blob, "common.button_expired")
-            or harness.shows(blob, "errors.invalid_action")
-            or harness.shows(blob, "common.cannot_act")
-        ), blob
-        assert after_a["move_sources"] == before_a["move_sources"]
-        assert after_a["tile_disabled"] == before_a["tile_disabled"]
+    assert after_a["move_sources"] != before_a["move_sources"]
+    seats = await harness.player_seats(before_a["id"])
+    alice_seat = seats[harness.alice.id]
+    moves = await harness.moves(before_a["id"])
+    tile_moves = [m for m in moves if str(m["source"]).startswith("tile_")]
+    assert [m["source"] for m in tile_moves] == ["tile_00"]
+    assert int(tile_moves[0]["actor_seat"]) == alice_seat
+    assert after_a["status"] == "live"
+    assert after_a["tile_disabled"]["tile_00"] is True
 
     outsider = await harness.carol.click_custom_id(
         board_a, stolen.custom_id, channel_id=thread_a.id
     )
     outsider_blob = outsider.text()
-    assert harness.shows(outsider_blob, "errors.not_a_player") or harness.shows(
-        outsider_blob, "common.button_expired"
-    ), outsider_blob
+    assert harness.shows(outsider_blob, "errors.not_a_player"), outsider_blob
     still_b = await _match_fingerprint(harness, thread_b.id)
     assert still_b["move_sources"] == after_b["move_sources"]
     assert still_b["tile_disabled"] == after_b["tile_disabled"]

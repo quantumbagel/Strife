@@ -547,7 +547,7 @@ async def test_concurrent_end_and_creator_slashes_see_dead_or_closed(
 ) -> None:
     lobby = await _create_lobby(harness, harness.alice)
     await harness.bob.click(lobby, source="join")
-    ended, option, privacy, ready, settings, bots = await asyncio.gather(
+    ended, _option, _privacy, _ready, _settings, _bots = await asyncio.gather(
         harness.alice.slash(
             "strife", subcommand="lobby end", channel=harness.games_channel_id
         ),
@@ -574,14 +574,7 @@ async def test_concurrent_end_and_creator_slashes_see_dead_or_closed(
             "strife", subcommand="bot add", channel=harness.games_channel_id
         ),
     )
-    blobs = "\n".join(r.text() for r in (ended, option, privacy, ready, settings, bots))
-    assert harness.shows(blobs, "lobby.closed")
-    assert (
-        harness.shows(blobs, "lobby.already_dead")
-        or harness.shows(blobs, "errors.not_in_lobby")
-        or harness.shows(blobs, "errors.lobby_starting")
-        or harness.discord.get_message(int(lobby["id"])) is None
-    )
+    assert harness.shows(ended.text(), "lobby.closed")
     assert harness.discord.get_message(int(lobby["id"])) is None
     result = await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
@@ -673,15 +666,16 @@ async def test_forged_approve_with_settings_tab_refreshes_panel(
         "approve",
         payload={"settings_tab": "access"},
     )
-    result = await harness.alice.click_custom_id(
+    await harness.alice.click_custom_id(
         view, forged, component_type=3, values=[str(harness.carol.id)]
     )
     private = refresh_message(harness, private)
     assert _mentions(private, harness.carol)
-    blob = result.text() + text(refresh_message(harness, view))
-    assert _mentions(private, harness.carol) or harness.shows(
-        blob, "lobby.player_approved"
-    )
+    view = refresh_message(harness, view)
+    assert _mentions(view, harness.carol)
+    kick_sel = next((sel for sel in selects(view) if sel.source == "kick"), None)
+    assert kick_sel is not None
+    assert str(harness.carol.id) in {value for _, value in kick_sel.options}
 
 
 async def test_forged_preapprove_on_public_lobby_is_rejected(
@@ -826,7 +820,8 @@ async def test_forged_choice_option_rejected_and_reset_rules_noop(
         "strife", subcommand="lobby reset-rules", channel=harness.games_channel_id
     )
     assert harness.shows(reset.text(), "lobby.rules_reset")
-    assert "Random" not in text(refresh_message(harness, lobby)) or before
+    lobby = refresh_message(harness, lobby)
+    assert text(lobby) == before
 
 
 async def test_non_creator_cannot_open_int_option_modal(
@@ -892,10 +887,10 @@ async def test_int_modal_refresh_404_reports_dead(
     result = await harness.alice.submit_modal(
         opened, **_modal_fields(opened.modal, "8")
     )
-    blob = result.text()
-    assert harness.shows(blob, "lobby.already_dead") or "8" in text(
-        refresh_message(harness, lobby)
-    )
+    assert harness.shows(result.text(), "lobby.already_dead")
+    lobby = refresh_message(harness, lobby)
+    assert "Clock (minutes): 8" not in text(lobby)
+    assert "Clock (minutes): 0" in text(lobby)
 
 
 # --- close / restart / surface faults -------------------------------------------
@@ -976,7 +971,6 @@ async def test_concurrent_withdraw_of_pending_request(
     private = await _create_lobby(harness, harness.alice, private=True)
     await harness.carol.click(private, source="join")
     private = refresh_message(harness, private)
-    leave_id = _custom_id(private, "leave")
     button, slash = await asyncio.gather(
         harness.carol.click(private, source="leave"),
         harness.carol.slash(
@@ -996,7 +990,7 @@ async def test_concurrent_withdraw_of_pending_request(
         channel=harness.games_channel_id,
     )
     assert harness.shows(stale.text(), "errors.no_pending_request")
-    assert leave_id
+    assert harness.discord.get_message(int(private["id"])) is not None
 
 
 async def test_leave_when_not_seated_reports_not_in_lobby(
@@ -1026,15 +1020,20 @@ async def test_valid_yaml_overrides_apply_typed_values(boot) -> None:
             "chess": {"settings_overrides": {"clock_minutes": 12}},
         }
     )
+    ttt = await _create_lobby(harness, harness.alice)
+    assert "First Move: Creator" in text(ttt)
+    await harness.alice.slash(
+        "strife", subcommand="lobby end", channel=harness.games_channel_id
+    )
     dice = await _create_lobby(harness, harness.dave, "liars_dice")
     blob = text(dice)
-    assert "4" in blob
+    assert "Dice Count: 4" in blob
     assert harness.t("lobby.on_label") in blob
     await harness.dave.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
     chess = await _create_lobby(harness, harness.carol, "chess")
-    assert "12" in text(chess)
+    assert "Clock (minutes): 12" in text(chess)
 
 
 async def test_join_by_creator_denied_without_channel_access(
@@ -1121,18 +1120,11 @@ async def test_withdraw_pending_when_card_was_deleted(
     withdrawn = await harness.carol.slash(
         "strife", subcommand="lobby leave", channel=harness.games_channel_id
     )
-    blob = withdrawn.text()
-    assert harness.shows(blob, "lobby.request_withdrawn") or harness.shows(
-        blob, "lobby.already_dead"
-    )
+    assert harness.shows(withdrawn.text(), "lobby.request_withdrawn")
     stale = await harness.alice.slash(
         "strife",
         subcommand="lobby approve",
         user=str(harness.carol.id),
         channel=harness.games_channel_id,
     )
-    assert (
-        harness.shows(stale.text(), "errors.no_pending_request")
-        or harness.shows(stale.text(), "lobby.already_dead")
-        or harness.shows(stale.text(), "errors.not_in_lobby")
-    )
+    assert harness.shows(stale.text(), "errors.not_in_lobby")
