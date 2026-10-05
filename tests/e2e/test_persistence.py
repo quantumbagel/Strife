@@ -358,12 +358,9 @@ async def test_stats_across_wins_and_draw_match_profile(harness: BotHarness) -> 
         channel=harness.games_channel_id,
     )
     alice_blob = _interaction_text(alice, alice_profile)
-    assert "Stats Summary" in alice_blob
-    assert "**2** Wins" in alice_blob
-    assert "**0** Losses" in alice_blob
-    assert "**1** Draws" in alice_blob
-    assert "3 played" in alice_blob
-    assert "67% win rate" in alice_blob
+    assert harness.shows(alice_blob, "profile.stats_title")
+    assert harness.shows(alice_blob, "profile.stats", wins=2, losses=0, draws=1)
+    assert harness.shows(alice_blob, "profile.stats_sub", played=3, rate=67)
 
     bob_profile = await bob.slash(
         "strife",
@@ -372,11 +369,8 @@ async def test_stats_across_wins_and_draw_match_profile(harness: BotHarness) -> 
         channel=harness.games_channel_id,
     )
     bob_blob = _interaction_text(bob, bob_profile)
-    assert "**0** Wins" in bob_blob
-    assert "**2** Losses" in bob_blob
-    assert "**1** Draws" in bob_blob
-    assert "3 played" in bob_blob
-    assert "0% win rate" in bob_blob
+    assert harness.shows(bob_blob, "profile.stats", wins=0, losses=2, draws=1)
+    assert harness.shows(bob_blob, "profile.stats_sub", played=3, rate=0)
 
 
 async def test_concurrent_finishes_do_not_deadlock(harness: BotHarness) -> None:
@@ -387,7 +381,7 @@ async def test_concurrent_finishes_do_not_deadlock(harness: BotHarness) -> None:
         "play", game="tictactoe", channel=harness.games_channel_id
     )
     blocked_blob = _interaction_text(alice, blocked)
-    assert "already in an active lobby or match" in blocked_blob.lower(), blocked_blob
+    assert harness.shows(blocked_blob, "errors.already_in_session"), blocked_blob
 
     thread_b = await _start_tictactoe(harness, carol, dave)
 
@@ -486,7 +480,7 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
         "strife", subcommand="replay", match=live_code, channel=harness.games_channel_id
     )
     live_blob = _interaction_text(harness.alice, still_live)
-    assert "still being played" in live_blob.lower(), live_blob
+    assert harness.shows(live_blob, "common.replay_still_live"), live_blob
 
     board = await _play_sequence(
         harness, thread.id, harness.alice, harness.bob, _WIN_MOVES
@@ -507,9 +501,9 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
     )
     blob = _interaction_text(harness.alice, result)
     assert code in blob, blob
-    assert "Action " in blob, blob
+    assert harness.shows(blob, "replay.action_label"), blob
     assert any(
-        "Action 1/" in text(p) or "1/" in text(p)
+        harness.shows(text(p), "replay.action_label", current=1)
         for p in (result.message, *result.followups, *harness.alice.ephemerals())
         if p
     ), blob
@@ -521,8 +515,8 @@ async def test_replay_code_resolves_and_unknown_is_friendly(
         channel=harness.games_channel_id,
     )
     missing_blob = _interaction_text(harness.bob, missing)
-    assert "Match not found." in missing_blob, missing_blob
-    assert "6-character code" in missing_blob, missing_blob
+    assert harness.shows(missing_blob, "common.match_not_found"), missing_blob
+    assert harness.shows(missing_blob, "common_help.match_not_found"), missing_blob
 
 
 async def test_abandoned_thread_delete_does_not_count_stats(
@@ -571,8 +565,6 @@ async def test_abandoned_thread_delete_does_not_count_stats(
         channel=harness.games_channel_id,
     )
     blob = _interaction_text(harness.alice, profile)
-    assert "**0** Wins" in blob, blob
-    assert "**0** Losses" in blob, blob
-    assert "**0** Draws" in blob, blob
-    assert "0 played" in blob, blob
-    assert "Abandoned" in blob, blob
+    assert harness.shows(blob, "profile.stats", wins=0, losses=0, draws=0), blob
+    assert harness.shows(blob, "profile.stats_sub", played=0), blob
+    assert harness.shows(blob, "profile.result_abandoned"), blob

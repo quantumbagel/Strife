@@ -10,7 +10,7 @@ import yaml
 
 from tests.harness.bot import BotHarness, configure_games
 from tests.harness.driver import is_finished_status, play_until_finished, start_match
-from tests.harness.render import buttons, describe, find_message, text
+from tests.harness.render import buttons, describe, text
 
 pytestmark = pytest.mark.e2e
 
@@ -122,8 +122,10 @@ async def _assert_replay(harness: BotHarness, code: str) -> None:
         p for p in (result.message, *result.followups, *harness.alice.ephemerals()) if p
     ]
     blob = "\n".join(text(p) for p in payloads)
-    has_controls = any(buttons(p) or text(p) for p in payloads)
-    assert code in blob or has_controls, blob or "(empty replay response)"
+    assert code in blob
+    assert harness.shows(blob, "replay.action_label") or any(
+        b.source in {"next", "last", "first"} for p in payloads for b in buttons(p)
+    )
 
 
 def test_configure_games_merges_without_dropping_catalog(tmp_path: Path) -> None:
@@ -213,14 +215,16 @@ async def test_text_is_displays_only_describe_includes_components(
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+    lobby = next(
+        m
+        for m in reversed(harness.discord.messages_in(harness.games_channel_id))
+        if any(b.source == "join" for b in buttons(m))
     )
     blob = text(lobby)
     dumped = describe(lobby)
-    assert "Join" not in blob
-    assert "Join" in dumped
+    join_label = harness.t("lobby.join_button")
+    assert join_label not in blob
+    assert join_label in dumped
     assert "button" in dumped
 
 
@@ -246,18 +250,18 @@ async def test_moderator_delete_archive_and_delete_channel(harness: BotHarness) 
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     messages = harness.thread_messages(thread.id)
-    assert messages
+    assert len(messages) >= 2, "need multiple thread messages to exercise bulk delete"
     first_id = int(messages[0]["id"])
     harness.discord.user_delete_message(first_id)
     await harness.settle()
     assert harness.discord.get_message(first_id) is None
 
     remaining = [int(m["id"]) for m in harness.thread_messages(thread.id)]
-    if remaining:
-        harness.discord.user_bulk_delete(thread.id, remaining[:2])
-        await harness.settle()
-        for mid in remaining[:2]:
-            assert harness.discord.get_message(mid) is None
+    assert remaining, "thread emptied after deleting one message"
+    harness.discord.user_bulk_delete(thread.id, remaining[:2])
+    await harness.settle()
+    for mid in remaining[:2]:
+        assert harness.discord.get_message(mid) is None
 
     harness.discord.user_archive_thread(thread.id)
     await harness.settle()
@@ -285,7 +289,7 @@ async def test_close_dms_and_fail_next(harness: BotHarness) -> None:
     ]
     assert payloads, "the user got no reply when posting the lobby failed"
     assert not any(
-        b.label == "Join"
+        b.source == "join"
         for m in harness.discord.messages_in(harness.games_channel_id)
         for b in buttons(m)
     ), "a lobby was posted despite the injected 403"
@@ -297,11 +301,11 @@ async def test_close_dms_and_fail_next(harness: BotHarness) -> None:
     await harness.settle()
     blob = "\n".join(text(m) for m in harness.thread_messages(thread.id))
     peek = any(
-        "Peek" in (b.label or "")
+        b.source == "peek"
         for m in harness.thread_messages(thread.id)
         for b in buttons(m)
     )
-    assert "Couldn't DM" in blob or peek, blob
+    assert harness.shows(blob, "match.dm_failed") or peek, blob
 
 
 async def test_add_guild_cross_guild_replay_privacy(harness: BotHarness) -> None:
@@ -327,8 +331,8 @@ async def test_add_guild_cross_guild_replay_privacy(harness: BotHarness) -> None
     payloads = [
         p for p in (result.message, *result.followups, *harness.alice.ephemerals()) if p
     ]
-    blob = "\n".join(text(p) for p in payloads).lower()
-    assert "not found" in blob or row["code"] not in blob or "live" in blob
+    blob = "\n".join(text(p) for p in payloads)
+    assert harness.shows(blob, "common.match_not_found")
 
 
 @pytest.mark.slow

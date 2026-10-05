@@ -14,18 +14,12 @@ from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
 
-_HIDDEN_WAIT = "Waiting for hidden actions"
-_TURN_WARNING = "left to act."
-_HIDDEN_TIMEOUT = "Time ran out - your action was skipped this round."
-_DM_FAILED = "Couldn't DM"
-_REPLAY_LIVE = "That match is still being played. Its replay opens when it ends."
-_NOT_A_PLAYER = "You are not a player in this game."
-_FORFEITED = "You have forfeited."
-_YOUR_DICE = "Your rolled hand:"
-_ALL_DICE = "All dice revealed"
+# Game-code titles/keywords (not text.toml). Match short stable tokens, not sentences.
+_DICE_HAND = "rolled hand"
+_DICE_REVEALED = "dice revealed"
 _SECRET_LOCATION = "Secret location:"
 _YOU_ARE_SPY = "You are the spy"
-_LOCATION_WAS = "The location was"
+_LOCATION_WAS = "location was"
 _YOUR_ROLE = "Your role:"
 _YOUR_CARDS = "Your cards"
 _HIDDEN_CARD = "`[Card]`"
@@ -60,13 +54,13 @@ _SPYFALL_LOCATIONS = (
 )
 
 _ROLE_DM_MARKERS = (
-    ("mafia", "Choose a target as **Mafia**"),
-    ("doctor", "Choose a target as **Doctor**"),
-    ("detective", "Choose a target as **Detective**"),
-    ("mafia", "Each night, pick a victim"),
-    ("doctor", "Each night, protect one player from elimination."),
-    ("detective", "Each night, learn one player's alignment."),
-    ("villager", "No night action. Find and lynch the mafia."),
+    ("mafia", "as **Mafia**"),
+    ("doctor", "as **Doctor**"),
+    ("detective", "as **Detective**"),
+    ("mafia", "pick a victim"),
+    ("doctor", "protect one player"),
+    ("detective", "learn one player's alignment"),
+    ("villager", "No night action"),
 )
 
 
@@ -113,8 +107,13 @@ def _header_message(harness: BotHarness, match_row: Any) -> dict[str, Any]:
     return payload
 
 
-def _header_wait_tail(blob: str) -> str:
-    idx = blob.find(_HIDDEN_WAIT)
+def _hidden_wait_prefix(harness: BotHarness) -> str:
+    return harness.t("lobby.awaiting_hidden_actions").split("{", 1)[0]
+
+
+def _header_wait_tail(harness: BotHarness, blob: str) -> str:
+    prefix = _hidden_wait_prefix(harness)
+    idx = blob.find(prefix)
     if idx < 0:
         return ""
     return blob[idx:]
@@ -123,22 +122,15 @@ def _header_wait_tail(blob: str) -> str:
 def _find_control_message(
     messages: list[dict[str, Any]],
     *,
-    source: str | None = None,
-    label: str | None = None,
+    source: str,
 ) -> dict[str, Any]:
     for message in reversed(messages):
-        for button in buttons(message):
-            if source is not None and button.source != source:
-                continue
-            if label is not None and (button.label or "") != label:
-                continue
+        if any(button.source == source for button in buttons(message)):
             return message
-        for sel in selects(message):
-            if source is not None and sel.source != source:
-                continue
+        if any(sel.source == source for sel in selects(message)):
             return message
     raise AssertionError(
-        f"no message with source={source!r} label={label!r}\n"
+        f"no message with source={source!r}\n"
         + "\n---\n".join(describe(m) for m in messages[-8:])
     )
 
@@ -220,10 +212,7 @@ async def _submit_mafia_night(user: FakeUser, thread_id: int) -> str:
                 await user.select(message, [sel.options[0][1]], custom_id=sel.custom_id)
                 return sel.source
     visible = user.visible_messages(thread_id)
-    try:
-        board = _find_control_message(visible, source="night_act")
-    except AssertionError:
-        board = _find_control_message(visible, label="Night Action")
+    board = _find_control_message(visible, source="night_act")
     result = await user.click(board, source="night_act")
     panel = result.message
     for follow in result.followups:
@@ -319,25 +308,19 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     _assert_not_in_public(_YOUR_ROLE, public, detail="role peek title")
     _assert_not_in_public("Mafia teammates", public, detail="mafia teammate list")
     _assert_not_in_public("Choose a target as", public, detail="night-action prompt")
-    _assert_not_in_public(
-        "Each night, pick a victim", public, detail="mafia instructions"
-    )
-    _assert_not_in_public(
-        "Each night, protect one player", public, detail="doctor instructions"
-    )
+    _assert_not_in_public("pick a victim", public, detail="mafia instructions")
+    _assert_not_in_public("protect one player", public, detail="doctor instructions")
 
     for human in humans:
         others = [h for h in humans if h.id != human.id]
         role = roles[human.id]
         unique = None
         if role == "doctor":
-            unique = "Each night, protect one player from elimination."
+            unique = "protect one player"
         elif role == "detective":
-            unique = "Each night, learn one player's alignment."
+            unique = "learn one player's alignment"
         elif role == "mafia":
-            unique = (
-                "Each night, pick a victim. Most mafia picks wins; ties are random."
-            )
+            unique = "pick a victim"
         if unique:
             _assert_secret_held_by(
                 unique,
@@ -358,7 +341,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     async def _night_header() -> bool:
         header = _header_message(harness, await _header_row(harness, thread.id))
         public.capture(harness, thread.id)
-        return _HIDDEN_WAIT in text(header)
+        return harness.shows(text(header), "lobby.awaiting_hidden_actions")
 
     await harness.wait_for(
         _night_header,
@@ -367,13 +350,13 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     )
     header = _header_message(harness, await _header_row(harness, thread.id))
     night_blob = text(header)
-    wait_tail = _header_wait_tail(night_blob)
-    assert _HIDDEN_WAIT in wait_tail, night_blob
+    wait_tail = _header_wait_tail(harness, night_blob)
+    assert _hidden_wait_prefix(harness) in wait_tail, night_blob
     for human in humans:
         assert human.mention not in wait_tail, (
             f"night wait line named {human.name}:\n{wait_tail}"
         )
-    assert ": Timeout " not in night_blob, night_blob
+    assert not harness.shows(night_blob, "lobby.awaiting_action_line"), night_blob
     header_before = wait_tail
 
     night_actors = [
@@ -387,7 +370,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
 
     async def _header_still_hidden() -> bool:
         header = _header_message(harness, await _header_row(harness, thread.id))
-        return _HIDDEN_WAIT in text(header)
+        return harness.shows(text(header), "lobby.awaiting_hidden_actions")
 
     await harness.wait_for(
         _header_still_hidden,
@@ -396,9 +379,9 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     )
     header = _header_message(harness, await _header_row(harness, thread.id))
     after_blob = text(header)
-    after_tail = _header_wait_tail(after_blob)
-    assert _HIDDEN_WAIT in after_tail, after_blob
-    assert ": Timeout " not in after_blob, after_blob
+    after_tail = _header_wait_tail(harness, after_blob)
+    assert _hidden_wait_prefix(harness) in after_tail, after_blob
+    assert not harness.shows(after_blob, "lobby.awaiting_action_line"), after_blob
     for human in humans:
         assert human.mention not in after_tail, (
             f"header named {human.name} after a night submit:\n{after_tail}"
@@ -407,39 +390,41 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
         f"hidden wait copy changed:\nbefore={header_before!r}\nafter={after_tail!r}"
     )
 
-    if remaining:
-        warned = remaining[0]
+    assert remaining, roles
+    warned = remaining[0]
 
-        async def _warning_dm() -> bool:
-            return _TURN_WARNING in _private_blob(warned)
+    async def _warning_dm() -> bool:
+        return harness.shows(_private_blob(warned), "match.turn_warning")
 
-        await harness.wait_for(
-            _warning_dm,
-            timeout=5.0,
-            message="night actor never got a DM turn warning",
+    await harness.wait_for(
+        _warning_dm,
+        timeout=5.0,
+        message="night actor never got a DM turn warning",
+    )
+    public.capture(harness, thread.id)
+    thread_now = "\n".join(text(m) for m in harness.thread_messages(thread.id))
+    assert not harness.shows(thread_now, "match.turn_warning"), thread_now
+    for other in humans:
+        if other.id == warned.id:
+            continue
+        assert not harness.shows(_private_blob(other), "match.turn_warning"), (
+            f"turn warning leaked to {other.name}"
         )
-        public.capture(harness, thread.id)
-        thread_now = "\n".join(text(m) for m in harness.thread_messages(thread.id))
-        assert _TURN_WARNING not in thread_now, thread_now
-        for other in humans:
-            if other.id == warned.id:
-                continue
-            assert _TURN_WARNING not in _private_blob(other), (
-                f"turn warning leaked to {other.name}"
-            )
 
-        async def _timeout_dm() -> bool:
-            return _HIDDEN_TIMEOUT in _private_blob(warned)
+    async def _timeout_dm() -> bool:
+        return harness.shows(_private_blob(warned), "match.hidden_action_timed_out")
 
-        await harness.wait_for(
-            _timeout_dm,
-            timeout=5.0,
-            message="night actor never got hidden_action_timed_out",
-        )
-        public.capture(harness, thread.id)
-        public_now = public.joined()
-        assert _HIDDEN_TIMEOUT not in public_now, public_now
-        assert f"{warned.mention} timed out" not in public_now, public_now
+    await harness.wait_for(
+        _timeout_dm,
+        timeout=5.0,
+        message="night actor never got hidden_action_timed_out",
+    )
+    public.capture(harness, thread.id)
+    public_now = public.joined()
+    assert not harness.shows(public_now, "match.hidden_action_timed_out"), public_now
+    assert not harness.shows(public_now, "match.strike_title", player=warned.mention), (
+        public_now
+    )
 
     async def _day_header() -> bool:
         header = _header_message(harness, await _header_row(harness, thread.id))
@@ -452,7 +437,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     )
     header = _header_message(harness, await _header_row(harness, thread.id))
     day_blob = text(header)
-    assert _HIDDEN_WAIT not in day_blob, day_blob
+    assert not harness.shows(day_blob, "lobby.awaiting_hidden_actions"), day_blob
     listed = [h for h in humans if f"{h.mention}: Timeout " in day_blob]
     assert listed, day_blob
     peek = await _click_peek(humans[0], thread.id)
@@ -467,7 +452,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
         channel=harness.games_channel_id,
     )
     replay_blob = _slash_blob(harness.alice, replay)
-    assert _REPLAY_LIVE in replay_blob, replay_blob
+    assert harness.shows(replay_blob, "common.replay_still_live"), replay_blob
     assert _YOUR_ROLE not in replay_blob, replay_blob
     live = await harness.match_row(match_id=row["id"])
     assert live is not None
@@ -484,19 +469,19 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
     )
 
     async def _dice_dms() -> bool:
-        return all(_YOUR_DICE in _private_blob(h) for h in humans)
+        return all(_DICE_HAND in _private_blob(h) for h in humans)
 
     await harness.wait_for(_dice_dms, timeout=8.0, message="dice DMs never arrived")
     public.capture(harness, thread.id)
     hands: dict[int, str] = {}
     blobs = {human.id: _private_blob(human) for human in humans}
     for human in humans:
-        match = re.search(rf"{re.escape(_YOUR_DICE)}\s*(.+)", blobs[human.id])
+        match = re.search(rf"{re.escape(_DICE_HAND)}:\s*(.+)", blobs[human.id])
         assert match, blobs[human.id]
         hands[human.id] = match.group(1).strip()
-    _assert_not_in_public(_YOUR_DICE, public, detail="dice DM title")
+    _assert_not_in_public(_DICE_HAND, public, detail="dice DM title")
     for human in humans:
-        secret = f"{_YOUR_DICE} {hands[human.id]}".rstrip()
+        secret = f"{_DICE_HAND}: {hands[human.id]}".rstrip()
         assert secret in blobs[human.id], blobs[human.id]
         for other in humans:
             if other.id == human.id or hands[other.id] == hands[human.id]:
@@ -517,8 +502,8 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
     )
     public.capture(harness, thread.id)
     joined = public.joined()
-    assert _YOUR_DICE not in joined, joined
-    assert _ALL_DICE not in joined, joined
+    assert _DICE_HAND not in joined, joined
+    assert _DICE_REVEALED not in joined, joined
     for human in humans:
         hand = hands[human.id]
         if hand and hand in joined:
@@ -543,13 +528,13 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
 
     async def _revealed() -> bool:
         public.capture(harness, thread.id)
-        return _ALL_DICE in public.joined()
+        return _DICE_REVEALED in public.joined()
 
     await harness.wait_for(
         _revealed, timeout=8.0, message="challenge never revealed dice publicly"
     )
     revealed = public.joined()
-    assert _ALL_DICE in revealed, revealed
+    assert _DICE_REVEALED in revealed, revealed
     for human in humans:
         assert hands[human.id] in revealed, (
             f"{human.name}'s dice missing from challenge reveal:\n{revealed[-3000:]}"
@@ -563,7 +548,7 @@ async def test_liars_dice_hands_private_until_challenge_reveal(
         match=row["code"],
         channel=harness.games_channel_id,
     )
-    assert _REPLAY_LIVE in _slash_blob(harness.alice, replay)
+    assert harness.shows(_slash_blob(harness.alice, replay), "common.replay_still_live")
 
 
 async def test_coup_influence_private_until_revealed(harness: BotHarness) -> None:
@@ -614,7 +599,7 @@ async def test_coup_influence_private_until_revealed(harness: BotHarness) -> Non
         channel=harness.games_channel_id,
     )
     replay_blob = _slash_blob(harness.alice, replay)
-    assert _REPLAY_LIVE in replay_blob, replay_blob
+    assert harness.shows(replay_blob, "common.replay_still_live"), replay_blob
     assert "Your cards" not in replay_blob, replay_blob
 
 
@@ -689,7 +674,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
         channel=harness.games_channel_id,
     )
     live_blob = _slash_blob(harness.alice, live_replay)
-    assert _REPLAY_LIVE in live_blob, live_blob
+    assert harness.shows(live_blob, "common.replay_still_live"), live_blob
     assert _SECRET_LOCATION not in live_blob, live_blob
     assert f"**Location:** {location}" not in live_blob, live_blob
 
@@ -746,27 +731,24 @@ async def test_closed_dms_fall_back_to_ephemeral_peek(harness: BotHarness) -> No
         blob = public.joined()
         messages = harness.thread_messages(thread.id)
         has_peek = any(b.source == "peek" for m in messages for b in buttons(m))
-        return has_peek and (_DM_FAILED in blob or "Peek" in blob)
+        return has_peek and harness.shows(blob, "match.dm_failed")
 
     await harness.wait_for(
         _fallback, timeout=8.0, message="closed DMs never showed Peek or dm_failed"
     )
     joined = public.joined()
-    if _DM_FAILED not in joined:
-        pytest.fail(f"expected match.dm_failed notice in thread:\n{joined[-3000:]}")
+    assert harness.shows(joined, "match.dm_failed"), joined[-3000:]
     assert harness.alice.name in joined or harness.alice.mention in joined
     assert not any(_SECRET_LOCATION in text(m) for m in harness.alice.dms())
     assert not any(_YOU_ARE_SPY in text(m) for m in harness.alice.dms())
 
     peek = await _click_peek(harness.alice, thread.id)
-    private = _YOU_ARE_SPY in peek or "Secret location" in peek or "spy" in peek.lower()
+    private = "You are the spy" in peek or "Secret location" in peek
     assert private, peek
     for other in (harness.bob, harness.carol, harness.dave):
         other_eph = "\n".join(text(m) for m in other.ephemerals())
-        if _YOU_ARE_SPY in peek:
-            assert _YOU_ARE_SPY not in other_eph, other_eph
-        if "Secret location" in peek:
-            assert "Secret location" not in other_eph, other_eph
+        assert _YOU_ARE_SPY not in other_eph, other_eph
+        assert _SECRET_LOCATION not in other_eph, other_eph
     public.capture(harness, thread.id)
     assert _SECRET_LOCATION not in public.joined()
     assert _YOU_ARE_SPY not in public.joined()
@@ -785,18 +767,18 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     )
 
     async def _dice_ready() -> bool:
-        return all(_YOUR_DICE in _private_blob(h) for h in humans)
+        return all(_DICE_HAND in _private_blob(h) for h in humans)
 
     await harness.wait_for(_dice_ready, timeout=8.0, message="dice DMs missing")
     public.capture(harness, thread.id)
-    carol_hands = sum(1 for m in harness.carol.dms() if _YOUR_DICE in text(m))
+    carol_hands = sum(1 for m in harness.carol.dms() if _DICE_HAND in text(m))
     assert carol_hands >= 1
 
     result = await harness.carol.slash(
         "strife", subcommand="forfeit", channel=thread.id
     )
-    assert _FORFEITED in _slash_blob(harness.carol, result), _slash_blob(
-        harness.carol, result
+    assert harness.shows(_slash_blob(harness.carol, result), "match.forfeited"), (
+        _slash_blob(harness.carol, result)
     )
     public.capture(harness, thread.id)
 
@@ -808,7 +790,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     board = _find_control_message(harness.thread_messages(thread.id), source="peek")
     peek_result = await harness.carol.click(board, source="peek")
     peek_blob = _slash_blob(harness.carol, peek_result)
-    assert _NOT_A_PLAYER in peek_blob, peek_blob
+    assert harness.shows(peek_blob, "errors.not_a_player"), peek_blob
     assert "Your dice" not in peek_blob, peek_blob
 
     bob_peek = await _click_peek(harness.bob, thread.id)
@@ -818,7 +800,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     actor, _board = _current_bidder(harness, thread.id, remaining)
     taken = actor
     kept = harness.bob if taken.id == harness.alice.id else harness.alice
-    taken_hands_before = sum(1 for m in taken.dms() if _YOUR_DICE in text(m))
+    taken_hands_before = sum(1 for m in taken.dms() if _DICE_HAND in text(m))
     taken_dm_count = len(taken.dms())
 
     async def _takeover() -> bool:
@@ -848,10 +830,10 @@ async def test_removed_and_taken_over_seats_lose_private_access(
     )
     await _opening_bid(kept, thread.id)
     await harness.settle()
-    assert sum(1 for m in taken.dms() if _YOUR_DICE in text(m)) == taken_hands_before
+    assert sum(1 for m in taken.dms() if _DICE_HAND in text(m)) == taken_hands_before
     new_dms = taken.dms()[taken_dm_count:]
     leaked = [
-        text(m) for m in new_dms if _YOUR_DICE in text(m) or "Your dice" in text(m)
+        text(m) for m in new_dms if _DICE_HAND in text(m) or "Your dice" in text(m)
     ]
     assert not leaked, (
         f"taken-over {taken.name} still received private views:\n{leaked}"

@@ -10,7 +10,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.fake_discord import InteractionResult
-from tests.harness.render import buttons, describe, find_message, selects, text
+from tests.harness.render import buttons, describe, selects, text
 from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
@@ -21,26 +21,24 @@ def _lobby(
     *,
     channel_id: int | None = None,
     message_id: int | None = None,
-    button_label: str | None = "Join",
 ) -> dict[str, Any]:
     if message_id is not None:
         payload = harness.discord.get_message(int(message_id))
         assert payload is not None, f"lobby message {message_id} is gone"
         return payload
     channel = int(channel_id or harness.games_channel_id)
-    return find_message(
-        harness.discord.messages_in(channel),
-        contains="Queueing for",
-        button_label=button_label,
-    )
+    for message in reversed(harness.discord.messages_in(channel)):
+        if any(b.source == "join" for b in buttons(message)):
+            return message
+    raise AssertionError(f"no lobby with join control in channel {channel}")
 
 
 def _refresh(harness: BotHarness, message: dict[str, Any]) -> dict[str, Any]:
     return _lobby(harness, message_id=int(message["id"]))
 
 
-def _labels(message: dict[str, Any]) -> list[str]:
-    return [b.label or "" for b in buttons(message)]
+def _sources(message: dict[str, Any]) -> set[str | None]:
+    return {b.source for b in buttons(message)}
 
 
 def _blob(message: dict[str, Any]) -> str:
@@ -82,21 +80,27 @@ def _parse_settings(value: Any) -> dict[str, Any]:
 
 
 async def _open_settings(user: FakeUser, lobby: dict[str, Any]) -> dict[str, Any]:
-    result = await user.click(_refresh(user.harness, lobby), label="Settings")
+    result = await user.click(_refresh(user.harness, lobby), source="settings")
     return _settings_view(user, result)
+
+
+_TAB_KEYS = {
+    "general": "lobby.settings_tab_general",
+    "access": "lobby.settings_tab_access",
+    "rules": "lobby.settings_tab_rules",
+}
 
 
 async def _open_settings_tab(
     user: FakeUser, lobby: dict[str, Any], tab: str
 ) -> dict[str, Any]:
     view = await _open_settings(user, lobby)
-    if tab != "General" and any(
-        (b.label or "") == tab and not b.disabled for b in buttons(view)
-    ):
-        result = await user.click(view, label=tab)
-        view = _settings_view(user, result) or view
-        view = user.harness.discord.get_message(int(view["id"])) or view
-    return view
+    if tab == "general":
+        return view
+    wanted = user.harness.t(_TAB_KEYS[tab])
+    result = await user.click(view, source="tab", label=wanted)
+    view = _settings_view(user, result) or view
+    return user.harness.discord.get_message(int(view["id"])) or view
 
 
 async def _create_tictactoe(
@@ -106,10 +110,7 @@ async def _create_tictactoe(
     if private:
         options["private"] = True
     await creator.slash("play", channel=harness.games_channel_id, **options)
-    return _lobby(
-        harness,
-        button_label="Request to Join" if private else "Join",
-    )
+    return _lobby(harness)
 
 
 def _other_lobby(harness: BotHarness, exclude_id: int) -> dict[str, Any]:
@@ -118,7 +119,10 @@ def _other_lobby(harness: BotHarness, exclude_id: int) -> dict[str, Any]:
         for m in harness.discord.messages_in(harness.games_channel_id)
         if int(m["id"]) != int(exclude_id)
     ]
-    return find_message(candidates, button_label="Join")
+    for message in candidates:
+        if any(b.source == "join" for b in buttons(message)):
+            return message
+    raise AssertionError("no other lobby with join control")
 
 
 async def test_play_creates_public_lobby_with_creator_seated(
@@ -129,19 +133,18 @@ async def test_play_creates_public_lobby_with_creator_seated(
     )
     lobby = _lobby(harness)
     blob = _blob(lobby)
-    labels = _labels(lobby)
+    sources = _sources(lobby)
 
-    assert "Queueing for Tic-Tac-Toe" in blob
-    assert "Waiting for players (1/2 required to start)" in blob
-    assert "**Players**" in blob
+    assert harness.shows(blob, "lobby.title", game_name="Tic-Tac-Toe")
+    assert harness.shows(blob, "lobby.waiting_for_players", count=1, min=2)
+    assert harness.shows(blob, "lobby.players_title")
     assert harness.alice.mention in blob or harness.alice.name in blob
-    assert "(Waiting)" in blob
-    assert "2" in blob
-    assert "Join" in labels
-    assert "Leave" in labels
-    assert "Settings" in labels
-    assert "Ready" not in labels
-    assert "How to Play" in labels
+    assert harness.t("lobby.not_ready") in blob
+    assert "join" in sources
+    assert "leave" in sources
+    assert "settings" in sources
+    assert "ready" not in sources
+    assert any(b.url for b in buttons(lobby)), "How to Play link missing"
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
 
@@ -149,19 +152,19 @@ async def test_join_leave_full_and_already_in_session(harness: BotHarness) -> No
     lobby = await _create_tictactoe(harness, harness.alice)
     lobby_id = int(lobby["id"])
 
-    again = await harness.alice.click(lobby, label="Join")
-    assert "already in this lobby" in _seen(harness.alice, again).lower()
+    again = await harness.alice.click(lobby, source="join")
+    assert harness.shows(_seen(harness.alice, again), "errors.already_in_lobby")
     lobby = _refresh(harness, lobby)
     assert _blob(lobby).count(harness.alice.mention) == 1
 
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby = _refresh(harness, lobby)
     blob = _blob(lobby)
     assert harness.bob.mention in blob or harness.bob.name in blob
-    assert "Waiting for all players to ready up (0/2)" in blob
-    assert "Join" not in _labels(lobby)
-    assert "Lobby is full. Leave or remove a bot to free a seat." in blob
-    assert "Ready" in _labels(lobby)
+    assert harness.shows(blob, "lobby.waiting_to_ready", ready=0, total=2)
+    assert "join" not in _sources(lobby)
+    assert harness.shows(blob, "lobby.lobby_full_join_hint")
+    assert "ready" in _sources(lobby)
 
     full = await harness.carol.slash(
         "strife",
@@ -169,22 +172,22 @@ async def test_join_leave_full_and_already_in_session(harness: BotHarness) -> No
         creator=str(harness.alice.id),
         channel=harness.games_channel_id,
     )
-    assert "The lobby is full." in _seen(harness.carol, full)
+    assert harness.shows(_seen(harness.carol, full), "errors.lobby_full")
     lobby = _refresh(harness, lobby)
     assert harness.carol.mention not in _blob(lobby)
 
-    await harness.bob.click(lobby, label="Leave")
+    await harness.bob.click(lobby, source="leave")
     lobby = _refresh(harness, lobby)
     blob = _blob(lobby)
     assert harness.bob.mention not in blob
-    assert "Waiting for players (1/2 required to start)" in blob
-    assert "Join" in _labels(lobby)
+    assert harness.shows(blob, "lobby.waiting_for_players", count=1, min=2)
+    assert "join" in _sources(lobby)
 
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     await harness.dave.slash("play", game="tictactoe", channel=harness.games_channel_id)
     other = _other_lobby(harness, lobby_id)
-    busy = await harness.bob.click(other, label="Join")
-    assert "already in an active lobby or match" in _seen(harness.bob, busy).lower()
+    busy = await harness.bob.click(other, source="join")
+    assert harness.shows(_seen(harness.bob, busy), "errors.already_in_session")
     other = _refresh(harness, other)
     lobby = _lobby(harness, message_id=lobby_id)
     assert harness.bob.mention in _blob(lobby) or harness.bob.name in _blob(lobby)
@@ -196,40 +199,37 @@ async def test_ready_starts_only_when_min_players_all_ready(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    assert "Ready" not in _labels(lobby)
+    assert "ready" not in _sources(lobby)
 
     too_few = await harness.alice.slash(
         "strife",
         subcommand="lobby ready",
         channel=harness.games_channel_id,
     )
-    assert "Need 2 players" in _seen(harness.alice, too_few)
+    assert harness.shows(_seen(harness.alice, too_few), "errors.need_players")
     assert harness.discord.newest_thread(harness.games_channel_id) is None
 
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby = _refresh(harness, lobby)
-    await harness.alice.click(lobby, label="Ready")
+    await harness.alice.click(lobby, source="ready")
     lobby = _refresh(harness, lobby)
     blob = _blob(lobby)
-    assert "Waiting for all players to ready up (1/2)" in blob
-    assert "(Ready)" in blob
-    assert "(Waiting)" in blob
+    assert harness.shows(blob, "lobby.waiting_to_ready", ready=1, total=2)
+    assert harness.t("lobby.ready") in blob
+    assert harness.t("lobby.not_ready") in blob
     assert harness.discord.newest_thread(harness.games_channel_id) is None
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
-    await harness.bob.click(lobby, label="Ready")
+    await harness.bob.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="game thread was not created after both players readied",
     )
     lobby = _refresh(harness, lobby)
     started = _blob(lobby)
-    assert "Game started in" in started
-    assert "Join" not in _labels(lobby)
-    assert "Ready" not in _labels(lobby)
-    assert not any(
-        b.custom_id for b in buttons(lobby) if (b.label or "") in {"Join", "Ready"}
-    )
+    assert harness.shows(started, "lobby.game_started")
+    assert "join" not in _sources(lobby)
+    assert "ready" not in _sources(lobby)
 
     thread = harness.thread_for(harness.games_channel_id, name_contains="Tic-Tac-Toe")
     thread_messages = harness.thread_messages(thread.id)
@@ -259,26 +259,19 @@ async def test_ready_starts_only_when_min_players_all_ready(
     assert user_ids == {harness.alice.id, harness.bob.id}
 
     carol_lobby = await _create_tictactoe(harness, harness.carol)
-    in_match = await harness.alice.click(carol_lobby, label="Join")
-    assert (
-        "already in an active lobby or match" in _seen(harness.alice, in_match).lower()
-    )
+    in_match = await harness.alice.click(carol_lobby, source="join")
+    assert harness.shows(_seen(harness.alice, in_match), "errors.already_in_session")
     carol_lobby = _refresh(harness, carol_lobby)
     assert harness.alice.mention not in _blob(carol_lobby)
 
 
 async def test_add_bot_seat_and_start_with_bot(harness: BotHarness) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    view = await _open_settings_tab(harness.alice, lobby, "General")
+    view = await _open_settings_tab(harness.alice, lobby, "general")
     dumped = describe(view)
-    assert "Add a bot" in dumped
+    assert harness.t("lobby.add_bot_placeholder") in dumped
     bot_select = next(
-        (
-            sel
-            for sel in selects(view)
-            if sel.source == "bot_add"
-            or "add a bot" in (sel.placeholder or "").casefold()
-        ),
+        (sel for sel in selects(view) if sel.source == "bot_add"),
         None,
     )
     assert bot_select is not None, dumped
@@ -289,17 +282,17 @@ async def test_add_bot_seat_and_start_with_bot(harness: BotHarness) -> None:
 
     lobby = _refresh(harness, lobby)
     blob = _blob(lobby)
-    assert "Bot-easy-1" in blob or "Bot-" in blob
-    assert "Waiting for all players to ready up (0/1)" in blob
-    assert "Ready" in _labels(lobby)
+    assert "Bot-" in blob
+    assert harness.shows(blob, "lobby.waiting_to_ready", ready=0, total=1)
+    assert "ready" in _sources(lobby)
 
-    await harness.alice.click(lobby, label="Ready")
+    await harness.alice.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="game thread was not created after ready with a bot seat",
     )
     lobby = _refresh(harness, lobby)
-    assert "Game started in" in _blob(lobby)
+    assert harness.shows(_blob(lobby), "lobby.game_started")
 
     match = await harness.db.fetchrow(
         "SELECT id, status FROM matches WHERE game_key = 'tictactoe'"
@@ -325,20 +318,21 @@ async def test_settings_creator_only_and_applied_in_started_match(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    assert "First Move: Creator" in _blob(lobby)
+    assert "Creator" in _blob(lobby)
 
-    outsider = await harness.carol.click(lobby, label="Settings")
-    assert "must be in the lobby" in _seen(harness.carol, outsider).lower()
+    outsider = await harness.carol.click(lobby, source="settings")
+    assert harness.shows(_seen(harness.carol, outsider), "errors.not_in_lobby")
 
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby = _refresh(harness, lobby)
     bob_view = await _open_settings(harness.bob, lobby)
     bob_blob = _blob(bob_view)
-    assert "Only" in bob_blob and "can change settings" in bob_blob, describe(bob_view)
+    assert harness.shows(bob_blob, "lobby.settings_readonly_hint"), describe(bob_view)
+    how_to = harness.t("lobby.how_to_play")
     assert all(
         b.disabled
         for b in buttons(bob_view)
-        if (b.source or "") != "tab" and (b.label or "") not in {"How to Play"}
+        if (b.source or "") != "tab" and (b.label or "") != how_to
     ), describe(bob_view)
     for sel in selects(bob_view):
         assert sel.disabled, f"non-creator could use {sel.placeholder!r}"
@@ -349,9 +343,9 @@ async def test_settings_creator_only_and_applied_in_started_match(
         value="creator",
         channel=harness.games_channel_id,
     )
-    assert "only the lobby creator" in _seen(harness.bob, blocked_option).lower()
+    assert harness.shows(_seen(harness.bob, blocked_option), "lobby.creator_only")
 
-    view = await _open_settings_tab(harness.alice, lobby, "Rules")
+    view = await _open_settings_tab(harness.alice, lobby, "rules")
     option = next(
         (
             sel
@@ -363,11 +357,11 @@ async def test_settings_creator_only_and_applied_in_started_match(
     assert option is not None, describe(view)
     await harness.alice.select(view, ["random"], custom_id=option.custom_id)
     lobby = _refresh(harness, lobby)
-    assert "First Move: Random" in _blob(lobby)
+    assert "Random" in _blob(lobby)
 
-    await harness.alice.click(lobby, label="Ready")
+    await harness.alice.click(lobby, source="ready")
     lobby = _refresh(harness, lobby)
-    await harness.bob.click(lobby, label="Ready")
+    await harness.bob.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="match did not start after applying lobby settings",
@@ -385,80 +379,66 @@ async def test_moderation_kick_blacklist_deny_and_stale_deny(
     harness: BotHarness,
 ) -> None:
     public = await _create_tictactoe(harness, harness.alice)
-    await harness.bob.click(public, label="Join")
+    await harness.bob.click(public, source="join")
     public = _refresh(harness, public)
     assert harness.bob.mention in _blob(public) or harness.bob.name in _blob(public)
 
-    access = await _open_settings_tab(harness.alice, public, "Access")
+    access = await _open_settings_tab(harness.alice, public, "access")
     kick = next(
-        (
-            sel
-            for sel in selects(access)
-            if sel.source == "kick" or "kick" in (sel.placeholder or "").casefold()
-        ),
+        (sel for sel in selects(access) if sel.source == "kick"),
         None,
     )
     assert kick is not None, describe(access)
     await harness.alice.select(access, [str(harness.bob.id)], custom_id=kick.custom_id)
     public = _refresh(harness, public)
     assert harness.bob.mention not in _blob(public)
-    assert "Join" in _labels(public)
+    assert "join" in _sources(public)
 
-    await harness.bob.click(public, label="Join")
+    await harness.bob.click(public, source="join")
     public = _refresh(harness, public)
     assert harness.bob.mention in _blob(public) or harness.bob.name in _blob(public)
-    await harness.bob.click(public, label="Leave")
+    await harness.bob.click(public, source="leave")
     public = _refresh(harness, public)
-    assert "Join" in _labels(public)
+    assert "join" in _sources(public)
 
-    access = await _open_settings_tab(harness.alice, public, "Access")
+    access = await _open_settings_tab(harness.alice, public, "access")
     banned = await harness.alice.select(
         access,
         [str(harness.carol.id)],
-        placeholder="Blacklist player (restrict access)...",
+        source="add_blacklist",
     )
     seen_ban = _seen(harness.alice, banned)
     public = _refresh(harness, public)
-    blocked = await harness.carol.click(public, label="Join")
+    blocked = await harness.carol.click(public, source="join")
     blocked_text = _seen(harness.carol, blocked)
     public = _refresh(harness, public)
     assert harness.carol.mention not in _blob(public)
-    assert "blacklisted" in blocked_text.lower(), blocked_text or seen_ban
+    assert harness.shows(blocked_text, "errors.blacklisted"), blocked_text or seen_ban
 
     private = await _create_tictactoe(harness, harness.dave, private=True)
     priv_blob = _blob(private)
-    assert "Private lobby" in priv_blob
-    assert "Request to Join" in _labels(private)
-    assert "Join" not in _labels(private)
+    assert harness.shows(priv_blob, "lobby.private_indicator")
+    join_btn = next(b for b in buttons(private) if b.source == "join")
+    assert join_btn.label == harness.t("lobby.request_join_button")
 
-    requested = await harness.eve.click(private, label="Request to Join")
-    assert "join request was sent" in _seen(harness.eve, requested).lower()
+    requested = await harness.eve.click(private, source="join")
+    assert harness.shows(_seen(harness.eve, requested), "lobby.request_sent")
     private = _refresh(harness, private)
-    assert any(
-        s.source == "approve" or "approve" in (s.placeholder or "").casefold()
-        for s in selects(private)
-    )
-    assert any(
-        s.source == "deny" or "deny" in (s.placeholder or "").casefold()
-        for s in selects(private)
-    )
+    assert any(s.source == "approve" for s in selects(private))
+    assert any(s.source == "deny" for s in selects(private))
 
-    deny = next(
-        sel
-        for sel in selects(private)
-        if sel.source == "deny" or "deny" in (sel.placeholder or "").casefold()
-    )
+    deny = next(sel for sel in selects(private) if sel.source == "deny")
     await harness.dave.select(private, [str(harness.eve.id)], custom_id=deny.custom_id)
     private = _refresh(harness, private)
-    denied = await harness.eve.click(private, label="Request to Join")
-    assert "denied" in _seen(harness.eve, denied).lower()
+    denied = await harness.eve.click(private, source="join")
+    assert harness.shows(_seen(harness.eve, denied), "errors.request_denied")
     private = _refresh(harness, private)
     assert harness.eve.mention not in _blob(private)
 
-    requested = await harness.bob.click(private, label="Request to Join")
-    assert "join request was sent" in _seen(harness.bob, requested).lower()
+    requested = await harness.bob.click(private, source="join")
+    assert harness.shows(_seen(harness.bob, requested), "lobby.request_sent")
     private = _refresh(harness, private)
-    await harness.bob.click(private, label="Leave")
+    await harness.bob.click(private, source="leave")
     private = _refresh(harness, private)
     stale = await harness.dave.slash(
         "strife",
@@ -466,21 +446,16 @@ async def test_moderation_kick_blacklist_deny_and_stale_deny(
         user=str(harness.bob.id),
         channel=harness.games_channel_id,
     )
-    stale_text = _seen(harness.dave, stale).lower()
-    assert (
-        "pending join request" in stale_text or "does not have a pending" in stale_text
-    )
+    stale_text = _seen(harness.dave, stale)
+    assert harness.shows(stale_text, "errors.no_pending_request")
     private = _refresh(harness, private)
-    assert "Request to Join" in _labels(private)
+    join_btn = next(b for b in buttons(private) if b.source == "join")
+    assert join_btn.label == harness.t("lobby.request_join_button")
     assert harness.dave.mention in _blob(private) or harness.dave.name in _blob(private)
-    rerequest = await harness.bob.click(private, label="Request to Join")
-    assert "join request was sent" in _seen(harness.bob, rerequest).lower()
+    rerequest = await harness.bob.click(private, source="join")
+    assert harness.shows(_seen(harness.bob, rerequest), "lobby.request_sent")
     private = _refresh(harness, private)
-    approve = next(
-        sel
-        for sel in selects(private)
-        if sel.source == "approve" or "approve" in (sel.placeholder or "").casefold()
-    )
+    approve = next(sel for sel in selects(private) if sel.source == "approve")
     await harness.dave.select(
         private, [str(harness.bob.id)], custom_id=approve.custom_id
     )
@@ -490,28 +465,24 @@ async def test_moderation_kick_blacklist_deny_and_stale_deny(
 
 async def test_creator_cancel_releases_members(harness: BotHarness) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby = _refresh(harness, lobby)
     lobby_id = int(lobby["id"])
 
-    view = await _open_settings_tab(harness.alice, lobby, "General")
-    end = await harness.alice.click(view, label="End Lobby")
-    assert "lobby has been closed" in _seen(harness.alice, end).lower()
+    view = await _open_settings_tab(harness.alice, lobby, "general")
+    end = await harness.alice.click(view, source="end")
+    assert harness.shows(_seen(harness.alice, end), "lobby.closed")
     assert harness.discord.get_message(lobby_id) is None
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
     await harness.bob.slash(
         "play", game="connect_four", channel=harness.games_channel_id
     )
-    bob_lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        contains="Queueing for Connect Four",
-        button_label="Join",
-    )
+    bob_lobby = _lobby(harness)
     assert harness.bob.mention in _blob(bob_lobby) or harness.bob.name in _blob(
         bob_lobby
     )
-    await harness.alice.click(bob_lobby, label="Join")
+    await harness.alice.click(bob_lobby, source="join")
     bob_lobby = _refresh(harness, bob_lobby)
     assert harness.alice.mention in _blob(bob_lobby) or harness.alice.name in _blob(
         bob_lobby
@@ -522,7 +493,7 @@ async def test_deleting_lobby_message_closes_lobby_and_releases_members(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     lobby_id = int(lobby["id"])
     harness.discord.user_delete_message(lobby_id)
     await harness.settle()
@@ -531,14 +502,14 @@ async def test_deleting_lobby_message_closes_lobby_and_releases_members(
     result = await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    seen = _seen(harness.alice, result).lower()
-    assert "already in an active lobby or match" not in seen
+    seen = _seen(harness.alice, result)
+    assert not harness.shows(seen, "errors.already_in_session")
     new_lobby = _lobby(harness)
     assert int(new_lobby["id"]) != lobby_id
     assert harness.alice.mention in _blob(new_lobby) or harness.alice.name in _blob(
         new_lobby
     )
-    await harness.bob.click(new_lobby, label="Join")
+    await harness.bob.click(new_lobby, source="join")
     new_lobby = _refresh(harness, new_lobby)
     assert harness.bob.mention in _blob(new_lobby) or harness.bob.name in _blob(
         new_lobby
@@ -549,7 +520,7 @@ async def test_deleting_channel_closes_lobby_and_releases_members(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    await harness.bob.click(lobby, label="Join")
+    await harness.bob.click(lobby, source="join")
     other = await harness.add_guild("Spare Server", users=[harness.alice, harness.bob])
     harness.discord.user_delete_channel(harness.games_channel_id)
     await harness.settle()
@@ -557,13 +528,13 @@ async def test_deleting_channel_closes_lobby_and_releases_members(
     result = await harness.alice.slash(
         "play", game="tictactoe", channel=other.games_channel_id
     )
-    seen = _seen(harness.alice, result).lower()
-    assert "already in an active lobby or match" not in seen
+    seen = _seen(harness.alice, result)
+    assert not harness.shows(seen, "errors.already_in_session")
     new_lobby = _lobby(harness, channel_id=other.games_channel_id)
     assert harness.alice.mention in _blob(new_lobby) or harness.alice.name in _blob(
         new_lobby
     )
-    await harness.bob.click(new_lobby, label="Join")
+    await harness.bob.click(new_lobby, source="join")
     new_lobby = _refresh(harness, new_lobby)
     assert harness.bob.mention in _blob(new_lobby) or harness.bob.name in _blob(
         new_lobby
@@ -653,21 +624,14 @@ async def test_game_without_bots_does_not_offer_add_bot(boot) -> None:
         games={"nobot": {"enabled": True}},
     )
     await harness.alice.slash("play", game="nobot", channel=harness.games_channel_id)
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        contains="Queueing for No Bot",
-        button_label="Join",
-    )
-    view = await _open_settings_tab(harness.alice, lobby, "General")
+    lobby = _lobby(harness)
+    view = await _open_settings_tab(harness.alice, lobby, "general")
     dumped = describe(view)
-    assert "Add a bot" not in dumped
-    assert not any(
-        sel.source == "bot_add" or "add a bot" in (sel.placeholder or "").casefold()
-        for sel in selects(view)
-    ), dumped
+    assert harness.t("lobby.add_bot_placeholder") not in dumped
+    assert not any(sel.source == "bot_add" for sel in selects(view)), dumped
     refused = await harness.alice.slash(
         "strife",
         subcommand="bot add",
         channel=harness.games_channel_id,
     )
-    assert "does not support bots" in _seen(harness.alice, refused).lower()
+    assert harness.shows(_seen(harness.alice, refused), "lobby.game_has_no_bots")

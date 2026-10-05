@@ -11,7 +11,7 @@ import yaml
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
-from tests.harness.render import buttons, find_message, text
+from tests.harness.render import buttons, text
 
 pytestmark = pytest.mark.e2e
 
@@ -26,13 +26,6 @@ _BUILTIN_PLAY = (
     "spyfall",
     "chess",
 )
-
-_DISABLED_UNAVAILABLE = "That game is not available."
-_DISABLED_HELP = (
-    "That game is disabled on this server. Pick another game from the catalog."
-)
-_UNINSTALL_CONFIRM_HINT = "Run `strife/uninstall {key} confirm` to proceed."
-_UNINSTALL_WIPES = "This deletes all matches, replays, and stats"
 
 
 def _write_template_plugin(dest: Path, *, key: str, name: str) -> None:
@@ -145,6 +138,14 @@ def _play_values(choices: list[dict]) -> set[str]:
     return {str(c.get("value") or c.get("name") or "") for c in choices}
 
 
+def _join_lobby(harness: BotHarness, channel_id: int | None = None) -> dict:
+    channel = int(channel_id or harness.games_channel_id)
+    for message in reversed(harness.discord.messages_in(channel)):
+        if any(b.source == "join" for b in buttons(message)):
+            return message
+    raise AssertionError(f"no lobby with join control in {channel}")
+
+
 def _plugins_yaml(harness: BotHarness) -> dict:
     path = harness.config_dir / "plugins.yaml"
     if not path.exists():
@@ -201,8 +202,12 @@ async def _play_pass_to_win(harness: BotHarness, game_key: str) -> int:
     thread = await start_match(
         harness, game_key, creator=harness.alice, joiners=[harness.bob]
     )
-    board = find_message(harness.thread_messages(thread.id), button_label="Pass")
-    await harness.alice.click(board, label="Pass")
+    board = next(
+        m
+        for m in reversed(harness.thread_messages(thread.id))
+        if any(b.source == "pass" for b in buttons(m))
+    )
+    await harness.alice.click(board, source="pass")
 
     async def _completed() -> bool:
         status = await harness.db.fetchval(
@@ -295,11 +300,12 @@ async def test_broken_plugins_do_not_block_good_or_builtins(boot) -> None:
     await harness.carol.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
+    lobby = next(
+        m
+        for m in reversed(harness.discord.messages_in(harness.games_channel_id))
+        if any(b.source == "join" for b in buttons(m))
     )
-    assert any((b.label or "") == "Join" and not b.disabled for b in buttons(lobby))
+    assert any(b.source == "join" and not b.disabled for b in buttons(lobby))
 
 
 async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) -> None:
@@ -311,9 +317,10 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     installed = await _owner_admin(
         harness,
         f"strife/install {repo}",
-        contains="Installed **gitpass**",
+        contains="Installed",
         timeout=15.0,
     )
+    assert "gitpass" in installed
     assert "v1.0.0" in installed
     assert "strife/sync" in installed
 
@@ -337,10 +344,12 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     updated = await _owner_admin(
         harness,
         "strife/update gitpass",
-        contains="Updated **gitpass** to v1.0.1",
+        contains="Updated",
         timeout=15.0,
     )
-    assert "Match history was kept" in updated
+    assert "gitpass" in updated
+    assert "v1.0.1" in updated
+    assert "Match history" in updated
     kept = await harness.db.fetchval(
         "SELECT count(*) FROM matches WHERE game_key = 'gitpass'"
     )
@@ -355,9 +364,9 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     warn = await _owner_admin(
         harness,
         "strife/uninstall gitpass",
-        contains=_UNINSTALL_WIPES,
+        contains="deletes all matches",
     )
-    assert _UNINSTALL_CONFIRM_HINT.format(key="gitpass") in warn
+    assert "strife/uninstall gitpass confirm" in warn
     assert "gitpass" in await _play_choices(harness)
     assert (
         await harness.db.fetchval(
@@ -369,7 +378,7 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     gone = await _owner_admin(
         harness,
         "strife/uninstall gitpass confirm",
-        contains="Uninstalled **gitpass**",
+        contains="Uninstalled",
         timeout=15.0,
     )
     assert "installed" in gone.lower()
@@ -396,7 +405,9 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
         for p in (refused.message, *refused.followups, *harness.alice.ephemerals())
         if p
     )
-    assert "not recognized" in blob.lower() or "not available" in blob.lower(), blob
+    assert harness.shows(blob, "errors.unknown_game") or harness.shows(
+        blob, "errors.game_disabled"
+    ), blob
 
 
 async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> None:
@@ -418,25 +429,22 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
     board_id = int(board["id"])
 
     await harness.carol.slash("play", game="tictactoe")
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
-    )
+    lobby = _join_lobby(harness)
     lobby_id = int(lobby["id"])
 
     warn = await _owner_admin(
         harness,
         "strife/uninstall tictactoe",
-        contains=_UNINSTALL_WIPES,
+        contains="deletes all matches",
     )
-    assert _UNINSTALL_CONFIRM_HINT.format(key="tictactoe") in warn
+    assert "strife/uninstall tictactoe confirm" in warn
 
     still = await harness.match_row(match_id=match_id)
     assert still is not None
     assert still["status"] == "live"
     assert harness.discord.get_message(lobby_id) is not None
     assert any(
-        (b.label or "") == "Join" and not b.disabled
+        b.source == "join" and not b.disabled
         for b in buttons(harness.discord.get_message(lobby_id) or {})
     )
     assert "tictactoe" in await _play_choices(harness)
@@ -445,7 +453,7 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
     reply = await _owner_admin(
         harness,
         "strife/uninstall tictactoe confirm",
-        contains="Uninstalled **tictactoe**",
+        contains="Uninstalled",
         timeout=18.0,
     )
     assert "Stopped" in reply
@@ -485,26 +493,19 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
     ]
     abandoned_notice = "uninstalled" in visible or "abandoned" in visible
     board_disabled = bool(tiles_now) and all(b.disabled for b in tiles_now)
-    if not abandoned_notice and not board_disabled:
-        pytest.fail(
-            "live match was not visibly abandoned "
-            f"(thread/lobby text empty of Uninstalled/Abandoned; board={board_now})"
-        )
     stored_thread = harness.discord.channels.get(live_thread.id)
-    if stored_thread is not None:
-        assert stored_thread.locked or abandoned_notice or board_disabled
+    thread_locked = stored_thread is not None and stored_thread.locked
+    assert abandoned_notice or board_disabled or thread_locked, (
+        f"live match was not visibly abandoned (board={board_now})"
+    )
 
     for actor in (harness.alice, harness.bob, harness.carol):
         await actor.slash("play", game="connect_four")
-    connect = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
-    )
-    assert any((b.label or "") == "Join" for b in buttons(connect))
-    busy = "already in an active lobby or match"
+    connect = _join_lobby(harness)
+    assert any(b.source == "join" for b in buttons(connect))
     for actor in (harness.alice, harness.bob, harness.carol):
         blob = "\n".join(text(p) for p in actor.ephemerals() if p)
-        assert busy not in blob.lower()
+        assert not harness.shows(blob, "errors.already_in_session")
 
     refused = await harness.dave.slash("play", game="tictactoe")
     blob = "\n".join(
@@ -512,7 +513,9 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
         for p in (refused.message, *refused.followups, *harness.dave.ephemerals())
         if p
     )
-    assert "not recognized" in blob.lower() or "not available" in blob.lower(), blob
+    assert harness.shows(blob, "errors.unknown_game") or harness.shows(
+        blob, "errors.game_disabled"
+    ), blob
 
 
 async def test_reuninstall_wipes_leftover_history(harness: BotHarness) -> None:
@@ -520,7 +523,7 @@ async def test_reuninstall_wipes_leftover_history(harness: BotHarness) -> None:
     first = await _owner_admin(
         harness,
         "strife/uninstall tictactoe confirm",
-        contains="Uninstalled **tictactoe**",
+        contains="Uninstalled",
         timeout=12.0,
     )
     assert "Deleted 0 match" in first or "0 match(es)" in first
@@ -577,7 +580,7 @@ async def test_reuninstall_wipes_leftover_history(harness: BotHarness) -> None:
     wiped = await _owner_admin(
         harness,
         "strife/uninstall tictactoe confirm",
-        contains="Wiped leftover history for `tictactoe`",
+        contains="Wiped leftover history",
     )
     assert "1 match" in wiped
     assert "1 stat" in wiped
@@ -618,13 +621,13 @@ async def test_disabled_game_not_offered_by_play(harness: BotHarness) -> None:
         for p in (result.message, *result.followups, *harness.alice.ephemerals())
         if p
     )
-    assert _DISABLED_UNAVAILABLE in blob, blob
-    assert _DISABLED_HELP in blob, blob
-    with pytest.raises(AssertionError, match="no message matched"):
-        find_message(
-            harness.discord.messages_in(harness.games_channel_id),
-            button_label="Join",
-        )
+    assert harness.shows(blob, "errors.game_disabled"), blob
+    assert harness.shows(blob, "errors_help.game_disabled"), blob
+    assert not any(
+        b.source == "join"
+        for m in harness.discord.messages_in(harness.games_channel_id)
+        for b in buttons(m)
+    )
 
 
 async def test_strife_sync_replies_when_sync_on_start_false(

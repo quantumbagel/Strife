@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.render import buttons, find_message, text, tile_button
+from tests.harness.render import buttons, text, tile_button
+from tests.harness.users import FakeUser
 
 pytestmark = pytest.mark.e2e
 
@@ -18,21 +21,25 @@ _WIN_MOVES = (
 )
 
 
+def _find_source(messages: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    for message in reversed(messages):
+        if any(b.source == source for b in buttons(message)):
+            return message
+    raise AssertionError(f"no message with source={source!r}")
+
+
 async def _start_tictactoe(harness: BotHarness) -> dict:
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        button_label="Join",
-    )
-    await harness.bob.click(lobby, label="Join")
+    lobby = _find_source(harness.discord.messages_in(harness.games_channel_id), "join")
+    await harness.bob.click(lobby, source="join")
     lobby = harness.discord.get_message(int(lobby["id"]))
     assert lobby is not None
-    await harness.alice.click(lobby, label="Ready")
+    await harness.alice.click(lobby, source="ready")
     lobby = harness.discord.get_message(int(lobby["id"]))
     assert lobby is not None
-    await harness.bob.click(lobby, label="Ready")
+    await harness.bob.click(lobby, source="ready")
     await harness.wait_for(
         lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
         message="game thread was not created after both players readied",
@@ -49,10 +56,10 @@ def _board_in_thread(harness: BotHarness, thread_id: int) -> dict:
 
 
 async def _click_tile(
-    harness: BotHarness, user, board: dict, col: int, row: int
+    harness: BotHarness, user: FakeUser, board: dict, col: int, row: int
 ) -> dict:
     tile = tile_button(board, col, row)
-    await user.click(board, custom_id=tile.custom_id)
+    await user.click(board, source=tile.source)
     updated = harness.discord.get_message(int(board["id"]))
     assert updated is not None
     return updated
@@ -77,6 +84,7 @@ async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None
     assert board is not None
     blob = text(board)
     assert harness.alice.mention in blob or harness.alice.name in blob
+    assert "won" in blob.lower()
 
     match = await harness.db.fetchrow(
         "SELECT id, code, status, outcome FROM matches WHERE game_key = 'tictactoe'"
@@ -107,13 +115,11 @@ async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None
     assert stats[harness.bob.id]["losses"] == 1
     assert stats[harness.bob.id]["played"] == 1
 
-    rematch_messages = harness.discord.messages_in(harness.games_channel_id)
-    rematch = None
-    for message in reversed(rematch_messages):
-        if any((b.label or "").startswith("Rematch") for b in buttons(message)):
-            rematch = message
-            break
-    assert rematch is not None, "rematch offer was not posted after tictactoe finished"
+    rematch = _find_source(
+        harness.discord.messages_in(harness.games_channel_id), "vote"
+    )
+    rematch_btn = next(b for b in buttons(rematch) if b.source == "vote")
+    assert not rematch_btn.disabled
 
     result = await harness.alice.slash(
         "strife",
@@ -125,11 +131,12 @@ async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None
     replay_payloads = [p for p in replay_payloads if p]
     replay_text = "\n".join(text(p) for p in replay_payloads)
     assert match["code"] in replay_text
-    assert "Action " in replay_text
-    # Opening frame plus one frame per played tile.
-    assert any("Action 1/" in text(p) or "1/" in text(p) for p in replay_payloads), (
-        replay_text
-    )
+    assert harness.shows(replay_text, "replay.action_label", current=1), replay_text
+    assert any(
+        b.source in {"next", "last"} and not b.disabled
+        for p in replay_payloads
+        for b in buttons(p)
+    ), replay_text
 
 
 async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
@@ -158,6 +165,7 @@ async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
     )
     board = harness.discord.get_message(board_id)
     assert board is not None
+    assert harness.shows(_thread_text(harness, thread.id), "match.session_resumed")
 
     for i, (col, row) in enumerate(_WIN_MOVES[2:]):
         actor = harness.alice if i % 2 == 0 else harness.bob
@@ -182,3 +190,7 @@ async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
     )
     sources = [row["source"] for row in moves]
     assert sources == [f"tile_{c}{r}" for c, r in _WIN_MOVES]
+
+
+def _thread_text(harness: BotHarness, thread_id: int) -> str:
+    return "\n".join(text(m) for m in harness.discord.messages_in(thread_id))
