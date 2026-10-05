@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 from strife.engine.platform import platform_satisfies
 from strife.logging import get_logger
 from strife.plugins.deps import (
-    collect_requirements,
     missing_dependencies,
     pip_install,
 )
@@ -116,18 +115,12 @@ class PluginManager:
             self._state = load_state(self.state_path)
         return self._state
 
-    def reload_state(self) -> PluginState:
-        self._state = load_state(self.state_path)
-        return self._state
-
     def save(self) -> None:
         save_state(self.state)
 
     def builtin_records(self, *, include_removed: bool = False) -> list[PluginRecord]:
         records: list[PluginRecord] = []
         for manifest in collect_plugin_manifests(self.builtins_dir):
-            if manifest.path is None:
-                continue
             if not include_removed and self.state.is_removed(manifest.key):
                 continue
             records.append(
@@ -138,43 +131,24 @@ class PluginManager:
     def installed_records(self) -> list[PluginRecord]:
         records: list[PluginRecord] = []
         for manifest in collect_plugin_manifests(self.plugins_dir):
-            if manifest.path is None:
-                continue
             records.append(
                 PluginRecord(manifest=manifest, origin="installed", root=manifest.path)
             )
         return records
 
     def active_records(self) -> list[PluginRecord]:
-        by_key: dict[str, PluginRecord] = {}
-        for record in self.builtin_records():
-            existing = by_key.get(record.key)
-            if existing is not None:
-                log.error(
-                    "Duplicate plugin key '%s': %s and %s",
-                    record.key,
-                    existing.root,
-                    record.root,
-                )
-                continue
-            by_key[record.key] = record
+        by_key: dict[str, PluginRecord] = {
+            record.key: record for record in self.builtin_records()
+        }
         for record in self.installed_records():
             existing = by_key.get(record.key)
             if existing is not None:
-                if existing.origin == "builtin":
-                    log.error(
-                        "Installed plugin %s collides with builtin %s at %s; skipping installed copy",
-                        record.root,
-                        record.key,
-                        existing.root,
-                    )
-                else:
-                    log.error(
-                        "Duplicate plugin key '%s': %s and %s",
-                        record.key,
-                        existing.root,
-                        record.root,
-                    )
+                log.error(
+                    "Installed plugin %s collides with builtin %s at %s; skipping installed copy",
+                    record.root,
+                    record.key,
+                    existing.root,
+                )
                 continue
             by_key[record.key] = record
         return list(by_key.values())
@@ -212,22 +186,19 @@ class PluginManager:
                 sources.append((record.key, folder))
         return sources
 
-    def ensure_dependencies(self, *, builtins_only: bool = False) -> list[str]:
+    def ensure_dependencies(self) -> list[str]:
         """pip-install missing extras for plugins that should be active. Returns installed reqs.
 
         Call this at process start (or ``python -m strife.plugins sync-deps``), not from
         live install/uninstall. Adding packages to a running bot is deferred to the next boot.
         """
-        if builtins_only:
-            reqs = collect_requirements([self.builtins_dir])
-        else:
-            reqs = []
-            seen: set[str] = set()
-            for record in self.active_records():
-                for dep in record.dependencies:
-                    if dep not in seen:
-                        seen.add(dep)
-                        reqs.append(dep)
+        reqs: list[str] = []
+        seen: set[str] = set()
+        for record in self.active_records():
+            for dep in record.dependencies:
+                if dep not in seen:
+                    seen.add(dep)
+                    reqs.append(dep)
         missing = missing_dependencies(reqs)
         if missing:
             pip_install(missing)

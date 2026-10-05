@@ -67,15 +67,3 @@ def member_line(
     if suffix:
         line = f"{line} {suffix}"
     return line
-
-
-def format_roster(
-    emoji: EmojiResolver,
-    lines: list[str],
-    *,
-    title: str | None = None,
-) -> str:
-    body = "\n".join(lines) if lines else "_Empty_"
-    if title:
-        return f"**{title}**\n{body}"
-    return body

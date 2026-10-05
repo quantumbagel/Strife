@@ -13,7 +13,6 @@ from strife.presentation.emoji import EmojiResolver
 from strife.presentation.feedback import (
     FeedbackAction,
     build_feedback_view,
-    disable_feedback_actions,
     send_ephemeral_feedback,
 )
 from strife.routing import prefixes as P
@@ -96,10 +95,6 @@ def build_error_view(
         actions=actions,
         text=text,
     )
-
-
-async def disable_error_actions(interaction: discord.Interaction) -> None:
-    await disable_feedback_actions(interaction)
 
 
 class UserErrorPresenter:

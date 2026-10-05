@@ -157,11 +157,11 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         return frozenset(getattr(settings, "owner_ids", ()) or ())
 
     def _start_writer(self) -> None:
-        if self._match_id is None:
-            return
+        match_id = self._match_id
+        assert match_id is not None
         self._move_writer = MoveWriter(
             self._finalizer.append_moves,
-            self._match_id,
+            match_id,
             on_fatal=self._on_writer_fatal,
         )
         self._move_writer.start()

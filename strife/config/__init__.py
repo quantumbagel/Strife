@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from strife.config.emoji import EmojiConfig, load_emoji_config
+from strife.config.errors import ConfigError as ConfigError
 from strife.config.games import GamesConfig, load_games_config
 from strife.config.text import TextConfig, load_text_config
 

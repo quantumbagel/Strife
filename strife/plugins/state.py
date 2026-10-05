@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from strife.config.errors import ConfigError
 from strife.plugins.errors import PluginError
 
 
@@ -40,30 +41,36 @@ def load_state(path: Path) -> PluginState:
     if not path.exists():
         return PluginState(path=path)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        raise PluginError(f"Cannot read {path}: {exc}") from exc
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read file ({exc})") from exc
+    try:
+        data = yaml.safe_load(raw) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML ({exc})") from exc
     if not isinstance(data, dict):
-        raise PluginError(f"{path} must be a mapping")
+        raise ConfigError(f"{path}: top-level value must be a mapping")
 
     removed_raw = data.get("removed") or []
+    if not isinstance(removed_raw, list):
+        raise ConfigError(f"{path}: 'removed' must be a list")
     removed = [str(item) for item in removed_raw]
 
     installed: dict[str, InstalledSource] = {}
     raw_installed = data.get("installed") or {}
     if not isinstance(raw_installed, dict):
-        raise PluginError(f"{path}: 'installed' must be a mapping")
+        raise ConfigError(f"{path}: 'installed' must be a mapping")
     for key, value in raw_installed.items():
         if isinstance(value, str):
             installed[str(key)] = InstalledSource(source=value)
             continue
         if not isinstance(value, dict):
-            raise PluginError(
+            raise ConfigError(
                 f"{path}: installed.{key} must be a mapping or URL string"
             )
         source = str(value.get("source") or "")
         if not source:
-            raise PluginError(f"{path}: installed.{key} is missing 'source'")
+            raise ConfigError(f"{path}: installed.{key} is missing 'source'")
         ref = value.get("ref")
         installed[str(key)] = InstalledSource(
             source=source,

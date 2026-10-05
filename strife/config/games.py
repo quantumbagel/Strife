@@ -4,8 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
+from strife.config.errors import ConfigError
 from strife.engine.requests import TimeoutConsequence
 from strife.logging import get_logger
 
@@ -137,8 +138,27 @@ class GamesConfig(BaseModel):
 
 
 def load_games_config(path: Path) -> GamesConfig:
-    with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
-    cfg = GamesConfig.model_validate(data)
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read file ({exc})") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML ({exc})") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: top-level value must be a mapping")
+    try:
+        cfg = GamesConfig.model_validate(data)
+    except ValidationError as exc:
+        err = exc.errors()[0] if exc.errors() else None
+        if err is None:
+            reason = "invalid structure"
+        else:
+            loc = ".".join(str(part) for part in err.get("loc", ()))
+            msg = err.get("msg", "invalid value")
+            reason = f"{loc}: {msg}" if loc else msg
+        raise ConfigError(f"{path}: {reason}") from exc
     cfg._path = path
     return cfg

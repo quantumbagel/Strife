@@ -23,7 +23,7 @@ class MoveWriter:
         append: Callable[[int, list[Move]], Awaitable[None]],
         match_id: int,
         *,
-        on_fatal: Callable[[BaseException], Awaitable[None]] | None = None,
+        on_fatal: Callable[[BaseException], Awaitable[None]],
     ) -> None:
         self._append = append
         self._match_id = match_id
@@ -72,8 +72,6 @@ class MoveWriter:
             self._match_id,
             exc,
         )
-        if self._on_fatal is None:
-            return
         try:
             await self._on_fatal(exc)
         except Exception:

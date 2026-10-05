@@ -30,10 +30,7 @@ class SessionIOMixin:
         kwargs: dict[str, Any] = {"view": compiled, "ephemeral": True}
         if files:
             kwargs["files"] = files
-        if not interaction.response.is_done():
-            await interaction.response.send_message(**kwargs)
-        else:
-            await interaction.followup.send(**kwargs)
+        await interaction.followup.send(**kwargs)
 
     def _seat_for_user(self, user_id: int) -> int | None:
         for player in self.players:

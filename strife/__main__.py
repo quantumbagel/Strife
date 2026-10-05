@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import signal
 
 from strife.bot import StrifeBot
+from strife.config.errors import ConfigError
 from strife.logging import configure_logging
 from strife.settings import get_settings
 
@@ -29,7 +31,11 @@ async def _run() -> None:
 
 
 def main() -> None:
-    asyncio.run(_run())
+    try:
+        asyncio.run(_run())
+    except ConfigError as exc:
+        logging.getLogger("strife").error("%s", exc)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

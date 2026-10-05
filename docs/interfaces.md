@@ -250,8 +250,7 @@ Compiler limits fail in the host. CLI should surface the same `LayoutError`.
 ## 7. Still open
 
 - `/strife lobby *` still exists as a parallel surface. Deleting duplicates is optional (`/strife lobby join` stays).
-- Live matches are a `matches` row with `status = 'live'` from the start; moves are appended as they're logged (retried until stored). Finish retries too. One live match per thread. Graceful shutdown pauses them, and the next boot resumes them (or posts an “interrupted” notice and locks the thread if the plugin is gone, its content-hash build changed, or catch-up fails). Turn-deadline clocks and timeout strikes survive that catch-up; the board and DMs are re-sent. A kill -9 can lose at most the last few unflushed rows.
-- Profile `list_recent` still uses a per-row count subquery.
+- Live matches are a `matches` row with `status = 'live'` from the start; moves are appended as they're logged (connection failures are retried on a fresh connection; other errors end the match with a save-failed notice). Finish retries too. One live match per thread. Graceful shutdown pauses them, and the next boot resumes them (or posts an “interrupted” notice and locks the thread if the plugin is gone, its content-hash build changed, or catch-up fails). Turn-deadline clocks and timeout strikes survive that catch-up; the board and DMs are re-sent. A kill -9 can lose at most the last few unflushed rows.
 - `config/emoji.yaml` may keep leftover cache keys until the next `strife/emoji`.
 - `errors.not_on_whitelist` is unused copy.
 - Spyfall still has a `bot_move` helper during discussion.

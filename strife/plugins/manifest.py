@@ -22,14 +22,8 @@ class PluginManifest:
     key: str
     version: str
     platform_version: str
+    path: Path
     dependencies: tuple[str, ...] = ()
-    path: Path | None = None
-
-    @property
-    def toml_path(self) -> Path | None:
-        if self.path is None:
-            return None
-        return self.path / "plugin.toml"
 
 
 @dataclass(frozen=True)
@@ -136,8 +130,8 @@ def _parse_manifest_data(path: Path, data: object) -> PluginManifest:
         key=key,
         version=version,
         platform_version=platform_version,
-        dependencies=tuple(deps),
         path=path.parent,
+        dependencies=tuple(deps),
     )
 
 
@@ -171,9 +165,9 @@ def collect_plugin_manifests(root: Path) -> list[PluginManifest]:
                 "Duplicate plugin key '%s': %s and %s",
                 manifest.key,
                 previous,
-                manifest.path or toml_path.parent,
+                manifest.path,
             )
             continue
-        by_key[manifest.key] = manifest.path or toml_path.parent
+        by_key[manifest.key] = manifest.path
         found.append(manifest)
     return found

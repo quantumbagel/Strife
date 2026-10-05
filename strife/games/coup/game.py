@@ -430,7 +430,7 @@ class Coup(Game):
             action_type = None
             target = None
 
-            async with ctx.turn_deadline(30.0):
+            async with ctx.turn_deadline():
                 while True:
                     forced_coup = self.coins[actor] >= 10
 
@@ -659,7 +659,6 @@ class Coup(Game):
                         actor=actor,
                         sources={"exchange_select"},
                         description="Exchange — choose cards to keep",
-                        timeout_seconds=30.0,
                         timeout_consequence=TimeoutConsequence.SKIP,
                     )
 
@@ -792,7 +791,6 @@ class Coup(Game):
             actor=seat,
             sources={"lose_influence_select"},
             description="Choose a card to reveal",
-            timeout_seconds=30.0,
             timeout_consequence=TimeoutConsequence.SKIP,
         )
 

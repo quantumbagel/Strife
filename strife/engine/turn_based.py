@@ -42,8 +42,6 @@ class TurnBasedGame(Game):
     def advance(self) -> None:
         """Move ``current`` to the next seat in seat order, skipping inactive seats."""
         order = [player.seat for player in self.players]
-        if not order:
-            return
         try:
             idx = order.index(self.current)
         except ValueError:

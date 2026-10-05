@@ -161,13 +161,9 @@ async def abandon_unresumed(
 
 
 async def resume_live_matches(bot) -> None:
-    matches = getattr(bot, "matches", None)
-    moves_repo = getattr(bot, "moves", None)
-    registry = getattr(bot, "game_registry", None)
-    if matches is None or moves_repo is None or registry is None:
-        return
-    if getattr(bot, "lobby", None) is None or getattr(bot, "sessions", None) is None:
-        return
+    matches = bot.matches
+    moves_repo = bot.moves
+    registry = bot.game_registry
     try:
         live_rows = await matches.list_live()
     except Exception:

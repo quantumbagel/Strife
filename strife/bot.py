@@ -17,6 +17,7 @@ from strife.commands.play import register_play
 from strife.commands.server_settings import ServerSettingsService
 from strife.commands.strife_group import register_strife_group
 from strife.config import load_app_config
+from strife.config.errors import ConfigError
 from strife.engine.registry import GameRegistry
 from strife.engine.workers import shutdown_workers, start_workers
 from strife.lifecycle.service import LifecycleService
@@ -126,6 +127,8 @@ class StrifeBot(commands.AutoShardedBot):
                 )
                 if installed:
                     log.info("Installed plugin extras: %s", ", ".join(installed))
+            except ConfigError:
+                raise
             except Exception:
                 log.exception("Failed to sync plugin extras")
         self.plugin_manager.load(self.game_registry)

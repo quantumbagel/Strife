@@ -615,23 +615,6 @@ class MatchRepository:
             )
             return self._to_detail(row, players)
 
-    async def list_recent(
-        self, guild_id: int, *, limit: int = 10, offset: int = 0
-    ) -> list[MatchSummary]:
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                SELECT id, code, game_key, status, outcome, created_at, started_at, ended_at, total_turns,
-                       (SELECT count(*) FROM match_players mp2 WHERE mp2.match_id = id) AS player_count
-                FROM matches WHERE guild_id = $1 AND status <> 'live'
-                ORDER BY created_at DESC LIMIT $2 OFFSET $3
-                """,
-                guild_id,
-                limit,
-                offset,
-            )
-            return [self._to_summary(row) for row in rows]
-
     async def list_for_user(
         self,
         user_id: int,

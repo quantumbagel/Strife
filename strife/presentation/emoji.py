@@ -40,9 +40,6 @@ class EmojiResolver:
     def game_key(self) -> str | None:
         return self._game_key
 
-    def reload(self, config: EmojiConfig) -> None:
-        self._config = config
-
     def bind_game(self, game_key: str | None) -> EmojiResolver:
         if game_key == self._game_key:
             return self

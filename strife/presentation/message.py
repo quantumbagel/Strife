@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import io
-from typing import TYPE_CHECKING
 
 import discord
 
 from strife.presentation.compiler import Compiler
 from strife.presentation.components import LayoutView, ViewFile
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
 
 
 def to_discord_files(files: list[ViewFile] | None) -> list[discord.File]:
@@ -55,9 +51,6 @@ class ViewSurface:
 
     def set_prefix(self, prefix: str) -> None:
         self._prefix = prefix
-
-    def set_resource_id(self, resource_id: int) -> None:
-        self._resource_id = resource_id
 
     def bind(self, message: discord.Message) -> None:
         """Attach this surface to an existing Discord message (resume)."""
@@ -158,9 +151,6 @@ class ViewSurface:
             remaining.append(mirror)
         self._mirrors = remaining
 
-    async def replace(self, view: LayoutView) -> None:
-        await self.update(view)
-
     async def disable_all(self) -> None:
         messages = [self._message, *self._mirrors]
         for message in messages:
@@ -174,27 +164,6 @@ class ViewSurface:
                 await message.edit(view=view)
             except discord.HTTPException:
                 pass
-
-    async def send_private(
-        self,
-        interaction_factory: Callable[[], Awaitable[discord.Interaction | None]],
-        user: discord.abc.User,
-        view: LayoutView,
-    ) -> None:
-        compiled = self.compiler.compile(
-            view, resource_id=self._resource_id, prefix=self._prefix
-        )
-        files = to_discord_files(view.files)
-        try:
-            dm = user.dm_channel or await user.create_dm()
-            kwargs: dict = {"view": compiled}
-            if files:
-                kwargs["files"] = files
-            await dm.send(**kwargs)
-        except discord.HTTPException:
-            interaction = await interaction_factory()
-            if interaction and not interaction.response.is_done():
-                await interaction.response.send_message(view=compiled, ephemeral=True)
 
     async def delete(self) -> None:
         messages = [self._message, *self._mirrors]

@@ -18,9 +18,7 @@ from strife.presentation.roster import bot_label, player_mention
 from strife.routing import prefixes as P
 
 
-def _merge_frame_into(container: Container, frame_view: LayoutView | None) -> None:
-    if frame_view is None:
-        return
+def _merge_frame_into(container: Container, frame_view: LayoutView) -> None:
     for child in frame_view.children:
         if isinstance(child, Container):
             container.children.extend(child.children)

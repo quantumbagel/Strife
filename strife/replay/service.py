@@ -341,12 +341,7 @@ class ReplayService:
         from strife.presentation.message import to_discord_files
 
         files = to_discord_files(getattr(view, "files", []))
-        if interaction.response.is_done():
-            await interaction.followup.send(view=compiled, files=files, ephemeral=True)
-        else:
-            await interaction.response.send_message(
-                view=compiled, files=files, ephemeral=True
-            )
+        await interaction.followup.send(view=compiled, files=files, ephemeral=True)
 
     async def render_frame(
         self,
