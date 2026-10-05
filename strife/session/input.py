@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -82,6 +82,18 @@ class SessionInputMixin:
                 phase_timeout.set_result(None)
             else:
                 phase_timeout.cancel()
+
+    def _abandon_pending_seats(self, seats: Iterable[int]) -> None:
+        """Cancel unresolved futures and drop ``self.pending`` for ``seats``.
+
+        Does not await. A cancelling task cannot take ``self.lock`` (acquire
+        would raise ``CancelledError`` and skip the pops), and asyncio is
+        cooperative so these dict ops cannot interleave with another task.
+        """
+        for seat in seats:
+            pending = self.pending.pop(seat, None)
+            if pending is not None and not pending.future.done():
+                pending.future.cancel()
 
     def _accept_move(self, seat: int, move: Move) -> Move | None:
         """Record ``move`` as this seat's answer. Caller holds ``self.lock``."""
@@ -267,7 +279,10 @@ class SessionInputMixin:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> Move:
+        if self._finalized or self._ending or self._pausing:
+            raise asyncio.CancelledError
         allowed = resolve_sources(view, sources)
         check_timeout_consequence(timeout_consequence, allowed)
         if self.players[actor].is_bot:
@@ -291,7 +306,6 @@ class SessionInputMixin:
 
         fields = form_fields(view)
         loop = asyncio.get_running_loop()
-        future: asyncio.Future[Move] = loop.create_future()
         now = time.monotonic()
         generation = self._timeout_generation.get(actor, 0) + 1
         self._timeout_generation[actor] = generation
@@ -302,6 +316,9 @@ class SessionInputMixin:
         )
         deadline = self._arm_pending_deadline(seconds, now)
         async with self.lock:
+            if self._finalized or self._ending or self._pausing:
+                raise asyncio.CancelledError
+            future: asyncio.Future[Move] = loop.create_future()
             self.pending[actor] = PendingInput(
                 {actor},
                 allowed,
@@ -309,6 +326,7 @@ class SessionInputMixin:
                 description=description,
                 timeout_seconds=timeout_seconds,
                 timeout_consequence=timeout_consequence,
+                concealed=conceal_actors,
                 deadline_at=deadline,
                 timeout_generation=generation,
                 form=fields,
@@ -317,9 +335,12 @@ class SessionInputMixin:
             self.last_move_at = now
             self._timeout_warned.pop(actor, None)
             self._timeout_inflight.discard(actor)
-        await self._update_surface(view)
-        await self.refresh_header()
-        return await future
+        try:
+            await self._update_surface(view)
+            await self.refresh_header()
+            return await future
+        finally:
+            self._abandon_pending_seats((actor,))
 
     async def _request_inputs(
         self,
@@ -332,7 +353,10 @@ class SessionInputMixin:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> dict[int, Move]:
+        if self._finalized or self._ending or self._pausing:
+            raise asyncio.CancelledError
         results: dict[int, Move] = {}
         self._phase_timeout_index = None
         humans = {seat for seat in actors if not self.players[seat].is_bot}
@@ -396,6 +420,8 @@ class SessionInputMixin:
             loop.create_future() if until == "any" else None
         )
         async with self.lock:
+            if self._finalized or self._ending or self._pausing:
+                raise asyncio.CancelledError
             for seat in humans:
                 future: asyncio.Future[Move] = loop.create_future()
                 futures[seat] = future
@@ -413,6 +439,7 @@ class SessionInputMixin:
                     line_description=prompt.description if prompt is not None else None,
                     timeout_seconds=timeout_seconds,
                     timeout_consequence=timeout_consequence,
+                    concealed=conceal_actors,
                     deadline_at=deadline,
                     timeout_generation=generation,
                     until=until,
@@ -424,111 +451,120 @@ class SessionInputMixin:
             self.last_move_at = now
             for seat in humans:
                 self._timeout_warned.pop(seat, None)
-        await self._update_surface(view)
-        await self.refresh_header()
+        try:
+            await self._update_surface(view)
+            await self.refresh_header()
 
-        if until == "any":
-            bot_waiter: asyncio.Task | None = None
-            if bots:
-                budget = seconds if seconds is not None and seconds > 0 else 0.0
-                delay = min(
-                    _UNTIL_ANY_BOT_DELAY_SECONDS,
-                    max(2.0, budget * 0.2),
-                )
+            if until == "any":
+                bot_waiter: asyncio.Task | None = None
+                try:
+                    if bots:
+                        budget = seconds if seconds is not None and seconds > 0 else 0.0
+                        delay = min(
+                            _UNTIL_ANY_BOT_DELAY_SECONDS,
+                            max(2.0, budget * 0.2),
+                        )
 
-                async def _bot_contender() -> tuple[int, Move]:
-                    await asyncio.sleep(delay)
-                    bot_seat = self._host_rng.choice(sorted(bots))
-                    request = make_bot_request(
-                        self.players,
-                        view,
-                        bot_seat,
-                        sources=sources,
-                        per_seat=per_seat,
-                        description=description,
+                        async def _bot_contender() -> tuple[int, Move]:
+                            await asyncio.sleep(delay)
+                            bot_seat = self._host_rng.choice(sorted(bots))
+                            request = make_bot_request(
+                                self.players,
+                                view,
+                                bot_seat,
+                                sources=sources,
+                                per_seat=per_seat,
+                                description=description,
+                            )
+                            move = await self.game.bot_move(request)
+                            return bot_seat, move
+
+                        bot_waiter = asyncio.create_task(_bot_contender())
+
+                    waiters: list[asyncio.Future] = list(futures.values())
+                    if bot_waiter is not None:
+                        waiters.append(bot_waiter)
+                    if not waiters:
+                        return results
+                    if phase_timeout is not None:
+                        waiters.append(phase_timeout)
+                    done, _pending = await asyncio.wait(
+                        waiters, return_when=asyncio.FIRST_COMPLETED
                     )
-                    move = await self.game.bot_move(request)
-                    return bot_seat, move
-
-                bot_waiter = asyncio.create_task(_bot_contender())
-
-            waiters: list[asyncio.Future] = list(futures.values())
-            if bot_waiter is not None:
-                waiters.append(bot_waiter)
-            if not waiters:
+                    async with self.lock:
+                        for seat, future in futures.items():
+                            # Not just `done`: a submit can land between the deadline
+                            # firing and this lock, and was already accepted.
+                            if future.done() and not future.cancelled():
+                                results[seat] = future.result()
+                            elif not future.done():
+                                future.cancel()
+                            self.pending.pop(seat, None)
+                        window_open = (
+                            phase_timeout is None or not phase_timeout.done()
+                        ) and not results
+                        if (
+                            window_open
+                            and bot_waiter is not None
+                            and bot_waiter in done
+                            and not bot_waiter.cancelled()
+                        ):
+                            exc = bot_waiter.exception()
+                            if exc is None:
+                                bot_seat, move = bot_waiter.result()
+                                results[bot_seat] = self.log.record(move)
+                                self._close_until_any_window(phase_timeout)
+                            else:
+                                log.exception(
+                                    "until=any bot move failed",
+                                    exc_info=exc,
+                                )
+                                self._close_until_any_window(
+                                    phase_timeout,
+                                    as_timeout=True,
+                                    seats=sorted(humans),
+                                )
+                finally:
+                    if phase_timeout is not None and not phase_timeout.done():
+                        phase_timeout.cancel()
+                    # Drop pending before awaiting the cancelled bot task: that
+                    # await can re-raise this task's own CancelledError.
+                    self._abandon_pending_seats(futures)
+                    if bot_waiter is not None and not bot_waiter.done():
+                        bot_waiter.cancel()
+                        try:
+                            await bot_waiter
+                        except asyncio.CancelledError:
+                            if (t := asyncio.current_task()) is not None and t.cancelling():
+                                raise
+                await self.refresh_header()
                 return results
-            if phase_timeout is not None:
-                waiters.append(phase_timeout)
-            done, _pending = await asyncio.wait(
-                waiters, return_when=asyncio.FIRST_COMPLETED
-            )
-            try:
+
+            # until == "all": collect bot moves alongside human futures.
+            for seat in bots:
+                request = make_bot_request(
+                    self.players,
+                    view,
+                    seat,
+                    sources=sources,
+                    per_seat=per_seat,
+                    description=description,
+                )
+                try:
+                    move = await self.game.bot_move(request)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    log.exception("Bot move failed for seat %s", seat)
+                    move = _system_timeout_move(seat)
                 async with self.lock:
-                    for seat, future in futures.items():
-                        # Not just `done`: a submit can land between the deadline
-                        # firing and this lock, and was already accepted.
-                        if future.done() and not future.cancelled():
-                            results[seat] = future.result()
-                        elif not future.done():
-                            future.cancel()
-                        self.pending.pop(seat, None)
-                    window_open = (
-                        phase_timeout is None or not phase_timeout.done()
-                    ) and not results
-                    if (
-                        window_open
-                        and bot_waiter is not None
-                        and bot_waiter in done
-                        and not bot_waiter.cancelled()
-                    ):
-                        exc = bot_waiter.exception()
-                        if exc is None:
-                            bot_seat, move = bot_waiter.result()
-                            results[bot_seat] = self.log.record(move)
-                            self._close_until_any_window(phase_timeout)
-                        else:
-                            log.exception(
-                                "until=any bot move failed",
-                                exc_info=exc,
-                            )
-                            self._close_until_any_window(
-                                phase_timeout,
-                                as_timeout=True,
-                                seats=sorted(humans),
-                            )
-            finally:
-                if phase_timeout is not None and not phase_timeout.done():
-                    phase_timeout.cancel()
-                if bot_waiter is not None and not bot_waiter.done():
-                    bot_waiter.cancel()
-                    try:
-                        await bot_waiter
-                    except asyncio.CancelledError:
-                        pass
+                    results[seat] = self.log.record(move)
+
+            for seat, future in futures.items():
+                results[seat] = await future
             await self.refresh_header()
             return results
-
-        # until == "all": collect bot moves alongside human futures.
-        for seat in bots:
-            request = make_bot_request(
-                self.players,
-                view,
-                seat,
-                sources=sources,
-                per_seat=per_seat,
-                description=description,
-            )
-            try:
-                move = await self.game.bot_move(request)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001
-                log.exception("Bot move failed for seat %s", seat)
-                move = _system_timeout_move(seat)
-            async with self.lock:
-                results[seat] = self.log.record(move)
-
-        for seat, future in futures.items():
-            results[seat] = await future
-        await self.refresh_header()
-        return results
+        finally:
+            if phase_timeout is not None and not phase_timeout.done():
+                phase_timeout.cancel()
+            self._abandon_pending_seats(futures)

@@ -316,6 +316,7 @@ class MockContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> Move:
         await self.update(view)
         allowed = resolve_sources(view, sources, seat=actor)
@@ -339,6 +340,7 @@ class MockContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> dict[int, Move]:
         await self.update(view)
         bots = {seat for seat in actors if self.is_bot(seat)}

@@ -195,7 +195,7 @@ Games type against the protocol. They never construct a host.
 | `await ctx.record_event(source, arguments)` | One `game` log row. Rejects system names. Args must be JSON-serializable (`TypeError` otherwise) |
 | `await ctx.respond_query(view)` | Only inside `handle_query` |
 
-`timeout_seconds` / `timeout_consequence` / `per_seat` (`SeatPrompt`) / `ctx.turn_deadline` are real API. Chess clocks and Coup skip-on-timeout use them. Replay answers `request_*` from the log.
+`timeout_seconds` / `timeout_consequence` / `per_seat` (`SeatPrompt`) / `conceal_actors` / `ctx.turn_deadline` are real API. Chess clocks and Coup skip-on-timeout use them. Mafia night uses `conceal_actors=True`. Replay answers `request_*` from the log; `conceal_actors` is accepted and ignored.
 
 Optional: `handle_query`, `final_view`, `active_seats()` (timeout/forfeit — override if seats can leave).
 

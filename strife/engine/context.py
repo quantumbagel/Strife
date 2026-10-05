@@ -50,7 +50,15 @@ class GameContext(Protocol):
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
-    ) -> Move: ...
+        conceal_actors: bool = False,
+    ) -> Move:
+        """Wait for one seat.
+
+        Hide which seats are being waited on from other players: the public
+        header shows no names, turn warnings go by DM, and a timeout skips
+        the seat's action privately (no strike, no takeover, no public notice).
+        """
+        ...
 
     async def request_inputs(
         self,
@@ -63,7 +71,15 @@ class GameContext(Protocol):
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
-    ) -> dict[int, Move]: ...
+        conceal_actors: bool = False,
+    ) -> dict[int, Move]:
+        """Wait for several seats.
+
+        Hide which seats are being waited on from other players: the public
+        header shows no names, turn warnings go by DM, and a timeout skips
+        the seat's action privately (no strike, no takeover, no public notice).
+        """
+        ...
 
     async def send_private(self, seat: int, view: LayoutView) -> None: ...
 

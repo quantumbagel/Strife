@@ -203,6 +203,7 @@ class LiveContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> Move:
         self._touch()
         if self._catching_up:
@@ -227,6 +228,7 @@ class LiveContext:
             description=description,
             timeout_seconds=self._bound_timeout(timeout_seconds),
             timeout_consequence=timeout_consequence,
+            conceal_actors=conceal_actors,
         )
         self._touch()
         self._sync(move.turn_index)
@@ -243,6 +245,7 @@ class LiveContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> dict[int, Move]:
         self._touch()
         if until == "any":
@@ -272,6 +275,7 @@ class LiveContext:
                 description=description,
                 timeout_seconds=timeout_seconds,
                 timeout_consequence=timeout_consequence,
+                conceal_actors=conceal_actors,
             )
             self._touch()
             if moves:
@@ -317,6 +321,7 @@ class LiveContext:
                 description=description,
                 timeout_seconds=timeout_seconds,
                 timeout_consequence=timeout_consequence,
+                conceal_actors=conceal_actors,
             )
             results.update(moves)
         self._touch()

@@ -29,6 +29,7 @@ def build_game_thread_header_view(
     timeout_consequence: str | None = None,
     finished: bool = False,
     owner_ids: frozenset[int] = frozenset(),
+    hidden_waiting: bool = False,
 ) -> LayoutView:
     """Build the pinned roster/status message at the top of a game thread."""
     view = LayoutView()
@@ -87,6 +88,12 @@ def build_game_thread_header_view(
         )
         if timeout_consequence:
             status += f"\n-# {text.get('lobby.timeout_consequence_hint', consequence=timeout_consequence)}"
+    elif hidden_waiting:
+        deadline = discord_relative_timestamp(deadline_unix or 0)
+        status = (
+            f"-# {emoji.get('timer', base=True)} "
+            f"{text.get('lobby.awaiting_hidden_actions', timestamp=deadline)}"
+        )
     else:
         status = (
             f"-# {emoji.get('loading', base=True)} {text.get('lobby.game_in_progress')}"

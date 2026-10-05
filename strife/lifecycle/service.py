@@ -184,7 +184,12 @@ class LifecycleService:
                 ):
                     async with session.lock:
                         session._timeout_warned[seat] = pending.timeout_generation
-                    await self._send_turn_warning(session, seat, remaining)
+                    await self._send_turn_warning(
+                        session,
+                        seat,
+                        remaining,
+                        concealed=pending.concealed,
+                    )
                 if remaining <= 0:
                     async with session.lock:
                         if seat in session._timeout_inflight:
@@ -221,8 +226,24 @@ class LifecycleService:
                     finally:
                         session._timeout_inflight.discard(seat)
 
-    async def _send_turn_warning(self, session, seat: int, remaining: float) -> None:
+    async def _send_turn_warning(
+        self,
+        session,
+        seat: int,
+        remaining: float,
+        *,
+        concealed: bool = False,
+    ) -> None:
         player = session.players[seat]
+        seconds = max(1, int(remaining))
+        content = self.text.get(
+            "match.turn_warning",
+            player=player.mention,
+            seconds=seconds,
+        )
+        if concealed:
+            await session._send_seat_dm(seat, content)
+            return
         thread = self.bot.get_channel(session.thread_id)
         if not thread:
             try:
@@ -231,15 +252,8 @@ class LifecycleService:
                 thread = None
         if thread is None:
             return
-        seconds = max(1, int(remaining))
         try:
-            await thread.send(
-                self.text.get(
-                    "match.turn_warning",
-                    player=player.mention,
-                    seconds=seconds,
-                )
-            )
+            await thread.send(content)
         except Exception:
             log.exception("Failed to send turn warning for session %s", session.id)
 
@@ -335,6 +349,7 @@ class LifecycleService:
             await session.refresh_header()
 
         elif consequence == ResolvedTimeoutConsequence.AUTO_PASS:
+            concealed = False
             async with session.lock:
                 if self._session_blocked(session):
                     return False
@@ -343,6 +358,9 @@ class LifecycleService:
                 ):
                     return False
                 current = session.pending.get(seat)
+                concealed = bool(
+                    current is not None and getattr(current, "concealed", False)
+                )
                 sources = (
                     current.allowed_sources if current is not None else allowed_sources
                 )
@@ -353,6 +371,11 @@ class LifecycleService:
                 else:
                     session._accept_move(seat, _system_timeout_move(seat))
             await session.refresh_header()
+            if concealed and reason == "timeout":
+                await session._send_seat_dm(
+                    seat,
+                    self.text.get("match.hidden_action_timed_out"),
+                )
 
         elif consequence == ResolvedTimeoutConsequence.STRIKE:
             async with session.lock:

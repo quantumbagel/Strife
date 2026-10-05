@@ -50,6 +50,7 @@ class PendingInput:
     line_description: str | None = None
     timeout_seconds: float | None = None
     timeout_consequence: TimeoutConsequence | None = None
+    concealed: bool = False
     deadline_at: float | None = None
     timeout_generation: int = 0
     until: str = "all"

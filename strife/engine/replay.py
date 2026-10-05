@@ -206,6 +206,7 @@ class ReplayContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> Move:
         self._maybe_frame(view)
         move = self._log.take_input(actor)
@@ -223,6 +224,7 @@ class ReplayContext:
         description: str | None = None,
         timeout_seconds: float | None = None,
         timeout_consequence: TimeoutConsequence | None = None,
+        conceal_actors: bool = False,
     ) -> dict[int, Move]:
         self._maybe_frame(view)
         if until == "any":

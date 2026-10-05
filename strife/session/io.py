@@ -175,6 +175,10 @@ class SessionIOMixin:
             human_pending = sorted(
                 seat for seat in self.pending if not self.players[seat].is_bot
             )
+            visible_pending = [
+                seat for seat in human_pending if not self.pending[seat].concealed
+            ]
+            hidden_waiting = bool(human_pending) and not visible_pending
             deadline_unix = None
             wait_description = None
             line_descriptions: dict[int, str] = {}
@@ -199,18 +203,18 @@ class SessionIOMixin:
                 deadline_unix = int(time.time() + max(0, remaining))
                 header_descriptions = {
                     self.pending[seat].description
-                    for seat in human_pending
+                    for seat in visible_pending
                     if self.pending[seat].description
                 }
                 if len(header_descriptions) == 1:
                     wait_description = header_descriptions.pop()
-                for seat in human_pending:
+                for seat in visible_pending:
                     line_desc = self.pending[seat].line_description
                     if line_desc:
                         line_descriptions[seat] = line_desc
             timeout_consequence_text = None
-            if human_pending:
-                key = timeout_consequence(self, human_pending[0]).value
+            if visible_pending:
+                key = timeout_consequence(self, visible_pending[0]).value
                 timeout_consequence_text = self.text.get(
                     f"lobby.timeout_consequence_{key}"
                 )
@@ -219,11 +223,12 @@ class SessionIOMixin:
                 text=self.text,
                 emoji=self.header_surface.compiler.emoji,
                 owner_ids=self._owner_ids(),
-                pending_seats=human_pending or None,
+                pending_seats=visible_pending or None,
                 deadline_unix=deadline_unix,
                 wait_description=wait_description,
                 line_descriptions=line_descriptions or None,
                 timeout_consequence=timeout_consequence_text,
+                hidden_waiting=hidden_waiting,
             )
             await self.header_surface.update(view)
         except Exception:  # noqa: BLE001
@@ -263,3 +268,22 @@ class SessionIOMixin:
                     log.exception(
                         "Failed to post DM failure notice in thread %s", self.thread_id
                     )
+
+    async def _send_seat_dm(self, seat: int, content: str) -> None:
+        """DM ``content`` to ``seat``. Failures are debug-logged; never posted in-thread."""
+        player = self.players[seat]
+        if player.user_id is None or player.is_bot or self._bot is None:
+            return
+        try:
+            user = self._bot.get_user(player.user_id) or await self._bot.fetch_user(
+                player.user_id
+            )
+            dm = user.dm_channel or await user.create_dm()
+            await dm.send(content)
+        except Exception:  # noqa: BLE001
+            log.debug(
+                "Failed to DM player %s (seat %s)",
+                player.display_name,
+                seat,
+                exc_info=True,
+            )

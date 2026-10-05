@@ -84,6 +84,9 @@ def determine_consequence(
     if pending is not None and getattr(pending, "until", "all") == "any":
         return ResolvedTimeoutConsequence.PHASE_ENDS
 
+    if pending is not None and getattr(pending, "concealed", False):
+        return ResolvedTimeoutConsequence.AUTO_PASS
+
     consequence_type = _input_consequence(session, seat)
 
     if consequence_type == InputTimeoutConsequence.SKIP:

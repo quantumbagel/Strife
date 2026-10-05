@@ -111,7 +111,7 @@ Capabilities:
 | Call | When |
 |------|------|
 | `ctx.request_input(view, actor=seat, sources={...})` | One player |
-| `ctx.request_inputs(view, actors={...}, until="all"\|"any", per_seat=...)` | Several players. `SeatPrompt` overrides `sources` / `description` per seat |
+| `ctx.request_inputs(view, actors={...}, until="all"\|"any", per_seat=..., conceal_actors=False)` | Several players. `SeatPrompt` overrides `sources` / `description` per seat. `conceal_actors=True` hides who is acting (header, warnings, timeout) |
 | `ctx.turn_deadline(seconds=None)` | One clock across several requests (no-op on replay/CLI) |
 | `ctx.update(view)` | Refresh the board |
 | `ctx.send_private(seat, view)` | DM hidden info |
@@ -221,7 +221,7 @@ Heavy search goes through `run_cpu` (`strife.engine.workers`): it runs on a `Thr
 
 Declare `roles` (`RoleSpec`) for catalog copy and DMs. Assign in `__init__` / `play()` and set `player.role_key`. If players pick, use `request_inputs`, not the lobby.
 
-`ctx.send_private(seat, view)` DMs a player. `request_inputs(..., until="all")` waits for everyone; `until="any"` returns on the first answer.
+`ctx.send_private(seat, view)` DMs a player. `request_inputs(..., until="all")` waits for everyone; `until="any"` returns on the first answer. Hidden-role prompts that would leak who is acting use `conceal_actors=True`.
 
 ## Look and feel
 

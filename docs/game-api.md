@@ -21,6 +21,8 @@ Talk to the host through `GameContext`: input, board updates, DMs, `record_event
 
 `request_inputs(..., per_seat={seat: SeatPrompt(...)})` overrides `sources` / `description` per seat. A `None` field falls back to the request-wide value.
 
+`request_input` / `request_inputs(..., conceal_actors=True)` hides which seats are being waited on from other players: the public header shows no names, turn warnings go by DM, and a timeout skips the seat's action privately (no strike, no takeover, no public notice). Replay and CLI accept and ignore it.
+
 `until="any"` keeps one winner: the first accepted input closes the window. Inputs are logged when accepted.
 
 ## Randomness
@@ -214,7 +216,7 @@ Banner metadata for removals and bot takeover uses `system_replay_info()` from `
 
 `request_inputs(..., until="any")` is one shared window, not any one seat’s turn. The first accepted input wins. If its deadline passes with nobody acting, no seat is blamed: no AFK consequence (bot takeover, removal, strike, `timeout_consequence`) applies and no turn warning is sent. `request_inputs` returns **`{}`** and the host logs one **system** `timeout` row with `actor_seat=None` and `args={"reason": "timeout", "until": "any", "seats": [...]}`. Games must treat an empty result as “nobody acted” (e.g. advance the round, as Spyfall does) — re-asking forever never ends the match.
 
-`until="all"` keeps per-seat timeouts: each seat that runs out gets its own consequence.
+`until="all"` keeps per-seat timeouts: each seat that runs out gets its own consequence. `conceal_actors=True` overrides that consequence to a private skip (AUTO_PASS / system `timeout` if the seat has no `"pass"`), with no strike or bot takeover.
 
 The returned dict is in the order the answers were accepted (log order), live, after a restart, and in replays. Don't let a tie depend on it anyway: pick by seat (e.g. lowest seat), not by "first item".
 

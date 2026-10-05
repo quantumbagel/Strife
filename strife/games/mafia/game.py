@@ -322,6 +322,7 @@ class Mafia(Game):
             sources=None,
             per_seat=per_seat,
             until="all",
+            conceal_actors=True,
         )
         self._night_views = {}
         for move in moves.values():

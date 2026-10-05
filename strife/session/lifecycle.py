@@ -12,6 +12,8 @@ from strife.persistence.repositories import FinishedMatch, MatchPlayer
 from strife.session.header import build_game_thread_header_view
 from strife.session.types import log
 
+_PAUSE_TASK_TIMEOUT_SECONDS = 10.0
+
 
 class SessionLifecycleMixin:
     async def cancel(self, reason: str, forfeiter_seat: int | None = None) -> bool:
@@ -59,7 +61,16 @@ class SessionLifecycleMixin:
         task = self.task
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
-            await asyncio.wait({task})
+            done, _pending = await asyncio.wait(
+                {task}, timeout=_PAUSE_TASK_TIMEOUT_SECONDS
+            )
+            if not done:
+                log.warning(
+                    "Session task did not finish within %s seconds on pause "
+                    "(thread %s); continuing",
+                    _PAUSE_TASK_TIMEOUT_SECONDS,
+                    self.thread_id,
+                )
         await self._stop_writer()
         match_id = self._match_id
         if match_id is not None:
