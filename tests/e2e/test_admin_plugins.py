@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,31 +9,18 @@ import yaml
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
+from tests.harness.operator import (
+    TEMPLATE,
+    git,
+    git_plugin_repo,
+    owner_command,
+    play_choices,
+    plugins_yaml,
+    stamp_template,
+)
 from tests.harness.render import buttons, text
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
-
-_REPO = Path(__file__).resolve().parents[2]
-_TEMPLATE = _REPO / "templates" / "game-plugin"
-def _write_template_plugin(dest: Path, *, key: str, name: str) -> None:
-    """Copy ``templates/game-plugin`` and stamp a unique, deterministic key."""
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(
-        _TEMPLATE, dest, ignore=shutil.ignore_patterns(".git", "__pycache__")
-    )
-    toml = (dest / "plugin.toml").read_text(encoding="utf-8")
-    toml = toml.replace('key = "my_game"', f'key = "{key}"')
-    (dest / "plugin.toml").write_text(toml, encoding="utf-8")
-    game = (dest / "game.py").read_text(encoding="utf-8")
-    game = game.replace('key="my_game"', f'key="{key}"')
-    game = game.replace('name="My Game"', f'name="{name}"')
-    game = game.replace(
-        "player_order=PlayerOrder.RANDOM",
-        "player_order=PlayerOrder.CREATOR_FIRST",
-    )
-    (dest / "game.py").write_text(game, encoding="utf-8")
-
 
 def _write_broken_encoding(dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
@@ -74,37 +59,6 @@ def _write_broken_import(dest: Path) -> None:
     )
 
 
-def _git(cwd: Path, *args: str) -> None:
-    ident = [
-        "-c",
-        "user.email=e2e@strife.test",
-        "-c",
-        "user.name=e2e",
-        "-c",
-        "core.hooksPath=/dev/null",
-    ]
-    result = subprocess.run(
-        ["git", *ident, *args],
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise AssertionError(
-            f"git {args} failed in {cwd}: {result.stderr.strip() or result.stdout.strip()}"
-        )
-
-
-def _git_plugin_repo(root: Path, *, key: str, name: str) -> Path:
-    dest = root / key
-    _write_template_plugin(dest, key=key, name=name)
-    _git(dest, "init", "-b", "main")
-    _git(dest, "add", "-A")
-    _git(dest, "commit", "-m", "initial plugin")
-    return dest.resolve()
-
-
 def _bump_plugin_version(repo: Path, version: str) -> None:
     toml_path = repo / "plugin.toml"
     lines = []
@@ -119,8 +73,8 @@ def _bump_plugin_version(repo: Path, version: str) -> None:
         game.read_text(encoding="utf-8") + f"\n# updated to {version}\n",
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", f"bump to {version}")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", f"bump to {version}")
 
 
 def _play_values(choices: list[dict]) -> set[str]:
@@ -133,58 +87,6 @@ def _join_lobby(harness: BotHarness, channel_id: int | None = None) -> dict:
         if any(b.source == "join" for b in buttons(message)):
             return message
     raise AssertionError(f"no lobby with join control in {channel}")
-
-
-def _plugins_yaml(harness: BotHarness) -> dict:
-    path = harness.config_dir / "plugins.yaml"
-    if not path.exists():
-        return {"removed": [], "installed": {}}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    assert isinstance(data, dict)
-    return data
-
-
-def _new_bot_text(harness: BotHarness, before_ids: set[int]) -> str:
-    blobs = []
-    for message in harness.discord.messages_in(harness.games_channel_id):
-        if int(message["id"]) in before_ids:
-            continue
-        blob = text(message)
-        if blob:
-            blobs.append(blob)
-    return "\n".join(blobs)
-
-
-async def _owner_admin(
-    harness: BotHarness,
-    command: str,
-    *,
-    contains: str,
-    timeout: float = 20.0,
-) -> str:
-    """Send an owner ``strife/`` command and wait for a bot reply containing *contains*.
-
-    Product listens for content starting with ``strife/`` (``strife/commands/admin.py:54``),
-    not the mention prefix. ``FakeUser.say`` still marks the bot as mentioned.
-    """
-    channel = harness.games_channel_id
-    before = {int(m["id"]) for m in harness.discord.messages_in(channel)}
-    await harness.owner.say(channel, command)
-
-    def _found() -> bool:
-        return contains in _new_bot_text(harness, before)
-
-    await harness.wait_for(
-        _found,
-        timeout=timeout,
-        message=f"no owner-command reply containing {contains!r} after {command!r}",
-    )
-    return _new_bot_text(harness, before)
-
-
-async def _play_choices(harness: BotHarness, user=None) -> set[str]:
-    actor = user or harness.alice
-    return _play_values(await actor.autocomplete("play", focused="game"))
 
 
 async def _play_pass_to_win(harness: BotHarness, game_key: str) -> int:
@@ -212,13 +114,13 @@ async def _play_pass_to_win(harness: BotHarness, game_key: str) -> int:
 
 async def test_boot_template_plugin_is_playable(boot) -> None:
     """A valid copy of templates/game-plugin in plugins_dir is offered by /play and finishes."""
-    toml = (_TEMPLATE / "plugin.toml").read_text(encoding="utf-8")
+    toml = (TEMPLATE / "plugin.toml").read_text(encoding="utf-8")
     assert 'key = "my_game"' in toml
     assert "dependencies = []" in toml or "dependencies = [" in toml
 
     harness = await boot(
         plugins={
-            "my_game": lambda dest: _write_template_plugin(
+            "my_game": lambda dest: stamp_template(
                 dest, key="my_game", name="My Game"
             )
         }
@@ -228,7 +130,7 @@ async def test_boot_template_plugin_is_playable(boot) -> None:
     )
     assert 'key = "my_game"' in stamped
 
-    choices = await _play_choices(harness)
+    choices = await play_choices(harness)
     assert "my_game" in choices
     enabled_keys = {meta.key for meta in harness.enabled_games()}
     for key in enabled_keys:
@@ -256,7 +158,7 @@ async def test_broken_plugins_do_not_block_good_or_builtins(boot) -> None:
     """Bad manifests/imports are skipped; a good neighbor and builtins stay playable."""
     harness = await boot(
         plugins={
-            "passwin": lambda dest: _write_template_plugin(
+            "passwin": lambda dest: stamp_template(
                 dest, key="passwin", name="Pass Win"
             ),
             "badenc": _write_broken_encoding,
@@ -265,13 +167,13 @@ async def test_broken_plugins_do_not_block_good_or_builtins(boot) -> None:
             "boomimport": _write_broken_import,
         }
     )
-    choices = await _play_choices(harness)
+    choices = await play_choices(harness)
     assert "passwin" in choices
     assert "tictactoe" in choices
     for bad in ("badenc", "badtypes", "badsyntax", "boomimport"):
         assert bad not in choices
 
-    listing = await _owner_admin(harness, "strife/plugins", contains="passwin")
+    listing = await owner_command(harness, "strife/plugins", contains="passwin")
     assert "passwin" in listing
     assert "loaded" in listing
     assert "badsyntax" in listing
@@ -299,11 +201,11 @@ async def test_broken_plugins_do_not_block_good_or_builtins(boot) -> None:
 
 async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) -> None:
     """strife/install from a local git path, update, restart keeps it, uninstall removes it."""
-    repo = _git_plugin_repo(tmp_path / "src", key="gitpass", name="Git Pass")
+    repo = git_plugin_repo(tmp_path / "src", key="gitpass", name="Git Pass")
     harness = await boot()
-    assert "gitpass" not in await _play_choices(harness)
+    assert "gitpass" not in await play_choices(harness)
 
-    installed = await _owner_admin(
+    installed = await owner_command(
         harness,
         f"strife/install {repo}",
         contains="Installed",
@@ -313,7 +215,7 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     assert "v1.0.0" in installed
     assert "strife/sync" in installed
 
-    state = _plugins_yaml(harness)
+    state = plugins_yaml(harness)
     assert "gitpass" in (state.get("installed") or {})
     installed_src = (state["installed"]["gitpass"] or {}).get("source")
     assert installed_src is not None
@@ -324,7 +226,7 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     assert games["games"]["gitpass"]["enabled"] is True
     assert (harness.plugins_dir / "gitpass" / "plugin.toml").is_file()
 
-    choices = await _play_choices(harness)
+    choices = await play_choices(harness)
     assert "gitpass" in choices
     match_id = await _play_pass_to_win(harness, "gitpass")
     finished = await harness.match_row(match_id=match_id)
@@ -332,7 +234,7 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     assert finished["status"] == "completed"
 
     _bump_plugin_version(repo, "1.0.1")
-    updated = await _owner_admin(
+    updated = await owner_command(
         harness,
         "strife/update gitpass",
         contains="Updated",
@@ -347,18 +249,18 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
     assert kept == 1
 
     await harness.restart()
-    assert "gitpass" in await _play_choices(harness)
-    listing = await _owner_admin(harness, "strife/plugins", contains="gitpass")
+    assert "gitpass" in await play_choices(harness)
+    listing = await owner_command(harness, "strife/plugins", contains="gitpass")
     assert "v1.0.1" in listing
     assert "loaded" in listing
 
-    warn = await _owner_admin(
+    warn = await owner_command(
         harness,
         "strife/uninstall gitpass",
         contains="deletes all matches",
     )
     assert "strife/uninstall gitpass confirm" in warn
-    assert "gitpass" in await _play_choices(harness)
+    assert "gitpass" in await play_choices(harness)
     assert (
         await harness.db.fetchval(
             "SELECT count(*) FROM matches WHERE game_key = 'gitpass'"
@@ -366,7 +268,7 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
         == 1
     )
 
-    gone = await _owner_admin(
+    gone = await owner_command(
         harness,
         "strife/uninstall gitpass confirm",
         contains="Uninstalled",
@@ -385,9 +287,9 @@ async def test_install_update_uninstall_local_git_and_restart(boot, tmp_path) ->
         )
         == 0
     )
-    assert "gitpass" not in await _play_choices(harness)
+    assert "gitpass" not in await play_choices(harness)
     assert not (harness.plugins_dir / "gitpass").exists()
-    state = _plugins_yaml(harness)
+    state = plugins_yaml(harness)
     assert "gitpass" not in (state.get("installed") or {})
 
     refused = await harness.alice.slash("play", game="gitpass")
@@ -423,7 +325,7 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
     lobby = _join_lobby(harness)
     lobby_id = int(lobby["id"])
 
-    warn = await _owner_admin(
+    warn = await owner_command(
         harness,
         "strife/uninstall tictactoe",
         contains="deletes all matches",
@@ -438,10 +340,10 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
         b.source == "join" and not b.disabled
         for b in buttons(harness.discord.get_message(lobby_id) or {})
     )
-    assert "tictactoe" in await _play_choices(harness)
-    assert "tictactoe" not in (_plugins_yaml(harness).get("removed") or [])
+    assert "tictactoe" in await play_choices(harness)
+    assert "tictactoe" not in (plugins_yaml(harness).get("removed") or [])
 
-    reply = await _owner_admin(
+    reply = await owner_command(
         harness,
         "strife/uninstall tictactoe confirm",
         contains="Uninstalled",
@@ -470,8 +372,8 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
         )
         == 0
     )
-    assert "tictactoe" in (_plugins_yaml(harness).get("removed") or [])
-    assert "tictactoe" not in await _play_choices(harness)
+    assert "tictactoe" in (plugins_yaml(harness).get("removed") or [])
+    assert "tictactoe" not in await play_choices(harness)
 
     board_now = harness.discord.get_message(board_id)
     tiles_now = [
@@ -504,14 +406,14 @@ async def test_uninstall_closes_live_lobby_and_match(harness: BotHarness) -> Non
 
 async def test_reuninstall_wipes_leftover_history(harness: BotHarness) -> None:
     """A second uninstall of an already-removed plugin deletes leftover matches/stats."""
-    first = await _owner_admin(
+    first = await owner_command(
         harness,
         "strife/uninstall tictactoe confirm",
         contains="Uninstalled",
         timeout=12.0,
     )
     assert "Deleted 0 match" in first or "0 match(es)" in first
-    assert "tictactoe" in (_plugins_yaml(harness).get("removed") or [])
+    assert "tictactoe" in (plugins_yaml(harness).get("removed") or [])
 
     await harness.db.execute(
         "INSERT INTO guilds (guild_id) VALUES ($1) ON CONFLICT (guild_id) DO NOTHING",
@@ -561,7 +463,7 @@ async def test_reuninstall_wipes_leftover_history(harness: BotHarness) -> None:
         == 1
     )
 
-    wiped = await _owner_admin(
+    wiped = await owner_command(
         harness,
         "strife/uninstall tictactoe confirm",
         contains="Wiped leftover history",
@@ -595,7 +497,7 @@ async def test_disabled_game_not_offered_by_play(harness: BotHarness) -> None:
     )
     assert data["games"]["test"]["enabled"] is False
 
-    choices = await _play_choices(harness)
+    choices = await play_choices(harness)
     assert "test" not in choices
     assert "tictactoe" in choices
 
@@ -619,7 +521,7 @@ async def test_strife_sync_replies_when_sync_on_start_false(
 ) -> None:
     """With sync_on_start=False, strife/sync still upserts commands and reports the count."""
     assert harness.bot.settings.sync_on_start is False
-    reply = await _owner_admin(harness, "strife/sync", contains="Globally synced")
+    reply = await owner_command(harness, "strife/sync", contains="Globally synced")
     assert "command" in reply.lower()
     count = int(reply.split("Globally synced", 1)[1].split("command", 1)[0].strip())
     assert count >= 2, reply

@@ -24,22 +24,22 @@ from tests.harness.driver import (
     open_settings_tab,
     start_match,
 )
+from tests.harness.planting import clone_match, nth_code
 from tests.harness.render import (
     buttons,
     find_board,
+    find_button,
     find_message,
+    modal_fields,
     refresh_message,
     selects,
     text,
-    walk_components,
 )
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN_MOVES = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
-_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-
 _PASS_TOML = """\
 key = "passgame"
 version = "1.0.0"
@@ -454,50 +454,6 @@ def _plugin_games(*keys: str) -> dict[str, dict]:
     return {key: {"enabled": True} for key in keys}
 
 
-def _nth_code(index: int) -> str:
-    n = index
-    chars: list[str] = []
-    for _ in range(6):
-        chars.append(_ALPHABET[n % 32])
-        n //= 32
-    return "".join(reversed(chars))
-
-
-def _modal_fields(modal: dict, value: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for item in walk_components(modal.get("components") or []):
-        if int(item.get("type") or 0) == 4 and item.get("custom_id"):
-            fields[str(item["custom_id"])] = value
-    if not fields:
-        raise AssertionError(f"modal has no text inputs: {modal}")
-    return fields
-
-
-def _button(message: dict, *, source: str):
-    for button in buttons(message):
-        if button.source == source:
-            return button
-    raise AssertionError(
-        f"no button source={source!r} "
-        f"available={[(b.source, b.label) for b in buttons(message)]}"
-    )
-
-
-def _leave_guild(harness: BotHarness, user_id: int) -> None:
-    """Gateway GUILD_MEMBER_REMOVE plus store cleanup (local helper)."""
-    fake = harness.discord
-    gid = harness.guild_id
-    user = fake.users[user_id]
-    fake.members.pop((gid, user_id), None)
-    guild = fake.guilds[gid]
-    if user_id in guild.member_ids:
-        guild.member_ids.remove(user_id)
-    if fake.bot is not None:
-        fake.bot._connection.parse_guild_member_remove(
-            {"guild_id": str(gid), "user": user.payload()}
-        )
-
-
 def _assert_shows(harness: BotHarness, blob: str, key: str, **fmt: object) -> None:
     assert harness.shows(blob, key, **fmt), f"missing {key!r} in:\n{blob}"
 
@@ -570,55 +526,6 @@ async def _finish_pass(
     return row
 
 
-async def _clone_match(harness: BotHarness, src_id: int, code: str) -> int:
-    new_id = await harness.db.fetchval(
-        """
-        INSERT INTO matches (
-            code, game_key, guild_id, thread_id, seed, settings, status, outcome,
-            total_turns, created_at, started_at, ended_at, log_format, game_version,
-            game_build, board_message_id, header_message_id, lobby_channel_id,
-            lobby_message_id, turn_timeout_seconds, turn_timeout_max_strikes,
-            turn_timeout_consequence, lobby_private, lobby_creator_id
-        )
-        SELECT $2, game_key, guild_id, NULL, seed, settings, status, outcome,
-            total_turns, created_at, started_at, ended_at, log_format, game_version,
-            game_build, NULL, NULL, lobby_channel_id, NULL, turn_timeout_seconds,
-            turn_timeout_max_strikes, turn_timeout_consequence, lobby_private,
-            lobby_creator_id
-        FROM matches WHERE id = $1
-        RETURNING id
-        """,
-        src_id,
-        code,
-    )
-    assert new_id is not None
-    await harness.db.execute(
-        """
-        INSERT INTO match_players (
-            match_id, seat_index, user_id, is_bot, bot_difficulty,
-            display_name, role_key, result
-        )
-        SELECT $2, seat_index, user_id, is_bot, bot_difficulty,
-            display_name, role_key, result
-        FROM match_players WHERE match_id = $1
-        """,
-        src_id,
-        new_id,
-    )
-    await harness.db.execute(
-        """
-        INSERT INTO moves (
-            match_id, turn_index, actor_seat, source, arguments, kind, created_at
-        )
-        SELECT $2, turn_index, actor_seat, source, arguments, kind, created_at
-        FROM moves WHERE match_id = $1
-        """,
-        src_id,
-        new_id,
-    )
-    return int(new_id)
-
-
 async def _open_replay(user: FakeUser, code: str, *, channel: int | None = None):
     return await user.slash(
         "strife",
@@ -638,10 +545,10 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
     src_id = int(finished["id"])
     orig_code = str(finished["code"])
 
-    diverge_code = _nth_code(1)
+    diverge_code = nth_code(1)
     if diverge_code == orig_code:
-        diverge_code = _nth_code(2)
-    diverge_id = await _clone_match(harness, src_id, diverge_code)
+        diverge_code = nth_code(2)
+    diverge_id = await clone_match(harness, src_id, diverge_code)
     await harness.db.execute(
         """
         INSERT INTO moves (match_id, turn_index, actor_seat, source, arguments, kind)
@@ -653,8 +560,8 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
     diverged = await _open_replay(harness.alice, diverge_code)
     _assert_shows(harness, diverged.text(), "common.replay_load_failed")
 
-    boom_code = _nth_code(3)
-    boom_id = await _clone_match(harness, src_id, boom_code)
+    boom_code = nth_code(3)
+    boom_id = await clone_match(harness, src_id, boom_code)
     await harness.db.execute(
         """
         UPDATE moves SET source = 'not_a_tile'
@@ -675,12 +582,12 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
     i = 100
     used = {orig_code, diverge_code, boom_code}
     while len(clones) < n_extra:
-        code = _nth_code(i)
+        code = nth_code(i)
         i += 1
         if code in used:
             continue
         used.add(code)
-        await _clone_match(harness, src_id, code)
+        await clone_match(harness, src_id, code)
         clones.append(code)
         cloned = await _open_replay(harness.alice, code)
         assert code in cloned.text()
@@ -696,7 +603,7 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
     live_view = (await _open_replay(harness.alice, clean_code)).view()
     await harness.alice.click(live_view, source="last")
     live_view = refresh_message(harness, live_view)
-    assert not _button(live_view, source="prev").disabled
+    assert not find_button(live_view, source="prev").disabled
     match_id = int(
         await harness.db.fetchval("SELECT id FROM matches WHERE code = $1", clean_code)
     )
@@ -714,10 +621,10 @@ async def test_replay_corrupt_diverge_eviction_and_stale_nav(boot, monkeypatch) 
     missing = await harness.alice.click(still, source="prev")
     _assert_shows(harness, missing.text(), "common.match_not_found")
 
-    old_code = _nth_code(4)
+    old_code = nth_code(4)
     if old_code in used:
-        old_code = _nth_code(5)
-    old_id = await _clone_match(harness, src_id, old_code)
+        old_code = nth_code(5)
+    old_id = await clone_match(harness, src_id, old_code)
     await harness.db.execute("UPDATE matches SET log_format = 0 WHERE id = $1", old_id)
     ancient = await _open_replay(harness.alice, old_code)
     _assert_shows(harness, ancient.text(), "common.replay_old_format")
@@ -734,8 +641,8 @@ async def test_replay_outcome_variants_three_players_and_duration(
     three = await _finish_pass(harness, joiners=[harness.bob, harness.carol])
     src = int(two["id"])
 
-    faction_code = _nth_code(500)
-    faction_id = await _clone_match(harness, src, faction_code)
+    faction_code = nth_code(500)
+    faction_id = await clone_match(harness, src, faction_code)
     await harness.db.execute(
         "UPDATE matches SET outcome = $2::jsonb WHERE id = $1",
         faction_id,
@@ -746,8 +653,8 @@ async def test_replay_outcome_variants_three_players_and_duration(
     _assert_shows(harness, blob, "match.winner", winner="town")
     assert faction_code in blob
 
-    seat_code = _nth_code(501)
-    seat_id = await _clone_match(harness, src, seat_code)
+    seat_code = nth_code(501)
+    seat_id = await clone_match(harness, src, seat_code)
     await harness.db.execute(
         "UPDATE matches SET outcome = $2::jsonb WHERE id = $1",
         seat_id,
@@ -756,8 +663,8 @@ async def test_replay_outcome_variants_three_players_and_duration(
     seat = await _open_replay(harness.alice, seat_code)
     _assert_shows(harness, text(seat.view()), "match.winner", winner="Seat 99")
 
-    draw_code = _nth_code(502)
-    draw_id = await _clone_match(harness, src, draw_code)
+    draw_code = nth_code(502)
+    draw_id = await clone_match(harness, src, draw_code)
     await harness.db.execute(
         "UPDATE matches SET outcome = $2::jsonb, status = 'completed' WHERE id = $1",
         draw_id,
@@ -766,8 +673,8 @@ async def test_replay_outcome_variants_three_players_and_duration(
     draw = await _open_replay(harness.alice, draw_code)
     _assert_shows(harness, text(draw.view()), "match.draw")
 
-    ab_code = _nth_code(503)
-    ab_id = await _clone_match(harness, src, ab_code)
+    ab_code = nth_code(503)
+    ab_id = await clone_match(harness, src, ab_code)
     await harness.db.execute(
         """
         UPDATE matches
@@ -794,14 +701,14 @@ async def test_replay_outcome_variants_three_players_and_duration(
     )
 
     opened = (await _open_replay(harness.alice, three["code"])).view()
-    assert _button(opened, source="first").disabled
+    assert find_button(opened, source="first").disabled
     await harness.alice.click(opened, source="next")
     jumped = refresh_message(harness, opened)
     jumped_blob = text(jumped)
     _assert_shows(harness, jumped_blob, "replay.action_label_detail")
     jump = await harness.alice.click(jumped, source="jump")
     assert jump.modal
-    await harness.alice.submit_modal(jump, **_modal_fields(jump.modal, "1"))
+    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "1"))
     after_jump = refresh_message(harness, jumped)
     assert three["code"] in text(after_jump)
 
@@ -850,15 +757,15 @@ async def test_replay_bot_takeover_and_timeout_removal_notices(boot) -> None:
     replay = await _open_replay(harness.alice, finished["code"])
     view = replay.view()
     blob = text(view)
-    while not _button(view, source="next").disabled:
+    while not find_button(view, source="next").disabled:
         await harness.alice.click(view, source="next")
         view = refresh_message(harness, view)
         blob = f"{blob}\n{text(view)}"
     assert finished["code"] in blob
     _assert_shows(harness, blob, "replay.notice_bot_takeover")
 
-    removal_code = _nth_code(530)
-    removal_id = await _clone_match(harness, int(finished["id"]), removal_code)
+    removal_code = nth_code(530)
+    removal_id = await clone_match(harness, int(finished["id"]), removal_code)
     first = await harness.db.fetchval(
         """
         SELECT MIN(turn_index) FROM moves
@@ -894,7 +801,7 @@ async def test_replay_bot_takeover_and_timeout_removal_notices(boot) -> None:
     freplay = await _open_replay(harness.alice, removal_code)
     fview = freplay.view()
     fblob = text(fview)
-    while not _button(fview, source="next").disabled:
+    while not find_button(fview, source="next").disabled:
         await harness.alice.click(fview, source="next")
         fview = refresh_message(harness, fview)
         fblob = f"{fblob}\n{text(fview)}"
@@ -1055,8 +962,8 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
         "UPDATE match_players SET role_key = 'town' WHERE match_id = $1",
         row["id"],
     )
-    abandoned_code = _nth_code(520)
-    abandoned_id = await _clone_match(harness, int(row["id"]), abandoned_code)
+    abandoned_code = nth_code(520)
+    abandoned_id = await clone_match(harness, int(row["id"]), abandoned_code)
     await harness.db.execute(
         """
         UPDATE matches
@@ -1149,7 +1056,7 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
     )
     jump = await harness.alice.click_custom_id(shown, jump_id)
     assert jump.modal
-    await harness.alice.submit_modal(jump, **_modal_fields(jump.modal, "1"))
+    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "1"))
     after = refresh_message(harness, shown)
     after_blob = text(after)
     assert "ghost" in after_blob.lower()
@@ -1213,19 +1120,19 @@ async def test_live_replay_include_live_and_profile_pagination_end(
     used = {str(finished["code"]), str(live["code"])}
     i = 600
     while len(extras) < 7:
-        code = _nth_code(i)
+        code = nth_code(i)
         i += 1
         if code in used:
             continue
         used.add(code)
-        await _clone_match(harness, int(finished["id"]), code)
+        await clone_match(harness, int(finished["id"]), code)
         extras.append(code)
     page = await harness.alice.slash("strife", subcommand="profile", page=99)
     view = page.view()
     blob = text(view)
-    assert _button(view, source="next").disabled
+    assert find_button(view, source="next").disabled
     assert any(code in blob for code in extras)
-    assert not _button(view, source="prev").disabled
+    assert not find_button(view, source="prev").disabled
 
     invalid = await harness.alice.slash("strife", subcommand="replay", match="!!!!!!")
     _assert_shows(harness, invalid.text(), "common.match_not_found")
@@ -1331,7 +1238,7 @@ async def test_autocomplete_member_fetch_fallback_and_option_value(
     assert str(ghost_id) in " ".join(str(c.get("value") or "") for c in unknown)
     assert "ghost" in unknown_blob.lower()
 
-    _leave_guild(harness, harness.carol.id)
+    harness.discord.member_leave(harness.guild_id, harness.carol.id)
     left = await harness.alice.autocomplete(
         "strife", focused="user", subcommand="lobby blacklist-remove", user=""
     )

@@ -14,6 +14,7 @@ from tests.harness.driver import click_tile, start_match
 from tests.harness.render import (
     buttons,
     find_board,
+    find_button,
     refresh_message,
     selects,
     text,
@@ -46,17 +47,6 @@ def _assert_no_traceback(*blobs: str) -> None:
     joined = "\n".join(blobs)
     for marker in _TRACE_MARKERS:
         assert marker not in joined, joined
-
-
-def _button(message: dict, *, source: str | None = None):
-    for button in buttons(message):
-        if source is not None and button.source != source:
-            continue
-        return button
-    raise AssertionError(
-        f"no button source={source!r} "
-        f"available={[(b.source, b.label) for b in buttons(message)]}"
-    )
 
 
 def _modal_value(modal: dict, value: str) -> dict[str, str]:
@@ -199,9 +189,9 @@ async def test_profile_self_and_other_records_paging_and_jump(
     assert alice_win["code"] in blob or bob_win["code"] in blob
     page1_codes = set(_match_codes(blob))
     assert page1_codes
-    next_btn = _button(shown, source="next")
+    next_btn = find_button(shown, source="next")
     assert not next_btn.disabled
-    assert _button(shown, source="prev").disabled
+    assert find_button(shown, source="prev").disabled
 
     await harness.alice.click(shown, custom_id=next_btn.custom_id)
     shown = refresh_message(harness, shown)
@@ -210,8 +200,8 @@ async def test_profile_self_and_other_records_paging_and_jump(
     page2_codes = set(_match_codes(page2))
     assert page2_codes
     assert page2_codes != page1_codes
-    assert _button(shown, source="next").disabled
-    assert not _button(shown, source="prev").disabled
+    assert find_button(shown, source="next").disabled
+    assert not find_button(shown, source="prev").disabled
 
     await harness.alice.click(shown, source="prev")
     shown = refresh_message(harness, shown)
@@ -254,10 +244,10 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     assert code in blob
     assert harness.game_name("tictactoe") in blob
     assert harness.shows(blob, "replay.action_label", current=1)
-    first = _button(view, source="first")
-    prev = _button(view, source="prev")
-    nxt = _button(view, source="next")
-    last = _button(view, source="last")
+    first = find_button(view, source="first")
+    prev = find_button(view, source="prev")
+    nxt = find_button(view, source="next")
+    last = find_button(view, source="last")
     assert first.disabled
     assert prev.disabled
     assert not nxt.disabled
@@ -266,8 +256,8 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     await harness.alice.click(view, source="next")
     view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=2)
-    assert not _button(view, source="first").disabled
-    assert not _button(view, source="prev").disabled
+    assert not find_button(view, source="first").disabled
+    assert not find_button(view, source="prev").disabled
 
     await harness.alice.click(view, source="last")
     view = refresh_message(harness, view)
@@ -275,15 +265,15 @@ async def test_replay_list_open_step_bounds_and_jump(harness: BotHarness) -> Non
     total = _action_progress(harness, last_blob)
     assert total is not None, last_blob
     assert total.group(1) == total.group(2)
-    assert _button(view, source="next").disabled
-    assert _button(view, source="last").disabled
-    assert not _button(view, source="first").disabled
+    assert find_button(view, source="next").disabled
+    assert find_button(view, source="last").disabled
+    assert not find_button(view, source="first").disabled
 
     await harness.alice.click(view, source="first")
     view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=1)
-    assert _button(view, source="first").disabled
-    assert _button(view, source="prev").disabled
+    assert find_button(view, source="first").disabled
+    assert find_button(view, source="prev").disabled
 
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal, "replay jump did not open a modal"
@@ -353,13 +343,13 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     first_page_names = [name for name in enabled_names if name in blob]
     assert first_page_names, blob
 
-    next_btn = _button(view, source="next")
+    next_btn = find_button(view, source="next")
     assert not next_btn.disabled
     await harness.alice.click(view, source="next")
     view = refresh_message(harness, view)
     page2 = text(view)
     assert page2 != blob
-    jump_btn = _button(view, source="jump")
+    jump_btn = find_button(view, source="jump")
     assert harness.shows(jump_btn.label or "", "catalog.page", page=2), jump_btn.label
     second_names = [name for name in enabled_names if name in page2]
     assert second_names
@@ -379,7 +369,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     assert last_names, page_last
     assert set(last_names) != set(first_page_names)
     assert harness.shows(
-        _button(view, source="jump").label or "",
+        find_button(view, source="jump").label or "",
         "catalog.page",
         page=last_page,
     )
@@ -424,13 +414,13 @@ async def test_about_versions_and_changelog_paging(harness: BotHarness) -> None:
     await harness.alice.click(view, source="bot")
     view = refresh_message(harness, view)
     bot_page = text(view)
-    nxt = _button(view, source="next")
+    nxt = find_button(view, source="next")
     assert not nxt.disabled, "bot changelog should span more than one page"
     await harness.alice.click(view, source="next")
     view = refresh_message(harness, view)
     bot_page2 = text(view)
     assert bot_page2 != bot_page
-    assert not _button(view, source="prev").disabled
+    assert not find_button(view, source="prev").disabled
     assert __version__ in f"{bot_page}\n{bot_page2}"
 
     await harness.alice.click(view, source="prev")

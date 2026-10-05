@@ -849,6 +849,20 @@ class FakeDiscord:
         """Drop a channel/thread from the store without a gateway event (deleted while down)."""
         self._delete_channel(int(channel_id), notify=False)
 
+    def member_leave(self, guild_id: int, user_id: int) -> None:
+        """A member left the guild: drop them from the store and feed GUILD_MEMBER_REMOVE."""
+        gid, uid = int(guild_id), int(user_id)
+        user = self.users[uid]
+        self.members.pop((gid, uid), None)
+        guild = self.guilds[gid]
+        if uid in guild.member_ids:
+            guild.member_ids.remove(uid)
+        bot = self.bot
+        if bot is not None and not bot.is_closed():
+            bot._connection.parse_guild_member_remove(
+                {"guild_id": str(gid), "user": user.payload()}
+            )
+
     def user_archive_thread(self, thread_id: int) -> None:
         """User archived a thread: set archived=True and feed THREAD_UPDATE."""
         channel = self.channels.get(int(thread_id))

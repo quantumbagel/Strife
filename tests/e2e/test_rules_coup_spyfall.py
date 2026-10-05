@@ -7,8 +7,23 @@ from typing import Any
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import start_match, wait_source, wait_spyfall_secrets
-from tests.harness.render import all_public_text, buttons, describe, selects, text
+from tests.harness.driver import (
+    forfeit,
+    live_game,
+    select_source,
+    start_match,
+    wait_finished,
+    wait_source,
+    wait_spyfall_secrets,
+)
+from tests.harness.render import (
+    all_public_text,
+    buttons,
+    describe,
+    enabled_select,
+    has_source,
+    text,
+)
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
@@ -58,16 +73,6 @@ def _other(users: list[FakeUser], user: FakeUser) -> FakeUser:
 
 def _others(users: list[FakeUser], user: FakeUser) -> list[FakeUser]:
     return [u for u in users if u.id != user.id]
-
-
-def _has_source(message: dict[str, Any], source: str, *, enabled: bool = True) -> bool:
-    for button in buttons(message):
-        if button.source == source:
-            return (not button.disabled) if enabled else True
-    for sel in selects(message):
-        if sel.source == source:
-            return (not sel.disabled) if enabled else True
-    return False
 
 
 def _board_dump(harness: BotHarness, thread_id: int) -> str:
@@ -125,37 +130,17 @@ async def _peek_all(
     return {user.id: await _peek_roles(user, board) for user in users}
 
 
-def _select_enabled(message: dict[str, Any], source: str):
-    for sel in selects(message):
-        if sel.source == source and not sel.disabled and sel.custom_id:
-            return sel
-    return None
-
-
-async def _select_source(
-    user: FakeUser, board: dict[str, Any], source: str, values: list[str]
-) -> dict[str, Any]:
-    payload = user.harness.discord.get_message(int(board["id"])) or board
-    sel = _select_enabled(payload, source)
-    if sel is None:
-        raise AssertionError(
-            f"no enabled select source={source!r}:\n{describe(payload)}"
-        )
-    await user.select(payload, values, custom_id=sel.custom_id)
-    return user.harness.discord.get_message(int(board["id"])) or payload
-
-
 async def _submit_action(
     user: FakeUser,
     board: dict[str, Any],
     action: str,
     target_seat: int | None = None,
 ) -> dict[str, Any]:
-    payload = await _select_source(user, board, "action", [action])
+    payload = await select_source(user, board, "action", [action])
     if target_seat is not None:
         payload = user.harness.discord.get_message(int(payload["id"])) or payload
-        if _select_enabled(payload, "target") is not None:
-            payload = await _select_source(user, payload, "target", [str(target_seat)])
+        if enabled_select(payload, "target") is not None:
+            payload = await select_source(user, payload, "target", [str(target_seat)])
     payload = user.harness.discord.get_message(int(payload["id"])) or payload
     await user.click(payload, source="submit_action")
     return user.harness.discord.get_message(int(payload["id"])) or payload
@@ -177,32 +162,14 @@ async def _respond_window(
         row = await user.harness.match_row(thread_id=int(payload["channel_id"]))
         if row is None or row["status"] != "live":
             return
-        if user.id in blockers and _has_source(payload, blockers[user.id]):
+        if user.id in blockers and has_source(payload, blockers[user.id]):
             await user.click(payload, source=blockers[user.id])
             continue
-        if user.id in challengers and _has_source(payload, "challenge"):
+        if user.id in challengers and has_source(payload, "challenge"):
             await user.click(payload, source="challenge")
             continue
-        if _has_source(payload, "pass"):
+        if has_source(payload, "pass"):
             await user.click(payload, source="pass")
-
-
-async def _forfeit(user: FakeUser, thread_id: int) -> str:
-    result = await user.slash("strife", subcommand="forfeit", channel=thread_id)
-    return result.text()
-
-
-async def _wait_finished(
-    harness: BotHarness, match_id: int, *, timeout: float = 20.0
-) -> Any:
-    async def _done() -> bool:
-        row = await harness.match_row(match_id=match_id)
-        return row is not None and row["status"] != "live"
-
-    await harness.wait_for(_done, timeout=timeout, message="match stayed live")
-    row = await harness.match_row(match_id=match_id)
-    assert row is not None
-    return row
 
 
 async def _forfeit_until_done(
@@ -219,7 +186,7 @@ async def _forfeit_until_done(
     try:
         board = await _match_board(harness, thread_id)
         actor = _actor_user(harness, board, users)
-        await _forfeit(actor, thread_id)
+        await forfeit(actor, thread_id)
     except AssertionError:
         pass
     row = await harness.match_row(match_id=match_id)
@@ -230,13 +197,13 @@ async def _forfeit_until_done(
         if loc is None:
             continue
         try:
-            await _forfeit(user, thread_id)
+            await forfeit(user, thread_id)
         except AssertionError:
             continue
         row = await harness.match_row(match_id=match_id)
         if row is not None and row["status"] != "live":
             return row
-    return await _wait_finished(harness, match_id, timeout=timeout)
+    return await wait_finished(harness, match_id, timeout=timeout)
 
 
 async def _step_replay(user: FakeUser, view: dict[str, Any]) -> dict[str, Any]:
@@ -285,13 +252,6 @@ async def _start_spyfall(
     return thread, board, row
 
 
-def _game(harness: BotHarness, thread_id: int):
-    session = harness.bot.sessions.get_game(int(thread_id))
-    if session is None:
-        raise AssertionError(f"no live session for thread {thread_id}")
-    return session.game
-
-
 def _seat_user(seats: dict[int, int], users: list[FakeUser], seat: int) -> FakeUser:
     for user in users:
         if seats.get(user.id) == seat:
@@ -301,7 +261,7 @@ def _seat_user(seats: dict[int, int], users: list[FakeUser], seat: int) -> FakeU
 
 async def _lose_card(user: FakeUser, board: dict[str, Any], *, index: int = 0) -> None:
     payload = user.harness.discord.get_message(int(board["id"])) or board
-    if not _has_source(payload, "lose_influence_open"):
+    if not has_source(payload, "lose_influence_open"):
         return
     before = len(user.ephemerals())
     await user.click(payload, source="lose_influence_open")
@@ -310,7 +270,7 @@ async def _lose_card(user: FakeUser, board: dict[str, Any], *, index: int = 0) -
         message="lose-influence query never opened",
     )
     ephemeral = user.ephemerals()[-1]
-    sel = _select_enabled(ephemeral, "lose_influence_select")
+    sel = enabled_select(ephemeral, "lose_influence_select")
     if sel is None:
         raise AssertionError(f"no lose_influence_select:\n{describe(ephemeral)}")
     value = sel.options[index][1] if index < len(sel.options) else sel.options[0][1]
@@ -332,12 +292,12 @@ async def _farm_coup_coins(
             return payload
         payload = await wait_source(harness, thread_id, "submit_action")
         actor = _actor_user(harness, payload, users)
-        game = _game(harness, thread_id)
+        game = live_game(harness, thread_id)
         if game.coins[seats[actor.id]] >= min_coins:
             return payload
         await _submit_action(actor, payload, "tax")
         payload = await wait_source(harness, thread_id, "challenge", "submit_action")
-        if _has_source(payload, "challenge"):
+        if has_source(payload, "challenge"):
             await _respond_window(users, payload, actor)
             payload = await wait_source(
                 harness,
@@ -345,8 +305,8 @@ async def _farm_coup_coins(
                 "lose_influence_open",
                 "submit_action",
             )
-            if _has_source(payload, "lose_influence_open"):
-                loser_id = _game(harness, thread_id).current_loser
+            if has_source(payload, "lose_influence_open"):
+                loser_id = live_game(harness, thread_id).current_loser
                 if loser_id is not None:
                     await _lose_card(_seat_user(seats, users, loser_id), payload)
     return await _match_board(harness, thread_id)
@@ -363,7 +323,7 @@ async def _keep_exchange(
         message="exchange query never opened",
     )
     ephemeral = user.ephemerals()[-1]
-    sel = _select_enabled(ephemeral, "keep")
+    sel = enabled_select(ephemeral, "keep")
     if sel is None:
         raise AssertionError(f"no keep select:\n{describe(ephemeral)}")
     n = count if count is not None else sel.min_values
@@ -386,12 +346,12 @@ async def test_coup_income_and_foreign_aid_unblocked_then_duke_block(
     match_id = int(row["id"])
     seats = await harness.player_seats(match_id)
     actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     before = game.coins[seats[actor.id]]
 
     await _submit_action(actor, board, "income")
     board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == before + 1
     assert any(
         m["source"] == "action_declare"
@@ -405,7 +365,7 @@ async def test_coup_income_and_foreign_aid_unblocked_then_duke_block(
     board = await wait_source(harness, thread.id, "block_duke", "pass")
     await _respond_window(users, board, actor)
     board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == before + 2
 
     actor = _actor_user(harness, board, users)
@@ -415,10 +375,10 @@ async def test_coup_income_and_foreign_aid_unblocked_then_duke_block(
     board = await wait_source(harness, thread.id, "block_duke")
     await _respond_window(users, board, actor, block=(blocker, "block_duke"))
     board = await wait_source(harness, thread.id, "challenge", "submit_action")
-    if _has_source(board, "challenge"):
+    if has_source(board, "challenge"):
         await _respond_window(users, board, blocker)
         board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == before
     assert any(
         m["source"] == "block_declare"
@@ -453,7 +413,7 @@ async def test_coup_duke_block_challenge_truthful(harness: BotHarness) -> None:
         )
         blob = all_public_text(harness, thread.id)
         assert "proved" in blob.lower()
-        if _has_source(board, "lose_influence_open"):
+        if has_source(board, "lose_influence_open"):
             await _lose_card(actor, board)
         live = await harness.match_row(match_id=match_id)
         assert live is not None
@@ -473,7 +433,7 @@ async def test_coup_duke_block_challenge_bluff(harness: BotHarness) -> None:
         if "duke" in hands[blocker.id]:
             await _forfeit_until_done(harness, thread.id, users, match_id)
             continue
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         before = game.coins[seats[actor.id]]
         await _submit_action(actor, board, "foreign_aid")
         board = await wait_source(harness, thread.id, "block_duke")
@@ -485,10 +445,10 @@ async def test_coup_duke_block_challenge_bluff(harness: BotHarness) -> None:
         )
         blob = all_public_text(harness, thread.id)
         assert "lied" in blob.lower()
-        if _has_source(board, "lose_influence_open"):
+        if has_source(board, "lose_influence_open"):
             await _lose_card(blocker, board)
         board = await wait_source(harness, thread.id, "submit_action")
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         if seats[actor.id] in game.alive:
             assert game.coins[seats[actor.id]] == before + 2
         live = await harness.match_row(match_id=match_id)
@@ -524,7 +484,7 @@ async def test_coup_tax_challenge_truthful_and_bluff(harness: BotHarness) -> Non
             assert "lied" in blob.lower()
             seen_lied = True
             loser = actor
-        if _has_source(board, "lose_influence_open"):
+        if has_source(board, "lose_influence_open"):
             await _lose_card(loser, board)
             board = await wait_source(harness, thread.id, "submit_action")
         live = await harness.match_row(match_id=match_id)
@@ -547,7 +507,7 @@ async def test_coup_steal_captain_ambassador_blocks_and_challenge(
 
     actor = _actor_user(harness, board, users)
     target = _other(users, actor)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     actor_before = game.coins[seats[actor.id]]
     target_before = game.coins[seats[target.id]]
     await _submit_action(actor, board, "steal", target_seat=seats[target.id])
@@ -557,9 +517,9 @@ async def test_coup_steal_captain_ambassador_blocks_and_challenge(
     await _respond_window(users, board, actor, block=(target, "block_captain"))
     board = await wait_source(harness, thread.id, "challenge", "submit_action")
     await _respond_window(users, board, target)
-    if not _has_source(board, "submit_action"):
+    if not has_source(board, "submit_action"):
         board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == actor_before
     assert game.coins[seats[target.id]] == target_before
 
@@ -573,9 +533,9 @@ async def test_coup_steal_captain_ambassador_blocks_and_challenge(
     await _respond_window(users, board, actor, block=(target, "block_ambassador"))
     board = await wait_source(harness, thread.id, "challenge", "submit_action")
     await _respond_window(users, board, target)
-    if not _has_source(board, "submit_action"):
+    if not has_source(board, "submit_action"):
         board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == actor_before
 
     hands = await _peek_all(users, board)
@@ -606,7 +566,7 @@ async def test_coup_steal_captain_ambassador_blocks_and_challenge(
             and (m["arguments"] or {}).get("challenged") == seats[actor.id]
             for m in moves
         )
-    if _has_source(board, "lose_influence_open"):
+    if has_source(board, "lose_influence_open"):
         loser = challenger if had_captain else actor
         await _lose_card(loser, board)
     live = await harness.match_row(match_id=match_id)
@@ -630,7 +590,7 @@ async def test_coup_assassinate_contessa_block_challenge_and_refund(
             continue
         actor = _actor_user(harness, board, users)
         target = _other(users, actor)
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         if game.coins[seats[actor.id]] < 3:
             await _forfeit_until_done(harness, thread.id, users, match_id)
             continue
@@ -654,8 +614,8 @@ async def test_coup_assassinate_contessa_block_challenge_and_refund(
             )
             blob = all_public_text(harness, thread.id)
             assert "proved" in blob.lower()
-            if _has_source(board, "lose_influence_open"):
-                loser_seat = _game(harness, thread.id).current_loser
+            if has_source(board, "lose_influence_open"):
+                loser_seat = live_game(harness, thread.id).current_loser
                 if loser_seat is not None:
                     await _lose_card(_seat_user(seats, users, loser_seat), board)
             saw_contessa = True
@@ -671,7 +631,7 @@ async def test_coup_assassinate_contessa_block_challenge_and_refund(
             assert "lied" in blob.lower()
             await _lose_card(actor, board)
             board = await wait_source(harness, thread.id, "submit_action")
-            game = _game(harness, thread.id)
+            game = live_game(harness, thread.id)
             assert seats[actor.id] in game.alive
             assert game.coins[seats[actor.id]] == coins_before
             saw_refund = True
@@ -701,7 +661,7 @@ async def test_coup_assassinate_unblocked_removes_influence(
     assert live is not None and live["status"] == "live"
     actor = _actor_user(harness, board, users)
     target = _other(users, actor)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] >= 3
     target_cards_before = len(game.hands[seats[target.id]])
     await _submit_action(actor, board, "assassinate", target_seat=seats[target.id])
@@ -712,13 +672,13 @@ async def test_coup_assassinate_unblocked_removes_influence(
     board = await wait_source(
         harness, thread.id, "lose_influence_open", "submit_action"
     )
-    if _has_source(board, "lose_influence_open"):
+    if has_source(board, "lose_influence_open"):
         await _lose_card(target, board)
     live = await harness.match_row(match_id=match_id)
     public = all_public_text(harness, thread.id).lower()
     assert "assassin" in public
     if live is not None and live["status"] == "live":
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         assert len(game.hands[seats[target.id]]) < target_cards_before
     else:
         results = await harness.player_results(match_id)
@@ -745,7 +705,7 @@ async def test_coup_exchange_keep_and_empty_keep_fallback(harness: BotHarness) -
     assert "card exchange is not available" in text(wrong.ephemerals()[-1]).lower()
 
     actor_seat = (await harness.player_seats(match_id))[actor.id]
-    original_hand = list(_game(harness, thread.id).hands[actor_seat])
+    original_hand = list(live_game(harness, thread.id).hands[actor_seat])
 
     before_ephem = len(actor.ephemerals())
     await actor.click(board, source="exchange_open")
@@ -775,7 +735,7 @@ async def test_coup_exchange_keep_and_empty_keep_fallback(harness: BotHarness) -
     assert list((resolves[-1]["arguments"] or {}).get("keep") or []) == original_hand
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert list(game.hands[actor_seat]) == original_hand
 
 
@@ -799,26 +759,26 @@ async def test_coup_forced_coup_on_timeout_and_replay(boot) -> None:
             break
         board = await wait_source(harness, thread.id, "submit_action")
         actor = _actor_user(harness, board, users)
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         if game.coins[seats[actor.id]] >= 10:
             break
         await _submit_action(actor, board, "tax")
         board = await wait_source(harness, thread.id, "challenge", "submit_action")
-        if _has_source(board, "challenge"):
+        if has_source(board, "challenge"):
             await _respond_window(users, board, actor)
             board = await wait_source(
                 harness, thread.id, "lose_influence_open", "submit_action"
             )
-            if _has_source(board, "lose_influence_open"):
-                loser_seat = _game(harness, thread.id).current_loser
+            if has_source(board, "lose_influence_open"):
+                loser_seat = live_game(harness, thread.id).current_loser
                 if loser_seat is not None:
                     await _lose_card(_seat_user(seats, users, loser_seat), board)
 
     board = await wait_source(harness, thread.id, "submit_action")
     actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] >= 10
-    action_sel = _select_enabled(board, "action")
+    action_sel = enabled_select(board, "action")
     assert action_sel is not None
     assert [value for _label, value in action_sel.options] == ["coup"]
     target = _other(users, actor)
@@ -828,8 +788,8 @@ async def test_coup_forced_coup_on_timeout_and_replay(boot) -> None:
     )
     blob = all_public_text(harness, thread.id)
     assert "coup" in blob.lower()
-    if _has_source(board, "lose_influence_open"):
-        loser_seat = _game(harness, thread.id).current_loser
+    if has_source(board, "lose_influence_open"):
+        loser_seat = live_game(harness, thread.id).current_loser
         if loser_seat is not None:
             await _lose_card(_seat_user(seats, users, loser_seat), board)
 
@@ -868,7 +828,7 @@ async def test_coup_turn_timeout_skips_and_takes_a_coin(boot) -> None:
     match_id = int(row["id"])
     seats = await harness.player_seats(match_id)
     actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     before = game.coins[seats[actor.id]]
     assert before > 0
 
@@ -888,7 +848,7 @@ async def test_coup_turn_timeout_skips_and_takes_a_coin(boot) -> None:
         return nxt.id != actor.id
 
     await harness.wait_for(_advanced, timeout=36.0, message="turn skip never advanced")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins[seats[actor.id]] == before - 1
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -910,19 +870,19 @@ async def test_coup_challenge_window_timeout_lets_tax_through(boot) -> None:
     match_id = int(row["id"])
     seats = await harness.player_seats(match_id)
     actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     before = game.coins[seats[actor.id]]
     await _submit_action(actor, board, "tax")
     await wait_source(harness, thread.id, "challenge")
 
     async def _resolved() -> bool:
         payload = await _match_board(harness, thread.id)
-        return _has_source(payload, "submit_action")
+        return has_source(payload, "submit_action")
 
     await harness.wait_for(
         _resolved, timeout=14.0, message="challenge timeout never closed"
     )
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     if seats[actor.id] in game.alive:
         assert game.coins[seats[actor.id]] == before + 3
     live = await harness.match_row(match_id=match_id)
@@ -937,20 +897,20 @@ async def test_coup_submit_without_action_or_target_and_query_guards(
     match_id = int(row["id"])
     seats = await harness.player_seats(match_id)
     actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     coins_before = dict(game.coins)
     await actor.click(board, source="submit_action")
     board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.coins == coins_before
     assert game.current == seats[actor.id]
 
-    payload = await _select_source(actor, board, "action", ["steal"])
+    payload = await select_source(actor, board, "action", ["steal"])
     payload = actor.harness.discord.get_message(int(payload["id"])) or payload
     await actor.click(payload, source="submit_action")
     board = await wait_source(harness, thread.id, "submit_action")
-    assert not _has_source(board, "challenge")
-    game = _game(harness, thread.id)
+    assert not has_source(board, "challenge")
+    game = live_game(harness, thread.id)
     assert game.coins == coins_before
     assert game.current == seats[actor.id]
     await _submit_action(actor, board, "income")
@@ -960,7 +920,7 @@ async def test_coup_submit_without_action_or_target_and_query_guards(
     assert harness.shows(eve.text(), "errors.not_a_player")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    assert seats[actor.id] in _game(harness, thread.id).alive
+    assert seats[actor.id] in live_game(harness, thread.id).alive
 
 
 async def test_coup_lose_influence_choice_elimination_and_empty_peek(
@@ -977,7 +937,7 @@ async def test_coup_lose_influence_choice_elimination_and_empty_peek(
         live = await harness.match_row(match_id=match_id)
         if live is None or live["status"] != "live":
             break
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         dead = [u for u in users if seats[u.id] not in game.alive]
         if dead:
             eliminated = dead[0]
@@ -989,12 +949,12 @@ async def test_coup_lose_influence_choice_elimination_and_empty_peek(
             "lose_influence_open",
             timeout=10.0,
         )
-        game = _game(harness, thread.id)
+        game = live_game(harness, thread.id)
         dead = [u for u in users if seats[u.id] not in game.alive]
         if dead:
             eliminated = dead[0]
             break
-        if _has_source(board, "lose_influence_open"):
+        if has_source(board, "lose_influence_open"):
             loser_seat = game.current_loser
             if loser_seat is None:
                 break
@@ -1019,7 +979,7 @@ async def test_coup_lose_influence_choice_elimination_and_empty_peek(
         board = await wait_source(
             harness, thread.id, "challenge", "lose_influence_open", "submit_action"
         )
-        if _has_source(board, "challenge"):
+        if has_source(board, "challenge"):
             await _respond_window(
                 users, board, actor, challenge=_others(users, actor)[0]
             )
@@ -1033,7 +993,7 @@ async def test_coup_lose_influence_choice_elimination_and_empty_peek(
     assert "no active" in blob or "cards" in blob
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    forfeit_blob = await _forfeit(eliminated, thread.id)
+    forfeit_blob = await forfeit(eliminated, thread.id)
     assert harness.shows(forfeit_blob, "match.forfeited")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -1052,9 +1012,9 @@ async def test_coup_forfeit_mid_steal_still_resolves(harness: BotHarness) -> Non
     target = _other(users, actor)
     await _submit_action(actor, board, "steal")
     await wait_source(harness, thread.id, "challenge")
-    blob = await _forfeit(target, thread.id)
+    blob = await forfeit(target, thread.id)
     assert harness.shows(blob, "match.forfeited")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[actor.id] == "win"
@@ -1084,8 +1044,8 @@ async def test_coup_double_challenge_lowest_seat_wins(harness: BotHarness) -> No
     board = await wait_source(
         harness, thread.id, "lose_influence_open", "submit_action"
     )
-    game = _game(harness, thread.id)
-    if _has_source(board, "lose_influence_open"):
+    game = live_game(harness, thread.id)
+    if has_source(board, "lose_influence_open"):
         loser_seat = game.current_loser
         assert loser_seat is not None
         if had_duke:
@@ -1095,7 +1055,7 @@ async def test_coup_double_challenge_lowest_seat_wins(harness: BotHarness) -> No
         await _lose_card(_seat_user(seats, users, loser_seat), board)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    assert len(_game(harness, thread.id).alive) >= 2
+    assert len(live_game(harness, thread.id).alive) >= 2
 
 
 # ---------------------------------------------------------------------------
@@ -1123,10 +1083,10 @@ async def test_spyfall_spy_guesses_location_correctly_and_replay(
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     board = await _match_board(harness, thread.id)
-    await _select_source(spy, board, "location", [location])
+    await select_source(spy, board, "location", [location])
     board = harness.discord.get_message(int(board["id"])) or board
     await spy.click(board, source="guess_location")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "win"
@@ -1157,10 +1117,10 @@ async def test_spyfall_spy_guesses_wrong_villagers_win(harness: BotHarness) -> N
     board = await _match_board(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    await _select_source(spy, board, "location", [wrong])
+    await select_source(spy, board, "location", [wrong])
     board = harness.discord.get_message(int(board["id"])) or board
     await spy.click(board, source="guess_location")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "loss"
@@ -1180,7 +1140,7 @@ async def test_spyfall_unanimous_guilty_on_spy_villagers_win(
     seats = await harness.player_seats(match_id)
     spy, _location = await wait_spyfall_secrets(harness, users)
     accuser = _others(users, spy)[0]
-    await _select_source(accuser, board, "target", [str(seats[spy.id])])
+    await select_source(accuser, board, "target", [str(seats[spy.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "vote_guilty")
@@ -1194,7 +1154,7 @@ async def test_spyfall_unanimous_guilty_on_spy_villagers_win(
     for voter in _others(users, spy):
         payload = harness.discord.get_message(int(board["id"])) or board
         await voter.click(payload, source="vote_guilty")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "loss"
@@ -1232,14 +1192,14 @@ async def test_spyfall_unanimous_guilty_on_innocent_spy_wins(
     spy, _location = await wait_spyfall_secrets(harness, users)
     accused = _others(users, spy)[0]
     accuser = spy if spy.id != accused.id else _others(users, accused)[0]
-    await _select_source(accuser, board, "target", [str(seats[accused.id])])
+    await select_source(accuser, board, "target", [str(seats[accused.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "vote_guilty")
     for voter in _others(users, accused):
         payload = harness.discord.get_message(int(board["id"])) or board
         await voter.click(payload, source="vote_guilty")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "win"
@@ -1261,7 +1221,7 @@ async def test_spyfall_failed_vote_blocks_second_accusation_from_same_player(
     _spy, _location = await wait_spyfall_secrets(harness, users)
     accuser = users[0]
     accused = _other(users, accuser)
-    await _select_source(accuser, board, "target", [str(seats[accused.id])])
+    await select_source(accuser, board, "target", [str(seats[accused.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "vote_innocent")
@@ -1274,20 +1234,20 @@ async def test_spyfall_failed_vote_blocks_second_accusation_from_same_player(
     board = await wait_source(harness, thread.id, "accuse")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.accused_player is None
     before_turn = game.turn
     other_target = next(u for u in users if u.id not in {accuser.id, accused.id})
-    await _select_source(accuser, board, "target", [str(seats[other_target.id])])
+    await select_source(accuser, board, "target", [str(seats[other_target.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "accuse", "vote_guilty")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.accused_player is None
     assert game.turn == before_turn
-    assert _has_source(board, "accuse")
+    assert has_source(board, "accuse")
     blob = all_public_text(harness, thread.id).lower()
     assert "failed" in blob or "guilty" in blob
 
@@ -1295,20 +1255,20 @@ async def test_spyfall_failed_vote_blocks_second_accusation_from_same_player(
 async def test_spyfall_pass_advances_round(harness: BotHarness) -> None:
     users = _humans(harness.alice, harness.bob, harness.carol)
     thread, board, _row = await _start_spyfall(harness, [harness.bob, harness.carol])
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     before = game.turn
     for user in users:
         payload = harness.discord.get_message(int(board["id"])) or board
         live = await harness.match_row(thread_id=thread.id)
         if live is None or live["status"] != "live":
             break
-        if _has_source(payload, "pass"):
+        if has_source(payload, "pass"):
             try:
                 await user.click(payload, source="pass")
             except AssertionError:
                 continue
     await harness.wait_for(
-        lambda: _game(harness, thread.id).turn == before + 1,
+        lambda: live_game(harness, thread.id).turn == before + 1,
         timeout=8.0,
         message="pass round never advanced turn",
     )
@@ -1329,7 +1289,7 @@ async def test_spyfall_discussion_timeouts_award_spy(boot) -> None:
     thread, _board, row = await _start_spyfall(harness, [harness.bob, harness.carol])
     match_id = int(row["id"])
     spy, location = await wait_spyfall_secrets(harness, users)
-    finished = await _wait_finished(harness, match_id, timeout=20.0)
+    finished = await wait_finished(harness, match_id, timeout=20.0)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "win"
@@ -1345,9 +1305,9 @@ async def test_spyfall_spy_forfeit_villagers_win(harness: BotHarness) -> None:
     thread, _board, row = await _start_spyfall(harness, [harness.bob, harness.carol])
     match_id = int(row["id"])
     spy, _location = await wait_spyfall_secrets(harness, users)
-    blob = await _forfeit(spy, thread.id)
+    blob = await forfeit(spy, thread.id)
     assert harness.shows(blob, "match.forfeited")
-    finished = await _wait_finished(harness, match_id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "loss"
@@ -1361,12 +1321,12 @@ async def test_spyfall_last_villager_forfeit_spy_wins(harness: BotHarness) -> No
     match_id = int(row["id"])
     spy, _location = await wait_spyfall_secrets(harness, users)
     villagers = _others(users, spy)
-    blob = await _forfeit(villagers[0], thread.id)
+    blob = await forfeit(villagers[0], thread.id)
     assert harness.shows(blob, "match.forfeited")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    await _forfeit(villagers[1], thread.id)
-    finished = await _wait_finished(harness, match_id)
+    await forfeit(villagers[1], thread.id)
+    finished = await wait_finished(harness, match_id)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "win"
@@ -1382,11 +1342,11 @@ async def test_spyfall_accused_forfeit_cancels_vote(harness: BotHarness) -> None
     spy, _location = await wait_spyfall_secrets(harness, users)
     accused = _others(users, spy)[0]
     accuser = spy
-    await _select_source(accuser, board, "target", [str(seats[accused.id])])
+    await select_source(accuser, board, "target", [str(seats[accused.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "vote_guilty")
-    blob = await _forfeit(accused, thread.id)
+    blob = await forfeit(accused, thread.id)
     assert harness.shows(blob, "match.forfeited")
     remaining = [u for u in users if u.id != accused.id]
     for voter in remaining:
@@ -1394,15 +1354,15 @@ async def test_spyfall_accused_forfeit_cancels_vote(harness: BotHarness) -> None
         live = await harness.match_row(match_id=match_id)
         if live is None or live["status"] != "live":
             break
-        if _has_source(payload, "vote_innocent"):
+        if has_source(payload, "vote_innocent"):
             await voter.click(payload, source="vote_innocent")
     board = await wait_source(harness, thread.id, "accuse", timeout=10.0)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.accused_player is None
     assert seats[accused.id] not in game.alive
-    assert _has_source(board, "accuse")
+    assert has_source(board, "accuse")
 
 
 async def test_spyfall_accuser_forfeit_cancels_vote(harness: BotHarness) -> None:
@@ -1414,21 +1374,21 @@ async def test_spyfall_accuser_forfeit_cancels_vote(harness: BotHarness) -> None
     # A villager accuses the spy; the spy forfeiting would end the game instead.
     accuser = next(u for u in users if u.id != spy.id)
     accused = spy
-    await _select_source(accuser, board, "target", [str(seats[accused.id])])
+    await select_source(accuser, board, "target", [str(seats[accused.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await accuser.click(board, source="accuse")
     await wait_source(harness, thread.id, "vote_guilty")
-    await _forfeit(accuser, thread.id)
+    await forfeit(accuser, thread.id)
     remaining_voter = next(u for u in users if u.id not in {accuser.id, accused.id})
     board = await _match_board(harness, thread.id)
-    if _has_source(board, "vote_innocent"):
+    if has_source(board, "vote_innocent"):
         await remaining_voter.click(board, source="vote_innocent")
     board = await wait_source(harness, thread.id, "accuse", timeout=10.0)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.accused_player is None
-    assert _has_source(board, "accuse")
+    assert has_source(board, "accuse")
 
 
 async def test_spyfall_accuse_self_and_missing_target_stay_in_discussion(
@@ -1444,18 +1404,18 @@ async def test_spyfall_accuse_self_and_missing_target_stay_in_discussion(
     board = await wait_source(harness, thread.id, "accuse")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    assert _has_source(board, "accuse")
-    assert not _has_source(board, "vote_guilty")
+    assert has_source(board, "accuse")
+    assert not has_source(board, "vote_guilty")
 
-    await _select_source(actor, board, "target", [str(seats[actor.id])])
+    await select_source(actor, board, "target", [str(seats[actor.id])])
     board = harness.discord.get_message(int(board["id"])) or board
     await actor.click(board, source="accuse")
     board = await wait_source(harness, thread.id, "accuse")
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    game = _game(harness, thread.id)
+    game = live_game(harness, thread.id)
     assert game.accused_player is None
-    assert _has_source(board, "accuse")
+    assert has_source(board, "accuse")
 
     villager = next(u for u in users if u.id != spy.id)
     board = await _match_board(harness, thread.id)

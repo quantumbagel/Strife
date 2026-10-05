@@ -14,12 +14,16 @@ from tests.harness.fake_discord import InteractionResult
 from tests.harness.render import (
     ButtonInfo,
     SelectInfo,
+    all_public_text,
     buttons,
     describe,
+    enabled_select,
     find_lobby,
+    has_source,
     private_blob,
     refresh_message,
     selects,
+    shows_user,
     walk_components,
 )
 from tests.harness.users import FakeUser
@@ -916,6 +920,147 @@ async def play_until_finished(
         f"after {elapsed:.1f}s ({actions} UI actions / {max_steps} cap, "
         f"{budget_seconds:.0f}s budget)\n"
         f"{_dump_thread(harness, thread_id)}"
+    )
+
+
+async def select_source(
+    user: FakeUser, message: dict[str, Any], source: str, values: list[str]
+) -> dict[str, Any]:
+    """Pick *values* in the enabled select *source* and return the refreshed message."""
+    payload = user.harness.discord.get_message(int(message["id"])) or message
+    sel = enabled_select(payload, source)
+    if sel is None:
+        raise AssertionError(
+            f"no enabled select source={source!r}:\n{describe(payload)}"
+        )
+    await user.select(payload, values, custom_id=sel.custom_id)
+    return user.harness.discord.get_message(int(payload["id"])) or payload
+
+
+async def forfeit(user: FakeUser, thread_id: int) -> str:
+    """Run ``/strife forfeit`` in *thread_id* and return the reply text."""
+    result = await user.slash("strife", subcommand="forfeit", channel=thread_id)
+    return result.text()
+
+
+async def create_lobby(
+    harness: BotHarness,
+    creator: FakeUser,
+    game: str = "tictactoe",
+    *,
+    private: bool = False,
+    channel: int | None = None,
+) -> dict[str, Any]:
+    """``/play`` *game* as *creator* and return the posted lobby card."""
+    options: dict[str, Any] = {"game": game}
+    if private:
+        options["private"] = True
+    await creator.slash("play", channel=channel or harness.games_channel_id, **options)
+    return find_lobby(harness, channel_id=channel)
+
+
+async def join_lobby(
+    harness: BotHarness, lobby: dict[str, Any], *joiners: FakeUser
+) -> dict[str, Any]:
+    """Click Join as each of *joiners*, checking each appears on the card."""
+    current = refresh_message(harness, lobby)
+    for joiner in joiners:
+        await joiner.click(current, source="join")
+        current = refresh_message(harness, current)
+        assert shows_user(current, joiner)
+    return current
+
+
+async def set_default_channel(harness: BotHarness, channel_id: int) -> None:
+    """Pick the guild's default game channel in ``/strife server`` as the owner."""
+    opened = await harness.owner.slash("strife", subcommand="server")
+    await harness.owner.select(opened.view(), [str(channel_id)], source="channel")
+    stored = await harness.db.fetchval(
+        "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
+        harness.guild_id,
+    )
+    assert stored == channel_id
+
+
+async def wait_finished(
+    harness: BotHarness, match_id: int, *, timeout: float = 20.0
+) -> Any:
+    """Wait for the match row to leave ``live`` and return it."""
+
+    async def _done() -> bool:
+        row = await harness.match_row(match_id=match_id)
+        return row is not None and row["status"] != "live"
+
+    await harness.wait_for(_done, timeout=timeout, message="match stayed live")
+    row = await harness.match_row(match_id=match_id)
+    assert row is not None
+    return row
+
+
+def live_game(harness: BotHarness, thread_id: int) -> Any:
+    """The running game object, for steering tests that need hidden state."""
+    session = harness.bot.sessions.get_game(int(thread_id))
+    if session is None:
+        raise AssertionError(f"no live session for thread {thread_id}")
+    return session.game
+
+
+async def submit_coup_action(
+    user: FakeUser,
+    board: dict[str, Any],
+    action: str,
+    target_seat: int | None = None,
+) -> dict[str, Any]:
+    """Choose a Coup action (and target), then click Submit."""
+    payload = await select_source(user, board, "action", [action])
+    if target_seat is not None:
+        payload = user.harness.discord.get_message(int(payload["id"])) or payload
+        if enabled_select(payload, "target") is not None:
+            payload = await select_source(user, payload, "target", [str(target_seat)])
+    payload = user.harness.discord.get_message(int(payload["id"])) or payload
+    await user.click(payload, source="submit_action")
+    return user.harness.discord.get_message(int(payload["id"])) or payload
+
+
+async def pass_window(
+    users: list[FakeUser], board: dict[str, Any], actor: FakeUser
+) -> None:
+    """Everyone but *actor* passes an open challenge/block window."""
+    for user in users:
+        if user.id == actor.id:
+            continue
+        payload = user.harness.discord.get_message(int(board["id"])) or board
+        row = await user.harness.match_row(thread_id=int(payload["channel_id"]))
+        if row is None or row["status"] != "live":
+            return
+        if has_source(payload, "pass"):
+            await user.click(payload, source="pass")
+
+
+def occupancy(harness: BotHarness, user_id: int) -> Any:
+    """Where the bot thinks *user_id* is seated (lobby or match), or None."""
+    sessions = getattr(harness.bot, "sessions", None)
+    if sessions is None or harness.bot.is_closed():
+        return None
+    return sessions.location_of(user_id)
+
+
+async def assert_released(harness: BotHarness, *users: FakeUser) -> None:
+    """Wait until none of *users* is held by a lobby or match."""
+
+    async def _free() -> bool:
+        return all(occupancy(harness, user.id) is None for user in users)
+
+    await harness.wait_for(_free, message="occupancy was not released")
+
+
+async def wait_resumed(harness: BotHarness, thread_id: int) -> None:
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, thread_id), "match.session_resumed"
+        ),
+        timeout=15.0,
+        message="resume notice never posted",
     )
 
 

@@ -11,17 +11,23 @@ import asyncpg
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import click_tile, start_match, wait_source
+from tests.harness.driver import (
+    assert_released,
+    click_tile,
+    start_match,
+    wait_resumed,
+    wait_source,
+)
+from tests.harness.planting import insert_move
 from tests.harness.render import (
     all_public_text,
     buttons,
-    find_board,
     find_message,
     selects,
     text,
+    tictactoe_board,
     tile_button,
 )
-from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
@@ -199,39 +205,6 @@ async def _boot_edges(boot, **kwargs) -> BotHarness:
     return await boot(plugins={"edges": _write_edges}, games=games, **kwargs)
 
 
-def _leave_guild(harness: BotHarness, user_id: int) -> None:
-    """Local helper: GUILD_MEMBER_REMOVE plus store cleanup (harness has no wrapper)."""
-    fake = harness.discord
-    gid = harness.guild_id
-    user = fake.users[user_id]
-    fake.members.pop((gid, user_id), None)
-    guild = fake.guilds[gid]
-    if user_id in guild.member_ids:
-        guild.member_ids.remove(user_id)
-    bot = fake.bot
-    if bot is not None and not bot.is_closed():
-        bot._connection.parse_guild_member_remove(
-            {"guild_id": str(gid), "user": user.payload()}
-        )
-
-
-async def _occupancy(harness: BotHarness, user_id: int) -> Any:
-    sessions = getattr(harness.bot, "sessions", None)
-    if sessions is None or harness.bot.is_closed():
-        return None
-    return sessions.location_of(user_id)
-
-
-async def _assert_released(harness: BotHarness, *users: FakeUser) -> None:
-    async def _free() -> bool:
-        for user in users:
-            if await _occupancy(harness, user.id) is not None:
-                return False
-        return True
-
-    await harness.wait_for(_free, message="occupancy was not released")
-
-
 async def _wait_abandoned(harness: BotHarness, match_id: int) -> Any:
     async def _done() -> bool:
         row = await harness.match_row(match_id=match_id)
@@ -239,47 +212,6 @@ async def _wait_abandoned(harness: BotHarness, match_id: int) -> Any:
 
     await harness.wait_for(_done, timeout=15.0, message=f"match {match_id} stayed live")
     return await harness.match_row(match_id=match_id)
-
-
-async def _wait_resumed(harness: BotHarness, thread_id: int) -> None:
-    await harness.wait_for(
-        lambda: harness.shows(
-            all_public_text(harness, thread_id), "match.session_resumed"
-        ),
-        timeout=15.0,
-        message="resume notice never posted",
-    )
-
-
-async def _next_index(harness: BotHarness, match_id: int) -> int:
-    moves = await harness.moves(match_id)
-    return max((int(m["turn_index"]) for m in moves), default=-1) + 1
-
-
-async def _insert_move(
-    harness: BotHarness,
-    match_id: int,
-    *,
-    source: str,
-    kind: str,
-    actor_seat: int | None,
-    arguments: dict[str, Any] | None = None,
-    turn_index: int | None = None,
-) -> None:
-    # Resume-after-crash fixture: plant a stored log row the next boot will load.
-    idx = turn_index if turn_index is not None else await _next_index(harness, match_id)
-    await harness.db.execute(
-        """
-        INSERT INTO moves (match_id, turn_index, actor_seat, source, arguments, kind)
-        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-        """,
-        match_id,
-        idx,
-        actor_seat,
-        source,
-        arguments or {},
-        kind,
-    )
 
 
 async def _bot_waiting_on_lock(harness: BotHarness) -> bool:
@@ -292,10 +224,6 @@ async def _bot_waiting_on_lock(harness: BotHarness) -> bool:
         """
     )
     return bool(rows)
-
-
-def _board(harness: BotHarness, thread_id: int) -> dict[str, Any]:
-    return find_board(harness, thread_id, source_prefix="tile_", count=9)
 
 
 def _revision_custom_id(harness: BotHarness, message_id: int, source: str) -> str:
@@ -328,7 +256,7 @@ async def test_resume_thread_fetch_403_and_500_abandon(harness: BotHarness) -> N
     await harness.restart(before_boot=_hide_403)
     abandoned = await _wait_abandoned(harness, first_id)
     assert abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
@@ -345,7 +273,7 @@ async def test_resume_thread_fetch_403_and_500_abandon(harness: BotHarness) -> N
     await harness.restart(before_boot=_hide_500)
     abandoned = await _wait_abandoned(harness, second_id)
     assert abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -358,7 +286,7 @@ async def test_resume_archived_unarchive_forbidden_then_recovers(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     board = await click_tile(harness.alice, board, 0, 0)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
@@ -383,7 +311,7 @@ async def test_resume_archived_unarchive_forbidden_then_recovers(
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board(harness, thread_id)
+    board = tictactoe_board(harness, thread_id)
     await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
@@ -421,7 +349,7 @@ async def test_resume_missing_messages_header_send_500_still_plays(
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
@@ -454,7 +382,7 @@ async def test_resume_message_fetch_500_recreates_board(harness: BotHarness) -> 
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     assert int(board["id"]) != old_board
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
@@ -487,7 +415,7 @@ async def test_resume_version_mismatch_abandons(harness: BotHarness) -> None:
     )
     abandoned = await harness.match_row(match_id=match_id)
     assert abandoned is not None and abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
 
 async def test_resume_malformed_rows_bookkeeping_and_divergence(
@@ -496,7 +424,7 @@ async def test_resume_malformed_rows_bookkeeping_and_divergence(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -510,7 +438,7 @@ async def test_resume_malformed_rows_bookkeeping_and_divergence(
         match_id,
         "not-a-consequence",
     )
-    await _insert_move(
+    await insert_move(
         harness,
         match_id,
         source="bot_takeover",
@@ -518,7 +446,7 @@ async def test_resume_malformed_rows_bookkeeping_and_divergence(
         actor_seat=None,
         arguments={},
     )
-    await _insert_move(
+    await insert_move(
         harness,
         match_id,
         source="timeout_strike",
@@ -526,7 +454,7 @@ async def test_resume_malformed_rows_bookkeeping_and_divergence(
         actor_seat=None,
         arguments={"seat": alice_seat, "count": 1},
     )
-    await _insert_move(
+    await insert_move(
         harness,
         match_id,
         source="tile_11",
@@ -542,7 +470,7 @@ async def test_resume_malformed_rows_bookkeeping_and_divergence(
     )
     abandoned = await harness.match_row(match_id=match_id)
     assert abandoned is not None and abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
 
 async def test_resume_log_already_ended_abandons(harness: BotHarness) -> None:
@@ -552,7 +480,7 @@ async def test_resume_log_already_ended_abandons(harness: BotHarness) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
-    await _insert_move(
+    await insert_move(
         harness,
         match_id,
         source="game_end",
@@ -568,7 +496,7 @@ async def test_resume_log_already_ended_abandons(harness: BotHarness) -> None:
     )
     abandoned = await harness.match_row(match_id=match_id)
     assert abandoned is not None and abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
 
 async def test_resume_empty_players_cannot_reconstruct(harness: BotHarness) -> None:
@@ -587,7 +515,7 @@ async def test_resume_empty_players_cannot_reconstruct(harness: BotHarness) -> N
     await harness.restart(before_boot=_wipe_players)
     abandoned = await _wait_abandoned(harness, match_id)
     assert abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
 
 async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
@@ -620,7 +548,7 @@ async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
         )
 
     await harness.wait_for(_struck, timeout=15.0, message="strike never logged")
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
 
     async def _taken() -> bool:
@@ -628,13 +556,13 @@ async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
 
     await harness.wait_for(_taken, timeout=15.0, message="takeover never logged")
     await harness.restart()
-    await _wait_resumed(harness, thread.id)
+    await wait_resumed(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     sources = {m["source"] for m in await harness.moves(match_id)}
     assert "timeout_strike" in sources
     assert "bot_takeover" in sources
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     enabled = [
         b.source
         for b in buttons(board)
@@ -677,7 +605,7 @@ async def test_resume_forfeit_removed_in_log(harness: BotHarness) -> None:
         _removed, timeout=8.0, message="removed forfeit never logged"
     )
     await harness.restart()
-    await _wait_resumed(harness, thread.id)
+    await wait_resumed(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     assert any(
@@ -734,7 +662,7 @@ async def test_resume_header_persist_failure_still_plays(harness: BotHarness) ->
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
@@ -745,22 +673,22 @@ async def test_resume_player_left_guild_match_stays_playable(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
 
     async def _bob_left(_url, _config, _plugins) -> None:
-        _leave_guild(harness, harness.bob.id)
+        harness.discord.member_leave(harness.guild_id, harness.bob.id)
 
     await harness.restart(before_boot=_bob_left)
-    await _wait_resumed(harness, thread.id)
+    await wait_resumed(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     seats = await harness.player_seats(match_id)
     assert harness.bob.id in seats
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     # Bob left the guild store; alice can still take her next turn after bob is skipped
     # or the boarded seat remains clickable for whoever is pending.
     enabled = [
@@ -791,7 +719,7 @@ async def test_board_update_403_and_500_keep_match_live(harness: BotHarness) -> 
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
@@ -804,7 +732,7 @@ async def test_board_update_403_and_500_keep_match_live(harness: BotHarness) -> 
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
 
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=500
     )
@@ -822,7 +750,7 @@ async def test_header_update_403_keeps_match_live(harness: BotHarness) -> None:
     assert row is not None and row["header_message_id"]
     match_id = int(row["id"])
     header_id = int(row["header_message_id"])
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=403
     )
@@ -831,7 +759,7 @@ async def test_header_update_403_keeps_match_live(harness: BotHarness) -> None:
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     assert int(live["header_message_id"] or 0) == header_id
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
@@ -978,7 +906,7 @@ async def test_stale_click_occupied_tile_rejected(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     board_id = int(board["id"])
     first_tile = tile_button(board, 0, 0)
     assert first_tile.custom_id
@@ -997,7 +925,7 @@ async def test_stale_click_occupied_tile_rejected(harness: BotHarness) -> None:
     assert after == before
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
@@ -1009,7 +937,7 @@ async def test_pause_during_finalize_lock_then_restart(harness: BotHarness) -> N
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN[:-1]):
         board = await click_tile(actors[i % 2], board, col, row)
@@ -1039,7 +967,7 @@ async def test_pause_during_finalize_lock_then_restart(harness: BotHarness) -> N
     finished = await harness.match_row(match_id=match_id)
     assert finished is not None
     if finished["status"] == "live":
-        await _wait_resumed(harness, thread.id)
+        await wait_resumed(harness, thread.id)
         moves = await harness.moves(match_id)
         assert any(m["source"] == "tile_22" for m in moves), moves
         live = await harness.match_row(match_id=match_id)
@@ -1055,7 +983,7 @@ async def test_finalize_discord_errors_still_complete(harness: BotHarness) -> No
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN[:-1]):
         board = await click_tile(actors[i % 2], board, col, row)
@@ -1075,14 +1003,14 @@ async def test_finalize_discord_errors_still_complete(harness: BotHarness) -> No
     results = await harness.player_results(match_id)
     assert results[harness.alice.id] == "win"
     assert results[harness.bob.id] == "loss"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
 
 
 async def test_finalize_save_failed_when_finish_denied(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN[:-1]):
         board = await click_tile(actors[i % 2], board, col, row)
@@ -1115,7 +1043,7 @@ async def test_finalize_save_failed_when_finish_denied(harness: BotHarness) -> N
     live = await harness.match_row(match_id=match_id)
     assert live is not None
     assert live["status"] == "live"
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -1128,7 +1056,7 @@ async def test_terminate_backends_during_finish_retries_or_saves_failed(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN[:-1]):
         board = await click_tile(actors[i % 2], board, col, row)
@@ -1160,7 +1088,7 @@ async def test_terminate_backends_during_finish_retries_or_saves_failed(
     else:
         assert finished["status"] == "live"
         assert harness.shows(blob, "match.save_failed")
-        await _assert_released(harness, harness.alice, harness.bob)
+        await assert_released(harness, harness.alice, harness.bob)
 
 
 # --- writer / MoveConflict / pool ---------------------------------------------
@@ -1170,7 +1098,7 @@ async def test_writer_match_not_live_interrupts(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
@@ -1184,7 +1112,7 @@ async def test_writer_match_not_live_interrupts(harness: BotHarness) -> None:
         timeout=8.0,
         message="MatchNotLive never interrupted the session",
     )
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -1195,30 +1123,30 @@ async def test_move_conflict_on_resume_interrupts(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
     await harness.restart()
-    await _wait_resumed(harness, thread.id)
+    await wait_resumed(harness, thread.id)
     seats = await harness.player_seats(match_id)
     bob_seat = seats[harness.bob.id]
-    await _insert_move(
+    await insert_move(
         harness,
         match_id,
         source="conflict",
         kind="game",
         actor_seat=bob_seat,
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
     await harness.wait_for(
         lambda: harness.shows(all_public_text(harness, thread.id), "match.interrupted"),
         timeout=8.0,
         message="MoveConflict after resume never interrupted",
     )
-    await _assert_released(harness, harness.alice, harness.bob)
+    await assert_released(harness, harness.alice, harness.bob)
     assert any(m["source"] == "conflict" for m in await harness.moves(match_id))
 
 
@@ -1226,7 +1154,7 @@ async def test_writer_blocked_then_restart_persists(harness: BotHarness) -> None
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
@@ -1251,8 +1179,8 @@ async def test_writer_blocked_then_restart_persists(harness: BotHarness) -> None
     row = await harness.match_row(match_id=match_id)
     assert row is not None
     assert row["status"] == "live"
-    await _wait_resumed(harness, thread.id)
+    await wait_resumed(harness, thread.id)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
-    board = _board(harness, thread.id)
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))

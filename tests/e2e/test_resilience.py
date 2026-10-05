@@ -15,6 +15,7 @@ from tests.harness.bot import BotHarness, configure_games
 from tests.harness.driver import (
     click_tile,
     is_finished_status,
+    occupancy,
     start_match,
     wait_source,
 )
@@ -61,28 +62,6 @@ def _mark_deleted_while_down(harness: BotHarness, message_id: int | None) -> Non
     stored = harness.discord.messages.get(int(message_id))
     if stored is not None:
         stored.deleted = True
-
-
-def _leave_guild(harness: BotHarness, user_id: int) -> None:
-    fake = harness.discord
-    gid = harness.guild_id
-    user = fake.users[user_id]
-    fake.members.pop((gid, user_id), None)
-    guild = fake.guilds[gid]
-    if user_id in guild.member_ids:
-        guild.member_ids.remove(user_id)
-    bot = fake.bot
-    if bot is not None and not bot.is_closed():
-        bot._connection.parse_guild_member_remove(
-            {"guild_id": str(gid), "user": user.payload()}
-        )
-
-
-async def _occupancy_of(harness: BotHarness, user_id: int) -> Any:
-    sessions = getattr(harness.bot, "sessions", None)
-    if sessions is None or harness.bot.is_closed():
-        return None
-    return sessions.location_of(user_id)
 
 
 async def _finish_ttt(harness: BotHarness, thread_id: int) -> Any:
@@ -258,7 +237,7 @@ async def test_db_disconnect_mid_move_retries_or_ends_cleanly(
         )
 
         async def _free() -> bool:
-            return await _occupancy_of(harness, harness.alice.id) is None
+            return occupancy(harness, harness.alice.id) is None
 
         await harness.wait_for(_free, message="alice still occupied after DB fault")
         await harness.alice.slash(
@@ -285,7 +264,7 @@ async def test_db_disconnect_mid_move_retries_or_ends_cleanly(
     else:
 
         async def _free_after_restart() -> bool:
-            return await _occupancy_of(harness, harness.alice.id) is None
+            return occupancy(harness, harness.alice.id) is None
 
         await harness.wait_for(
             _free_after_restart,
@@ -326,10 +305,10 @@ async def test_append_conflict_interrupts_and_releases_players(
     )
 
     async def _free() -> bool:
-        return await _occupancy_of(harness, harness.alice.id) is None
+        return occupancy(harness, harness.alice.id) is None
 
     await harness.wait_for(_free, message="alice occupancy not released after conflict")
-    assert await _occupancy_of(harness, harness.bob.id) is None
+    assert occupancy(harness, harness.bob.id) is None
     assert any(m["source"] == "conflict" for m in await harness.moves(match_id))
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
@@ -425,7 +404,7 @@ async def test_resume_missing_messages_archived_thread_and_left_guild(
         stored = harness.discord.channels.get(thread_id)
         if stored is not None:
             stored.archived = True
-        _leave_guild(harness, harness.bob.id)
+        harness.discord.member_leave(harness.guild_id, harness.bob.id)
 
     await harness.restart(before_boot=_while_down)
     await harness.wait_for(

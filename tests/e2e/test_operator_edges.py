@@ -16,6 +16,15 @@ from strife.config import ConfigError
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.fake_discord import FakeDiscord, StoredEmoji
+from tests.harness.operator import (
+    bump_and_commit,
+    git,
+    git_plugin_repo,
+    owner_command,
+    play_choices,
+    plugins_yaml,
+    stamp_template,
+)
 from tests.harness.render import buttons, find_message, refresh_message, text
 
 pytestmark = pytest.mark.e2e
@@ -34,62 +43,6 @@ async def _close_leaked_aiohttp_sessions():
             await obj.close()
 
 
-_REPO = Path(__file__).resolve().parents[2]
-_TEMPLATE = _REPO / "templates" / "game-plugin"
-
-
-def _git(cwd: Path, *args: str) -> str:
-    ident = [
-        "-c",
-        "user.email=e2e@strife.test",
-        "-c",
-        "user.name=e2e",
-        "-c",
-        "core.hooksPath=/dev/null",
-    ]
-    result = subprocess.run(
-        ["git", *ident, *args],
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise AssertionError(
-            f"git {args} failed in {cwd}: "
-            f"{result.stderr.strip() or result.stdout.strip()}"
-        )
-    return result.stdout.strip()
-
-
-def _stamp_template(
-    dest: Path,
-    *,
-    key: str,
-    name: str,
-    deps: list[str] | None = None,
-) -> None:
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(
-        _TEMPLATE, dest, ignore=shutil.ignore_patterns(".git", "__pycache__")
-    )
-    toml = (dest / "plugin.toml").read_text(encoding="utf-8")
-    toml = toml.replace('key = "my_game"', f'key = "{key}"')
-    if deps is not None:
-        rendered = ", ".join(f'"{item}"' for item in deps)
-        toml = toml.replace("dependencies = []", f"dependencies = [{rendered}]")
-    (dest / "plugin.toml").write_text(toml, encoding="utf-8")
-    game = (dest / "game.py").read_text(encoding="utf-8")
-    game = game.replace('key="my_game"', f'key="{key}"')
-    game = game.replace('name="My Game"', f'name="{name}"')
-    game = game.replace(
-        "player_order=PlayerOrder.RANDOM",
-        "player_order=PlayerOrder.CREATOR_FIRST",
-    )
-    (dest / "game.py").write_text(game, encoding="utf-8")
-
-
 def _write_manifest(dest: Path, body: str) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "plugin.toml").write_text(body, encoding="utf-8")
@@ -104,76 +57,16 @@ def _git_plugin_repo(
     deps: list[str] | None = None,
     changelog: str | None = None,
 ) -> Path:
-    dest = root / key
-    _stamp_template(dest, key=key, name=name, deps=deps)
-    if changelog is not None:
-        (dest / "changelog.toml").write_text(changelog, encoding="utf-8")
-    _git(dest, "init", "-b", "main")
-    _git(dest, "add", "-A")
-    _git(dest, "commit", "-m", "initial plugin")
-    return dest.resolve()
+    def _extras(dest: Path) -> None:
+        if changelog is not None:
+            (dest / "changelog.toml").write_text(changelog, encoding="utf-8")
 
-
-def _bump_and_commit(repo: Path, message: str) -> None:
-    game = repo / "game.py"
-    game.write_text(
-        game.read_text(encoding="utf-8") + f"\n# {message}\n", encoding="utf-8"
-    )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", message)
-
-
-def _plugins_yaml(harness: BotHarness) -> dict[str, Any]:
-    path = harness.config_dir / "plugins.yaml"
-    if not path.exists() or path.is_dir():
-        return {"removed": [], "installed": {}}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    assert isinstance(data, dict)
-    return data
-
-
-def _new_bot_text(harness: BotHarness, before_ids: set[int], channel: int) -> str:
-    blobs = []
-    for message in harness.discord.messages_in(channel):
-        if int(message["id"]) in before_ids:
-            continue
-        blob = text(message)
-        if blob:
-            blobs.append(blob)
-    return "\n".join(blobs)
-
-
-async def _owner_admin(
-    harness: BotHarness,
-    command: str,
-    *,
-    contains: str,
-    timeout: float = 15.0,
-    channel: int | None = None,
-) -> str:
-    channel_id = harness.games_channel_id if channel is None else channel
-    before = {int(m["id"]) for m in harness.discord.messages_in(channel_id)}
-    await harness.owner.say(channel_id, command)
-
-    def _found() -> bool:
-        return contains in _new_bot_text(harness, before, channel_id)
-
-    await harness.wait_for(
-        _found,
-        timeout=timeout,
-        message=f"no owner-command reply containing {contains!r} after {command!r}",
-    )
-    return _new_bot_text(harness, before, channel_id)
-
-
-async def _play_choices(harness: BotHarness) -> set[str]:
-    choices = await harness.alice.autocomplete("play", focused="game")
-    return {str(c.get("value") or c.get("name") or "") for c in choices}
+    return git_plugin_repo(root, key=key, name=name, deps=deps, before_commit=_extras)
 
 
 def _write_emoji_probe(dest: Path) -> None:
     """Plugin whose render exercises EmojiResolver miss / empty / bind-same-key paths."""
-    _stamp_template(dest, key="opemj", name="Emoji Probe")
+    stamp_template(dest, key="opemj", name="Emoji Probe")
     game = dest / "game.py"
     src = game.read_text(encoding="utf-8")
     needle = "        view = LayoutView()\n"
@@ -248,7 +141,7 @@ def _write_unreadable_toml(dest: Path) -> None:
 
 
 def _write_changelog_plugin(dest: Path) -> None:
-    _stamp_template(dest, key="opchg", name="Changelog Edges")
+    stamp_template(dest, key="opchg", name="Changelog Edges")
     (dest / "changelog.toml").write_text(
         """\
 release = [
@@ -265,12 +158,12 @@ release = [
 
 
 def _write_bad_changelog_toml(dest: Path) -> None:
-    _stamp_template(dest, key="opchgb", name="Bad Changelog Toml")
+    stamp_template(dest, key="opchgb", name="Bad Changelog Toml")
     (dest / "changelog.toml").write_text("[[[not valid\n", encoding="utf-8")
 
 
 def _write_release_must_be_array(dest: Path) -> None:
-    _stamp_template(dest, key="opchgs", name="Scalar Release")
+    stamp_template(dest, key="opchgs", name="Scalar Release")
     (dest / "changelog.toml").write_text(
         'release = "nope"\n',
         encoding="utf-8",
@@ -278,7 +171,7 @@ def _write_release_must_be_array(dest: Path) -> None:
 
 
 def _write_single_release_table(dest: Path) -> None:
-    _stamp_template(dest, key="opchgt", name="Table Release")
+    stamp_template(dest, key="opchgt", name="Table Release")
     (dest / "changelog.toml").write_text(
         """\
 [release]
@@ -300,9 +193,9 @@ async def test_empty_emoji_yaml_uses_unicode_fallbacks(boot) -> None:
         (config_dir / "emoji.yaml").write_text("", encoding="utf-8")
 
     harness = await boot(before_boot=_empty)
-    listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
+    listing = await owner_command(harness, "strife/plugins", contains="Plugins:")
     assert "tictactoe" in listing
-    assert "tictactoe" in await _play_choices(harness)
+    assert "tictactoe" in await play_choices(harness)
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -348,7 +241,7 @@ async def test_emoji_fetch_failure_at_boot_keeps_fallbacks(boot) -> None:
     fake = FakeDiscord()
     fake.fail_next("GET", "/applications/{application_id}/emojis", status=500)
     harness = await boot(discord=fake)
-    assert "tictactoe" in await _play_choices(harness)
+    assert "tictactoe" in await play_choices(harness)
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
@@ -369,22 +262,22 @@ async def test_plugins_dir_replaced_with_file_skips_installed(boot) -> None:
         plugins_dir.write_text("not a directory\n", encoding="utf-8")
 
     harness = await boot(before_boot=_as_file)
-    listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
+    listing = await owner_command(harness, "strife/plugins", contains="Plugins:")
     assert "tictactoe" in listing
-    assert "tictactoe" in await _play_choices(harness)
+    assert "tictactoe" in await play_choices(harness)
     assert "oppass:" not in listing
 
 
 async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
     def _extra(_db: str, _config: Path, plugins_dir: Path) -> None:
         hidden = plugins_dir / ".hidden" / "ghost"
-        _stamp_template(hidden, key="ghost", name="Ghost")
+        stamp_template(hidden, key="ghost", name="Ghost")
         # Backup-style folder that scan_plugin_toml must skip.
         backup = plugins_dir / ".oppass.previous"
-        _stamp_template(backup, key="oppass", name="Backup Copy")
+        stamp_template(backup, key="oppass", name="Backup Copy")
 
     plugins: dict[str, Any] = {
-        "oppass": lambda dest: _stamp_template(
+        "oppass": lambda dest: stamp_template(
             dest, key="oppass", name="Good Neighbor"
         ),
         "opemj": _write_emoji_probe,
@@ -395,7 +288,7 @@ async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
     }
     _write_weird_manifests(plugins)
     harness = await boot(plugins=plugins, before_boot=_extra)
-    choices = await _play_choices(harness)
+    choices = await play_choices(harness)
     assert "oppass" in choices
     assert "opemj" in choices
     assert "opchg" in choices
@@ -417,7 +310,7 @@ async def test_malformed_manifests_and_dotfolder_are_skipped(boot) -> None:
     ):
         assert bad not in choices
 
-    listing = await _owner_admin(harness, "strife/plugins", contains="oppass")
+    listing = await owner_command(harness, "strife/plugins", contains="oppass")
     assert "ghost" not in listing
     assert "opnodeps" in listing
 
@@ -502,12 +395,12 @@ async def test_stale_changes_button_after_uninstall(boot) -> None:
         await harness.alice.click(view, source="next")
         view = refresh_message(harness, view)
     assert stale_id, text(view)
-    await _owner_admin(
+    await owner_command(
         harness,
         "strife/uninstall opchg confirm",
         contains="Uninstalled **opchg**",
     )
-    assert "opchg" not in await _play_choices(harness)
+    assert "opchg" not in await play_choices(harness)
     clicked = await harness.alice.click_custom_id(view, stale_id)
     blob = clicked.text()
     assert harness.shows(blob, "changes.empty")
@@ -520,21 +413,21 @@ async def test_stale_changes_button_after_uninstall(boot) -> None:
 
 async def test_short_sha_install_and_unknown_full_sha(boot, tmp_path) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opsha", name="Short Sha")
-    full = _git(repo, "rev-parse", "HEAD")
+    full = git(repo, "rev-parse", "HEAD")
     short = full[:8]
     harness = await boot()
-    installed = await _owner_admin(
+    installed = await owner_command(
         harness,
         f"strife/install {repo} {short}",
         contains="Installed **opsha**",
     )
     assert "v1.0.0" in installed
-    state = _plugins_yaml(harness)
+    state = plugins_yaml(harness)
     recorded = (state.get("installed") or {}).get("opsha") or {}
     assert recorded.get("ref") == full
-    assert "opsha" in await _play_choices(harness)
+    assert "opsha" in await play_choices(harness)
 
-    missing = await _owner_admin(
+    missing = await owner_command(
         harness,
         f"strife/install {repo} {'ab' * 20}",
         contains="was not found",
@@ -545,18 +438,18 @@ async def test_short_sha_install_and_unknown_full_sha(boot, tmp_path) -> None:
 async def test_update_missing_toml_and_key_mismatch(boot, tmp_path) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opmut", name="Mutates")
     harness = await boot()
-    await _owner_admin(
+    await owner_command(
         harness, f"strife/install {repo}", contains="Installed **opmut**"
     )
 
     (repo / "plugin.toml").unlink()
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "drop toml")
-    no_toml = await _owner_admin(
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "drop toml")
+    no_toml = await owner_command(
         harness, "strife/update opmut main", contains="plugin.toml"
     )
     assert "plugin.toml" in no_toml
-    assert "opmut" in await _play_choices(harness)
+    assert "opmut" in await play_choices(harness)
 
     shutil.copy(
         harness.plugins_dir / "opmut" / "plugin.toml",
@@ -569,13 +462,13 @@ async def test_update_missing_toml_and_key_mismatch(boot, tmp_path) -> None:
         ),
         encoding="utf-8",
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "wrong key")
-    mismatch = await _owner_admin(
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "wrong key")
+    mismatch = await owner_command(
         harness, "strife/update opmut main", contains="expected"
     )
     assert "otherkey" in mismatch
-    assert "opmut" in await _play_choices(harness)
+    assert "opmut" in await play_choices(harness)
 
 
 async def test_games_yaml_write_and_rollback_write_errors(
@@ -603,17 +496,17 @@ async def test_games_yaml_write_and_rollback_write_errors(
         tmp_path / "bad", key="opyb", name="Yaml Rollback", deps=None
     )
     (bad / "__init__.py").write_text("raise RuntimeError('load boom')\n")
-    _git(bad, "add", "-A")
-    _git(bad, "commit", "-m", "break")
+    git(bad, "add", "-A")
+    git(bad, "commit", "-m", "break")
 
     harness = await boot()
-    ok = await _owner_admin(
+    ok = await owner_command(
         harness, f"strife/install {good}", contains="Installed **opyw**"
     )
     assert "opyw" in ok
-    assert "opyw" in await _play_choices(harness)
+    assert "opyw" in await play_choices(harness)
 
-    rolled = await _owner_admin(
+    rolled = await owner_command(
         harness,
         f"strife/install {bad}",
         contains="Rolling back also failed",
@@ -621,16 +514,16 @@ async def test_games_yaml_write_and_rollback_write_errors(
     )
     assert "opyb" in rolled
     assert "disk full" in rolled
-    assert "opyb" not in await _play_choices(harness)
+    assert "opyb" not in await play_choices(harness)
 
 
 async def test_update_swap_backup_and_move_failure(boot, tmp_path, monkeypatch) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opswap", name="Swap")
     harness = await boot()
-    await _owner_admin(
+    await owner_command(
         harness, f"strife/install {repo}", contains="Installed **opswap**"
     )
-    _bump_and_commit(repo, "second")
+    bump_and_commit(repo, "second")
 
     backup = harness.plugins_dir / ".opswap.previous"
     backup.mkdir()
@@ -645,13 +538,13 @@ async def test_update_swap_backup_and_move_failure(boot, tmp_path, monkeypatch) 
         return real_move(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("strife.plugins.manager.shutil.move", _move)
-    failed = await _owner_admin(
+    failed = await owner_command(
         harness,
         "strife/update opswap main",
         contains="Failed to replace plugin directory",
     )
     assert "opswap" in failed
-    assert "opswap" in await _play_choices(harness)
+    assert "opswap" in await play_choices(harness)
     assert (harness.plugins_dir / "opswap" / "plugin.toml").is_file()
 
 
@@ -660,8 +553,8 @@ async def test_install_rollback_cannot_delete_folder(
 ) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opstuck", name="Stuck")
     (repo / "__init__.py").write_text("raise RuntimeError('nope')\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "break load")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "break load")
 
     real_rmtree = shutil.rmtree
 
@@ -674,14 +567,14 @@ async def test_install_rollback_cannot_delete_folder(
     # Filesystem busy: rmtree is a no-op so rollback reports an incomplete delete.
     monkeypatch.setattr("strife.plugins.manager.shutil.rmtree", _rmtree)
     harness = await boot()
-    reply = await _owner_admin(
+    reply = await owner_command(
         harness,
         f"strife/install {repo}",
         contains="Rollback of 'opstuck' was incomplete",
         timeout=20.0,
     )
     assert "could not delete" in reply
-    assert "opstuck" not in await _play_choices(harness)
+    assert "opstuck" not in await play_choices(harness)
 
 
 async def test_never_loaded_plugin_update_and_restore_paths(boot, tmp_path) -> None:
@@ -692,18 +585,18 @@ async def test_never_loaded_plugin_update_and_restore_paths(boot, tmp_path) -> N
         deps=["not-a-real-strife-extra"],
     )
     harness = await boot()
-    kept = await _owner_admin(harness, f"strife/install {repo}", contains="Restart")
+    kept = await owner_command(harness, f"strife/install {repo}", contains="Restart")
     assert "opneed2" in kept
-    assert "opneed2" not in await _play_choices(harness)
+    assert "opneed2" not in await play_choices(harness)
 
-    _bump_and_commit(repo, "still missing extra")
-    updated = await _owner_admin(
+    bump_and_commit(repo, "still missing extra")
+    updated = await owner_command(
         harness, "strife/update opneed2 main", contains="not-a-real-strife-extra"
     )
     assert "opneed2" in updated
-    assert "opneed2" not in await _play_choices(harness)
+    assert "opneed2" not in await play_choices(harness)
 
-    as_builtin = await _owner_admin(
+    as_builtin = await owner_command(
         harness,
         "strife/install opneed2",
         contains="is not a builtin plugin",
@@ -714,33 +607,33 @@ async def test_never_loaded_plugin_update_and_restore_paths(boot, tmp_path) -> N
 async def test_restore_blocked_when_installed_copy_collides(boot) -> None:
     harness = await boot(
         plugins={
-            "tictactoe": lambda dest: _stamp_template(
+            "tictactoe": lambda dest: stamp_template(
                 dest, key="tictactoe", name="Colliding Disk Copy"
             )
         }
     )
-    await _owner_admin(
+    await owner_command(
         harness,
         "strife/uninstall tictactoe confirm",
         contains="Uninstalled **tictactoe**",
     )
-    blocked = await _owner_admin(
+    blocked = await owner_command(
         harness, "strife/install tictactoe", contains="installed from git"
     )
     assert "tictactoe" in blocked
-    assert "tictactoe" not in await _play_choices(harness)
+    assert "tictactoe" not in await play_choices(harness)
 
 
 async def test_install_uppercase_is_invalid_builtin_restore(
     harness: BotHarness,
 ) -> None:
-    reply = await _owner_admin(
+    reply = await owner_command(
         harness,
         "strife/install NOTVALID",
         contains="is neither a builtin plugin key nor a git URL",
     )
     assert "NOTVALID" in reply
-    dotted = await _owner_admin(
+    dotted = await owner_command(
         harness,
         "strife/install not-a-repo.git",
         contains="git clone failed",
@@ -758,7 +651,7 @@ async def test_uninstall_delete_error_reload_also_fails(
 ) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opro", name="Read Only")
     harness = await boot()
-    await _owner_admin(harness, f"strife/install {repo}", contains="Installed **opro**")
+    await owner_command(harness, f"strife/install {repo}", contains="Installed **opro**")
     folder = harness.plugins_dir / "opro"
     (folder / "__init__.py").write_text("raise RuntimeError('reload boom')\n")
     real_rmtree = shutil.rmtree
@@ -772,7 +665,7 @@ async def test_uninstall_delete_error_reload_also_fails(
     # Filesystem refuses the delete (busy/read-only plugin dir); reload of the
     # now-corrupt copy also fails so the operator sees the original OSError.
     monkeypatch.setattr("strife.plugins.manager.shutil.rmtree", _rmtree)
-    reply = await _owner_admin(
+    reply = await owner_command(
         harness,
         "strife/uninstall opro confirm",
         contains="Could not delete",
@@ -780,11 +673,11 @@ async def test_uninstall_delete_error_reload_also_fails(
     )
     assert "opro" in reply
     assert folder.exists()
-    assert "opro" not in await _play_choices(harness)
+    assert "opro" not in await play_choices(harness)
 
 
 async def test_leftover_wipe_fails_when_bot_backends_die(harness: BotHarness) -> None:
-    await _owner_admin(
+    await owner_command(
         harness,
         "strife/uninstall spyfall confirm",
         contains="Uninstalled **spyfall**",
@@ -802,7 +695,7 @@ async def test_leftover_wipe_fails_when_bot_backends_die(harness: BotHarness) ->
     )
     killed = await harness.terminate_bot_backends()
     assert killed >= 1
-    reply = await _owner_admin(
+    reply = await owner_command(
         harness,
         "strife/uninstall spyfall confirm",
         contains="Could not delete match history",
@@ -816,9 +709,9 @@ async def test_leftover_wipe_fails_when_bot_backends_die(harness: BotHarness) ->
 
 
 async def test_treediff_after_guild_sync(harness: BotHarness) -> None:
-    synced = await _owner_admin(harness, "strife/sync local", contains="Synced")
+    synced = await owner_command(harness, "strife/sync local", contains="Synced")
     assert "this guild" in synced.lower()
-    diff = await _owner_admin(harness, "strife/treediff", contains="Remote:")
+    diff = await owner_command(harness, "strife/treediff", contains="Remote:")
     assert "Local" in diff
     remote_n = int(diff.split("Remote:", 1)[1].split("command", 1)[0].strip())
     assert remote_n >= 2, diff
@@ -827,18 +720,18 @@ async def test_treediff_after_guild_sync(harness: BotHarness) -> None:
 async def test_sync_on_start_install_reports_synced_count(boot, tmp_path) -> None:
     repo = _git_plugin_repo(tmp_path / "src", key="opsync", name="Sync On Start")
     harness = await boot(sync_on_start=True)
-    installed = await _owner_admin(
+    installed = await owner_command(
         harness, f"strife/install {repo}", contains="Installed **opsync**"
     )
     assert "Synced" in installed
     assert "command" in installed.lower()
-    assert "opsync" in await _play_choices(harness)
+    assert "opsync" in await play_choices(harness)
 
     harness.discord.fail_next(
         "PUT", "/applications/{application_id}/commands", status=500
     )
     repo2 = _git_plugin_repo(tmp_path / "src2", key="opsync2", name="Sync Fail")
-    failed_sync = await _owner_admin(
+    failed_sync = await owner_command(
         harness, f"strife/install {repo2}", contains="Installed **opsync2**"
     )
     assert "Run `strife/sync`" in failed_sync
@@ -862,10 +755,10 @@ async def test_sync_plugin_deps_fakes_pip(boot, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(deps_mod, "subprocess", _Subprocess)
     harness = await boot(
         plugins={
-            "oppip1": lambda dest: _stamp_template(
+            "oppip1": lambda dest: stamp_template(
                 dest, key="oppip1", name="Pip One", deps=["not-a-real-strife-extra"]
             ),
-            "oppip2": lambda dest: _stamp_template(
+            "oppip2": lambda dest: stamp_template(
                 dest, key="oppip2", name="Pip Two", deps=["not-a-real-strife-extra"]
             ),
         },
@@ -875,10 +768,10 @@ async def test_sync_plugin_deps_fakes_pip(boot, tmp_path, monkeypatch) -> None:
     joined = " ".join(recorded[0])
     assert "pip" in joined and "install" in joined
     assert "not-a-real-strife-extra" in joined
-    listing = await _owner_admin(harness, "strife/plugins", contains="oppip1")
+    listing = await owner_command(harness, "strife/plugins", contains="oppip1")
     assert "NOT loaded" in listing
-    assert "oppip1" not in await _play_choices(harness)
-    assert "oppip2" not in await _play_choices(harness)
+    assert "oppip1" not in await play_choices(harness)
+    assert "oppip2" not in await play_choices(harness)
 
 
 async def test_dotgit_and_relative_source_normalize(
@@ -896,7 +789,7 @@ async def test_dotgit_and_relative_source_normalize(
         return real(cmd, **kwargs)
 
     monkeypatch.setattr("strife.plugins.manager.subprocess.run", _run)
-    relative = await _owner_admin(
+    relative = await owner_command(
         harness,
         "strife/install ./no-such-plugin-repo",
         contains="git clone failed",
@@ -906,7 +799,7 @@ async def test_dotgit_and_relative_source_normalize(
     assert "clone failed" in relative
 
     recorded.clear()
-    abs_path = await _owner_admin(
+    abs_path = await owner_command(
         harness,
         "strife/install /tmp/no-such-strife-plugin",
         contains="git clone failed",
@@ -932,7 +825,7 @@ async def test_scheme_less_github_url_and_bare_owner_repo(
         return real(cmd, **kwargs)
 
     monkeypatch.setattr("strife.plugins.manager.subprocess.run", _run)
-    httpsish = await _owner_admin(
+    httpsish = await owner_command(
         harness, "strife/install github.com/you/strife-e2e-nope", contains="git"
     )
     joined = " ".join(" ".join(c) for c in recorded)
@@ -940,7 +833,7 @@ async def test_scheme_less_github_url_and_bare_owner_repo(
     assert "git clone failed" in httpsish
 
     recorded.clear()
-    ssh = await _owner_admin(
+    ssh = await owner_command(
         harness,
         "strife/install github.com:you/strife-e2e-nope.git",
         contains="git clone failed",
@@ -949,7 +842,7 @@ async def test_scheme_less_github_url_and_bare_owner_repo(
     assert "github.com:you/strife-e2e-nope.git" in ssh_joined
     assert "git clone failed" in ssh
 
-    bare = await _owner_admin(
+    bare = await owner_command(
         harness, "strife/install you/strife-e2e-nope", contains="no host"
     )
     assert "you/strife-e2e-nope" in bare
@@ -975,18 +868,18 @@ async def test_invalid_installed_version_counts_as_missing(boot, monkeypatch) ->
     )
     harness = await boot(
         plugins={
-            "opiv": lambda dest: _stamp_template(
+            "opiv": lambda dest: stamp_template(
                 dest, key="opiv", name="Invalid Dist Ver", deps=["pytest>=8"]
             )
         }
     )
-    listing = await _owner_admin(harness, "strife/plugins", contains="opiv")
+    listing = await owner_command(harness, "strife/plugins", contains="opiv")
     assert "NOT loaded" in listing
-    assert "opiv" not in await _play_choices(harness)
+    assert "opiv" not in await play_choices(harness)
 
 
 def _write_game_is_base(dest: Path) -> None:
-    _stamp_template(dest, key="opbase", name="Base Class Export")
+    stamp_template(dest, key="opbase", name="Base Class Export")
     (dest / "__init__.py").write_text(
         "from strife.engine.game import Game\nGAME = Game\n",
         encoding="utf-8",
@@ -995,9 +888,9 @@ def _write_game_is_base(dest: Path) -> None:
 
 async def test_game_export_that_is_the_base_class_is_skipped(boot) -> None:
     harness = await boot(plugins={"opbase": _write_game_is_base})
-    listing = await _owner_admin(harness, "strife/plugins", contains="opbase")
+    listing = await owner_command(harness, "strife/plugins", contains="opbase")
     assert "NOT loaded" in listing
-    assert "opbase" not in await _play_choices(harness)
+    assert "opbase" not in await play_choices(harness)
 
 
 async def test_stale_emoji_ids_dropped_and_unknown_app_emoji_imported(boot) -> None:
@@ -1024,7 +917,7 @@ async def test_stale_emoji_ids_dropped_and_unknown_app_emoji_imported(boot) -> N
     assert imported.animated is True
     rendered = resolver.get("only_on_discord")
     assert str(extra_id) in rendered
-    assert "tictactoe" in await _play_choices(harness)
+    assert "tictactoe" in await play_choices(harness)
 
 
 async def test_missing_text_key_renders_the_key_name(boot) -> None:

@@ -9,15 +9,22 @@ import pytest
 
 from strife.commands.autocomplete import NOTICE_PREFIX
 from tests.harness.bot import BotHarness
-from tests.harness.driver import open_settings, open_settings_tab
+from tests.harness.driver import (
+    create_lobby,
+    join_lobby,
+    open_settings,
+    open_settings_tab,
+)
 from tests.harness.fake_discord import InteractionResult
 from tests.harness.render import (
     buttons,
     find_lobby,
+    has_source,
+    modal_fields,
     refresh_message,
     selects,
+    shows_user,
     text,
-    walk_components,
 )
 from tests.harness.users import FakeUser
 
@@ -235,41 +242,6 @@ def _notice_blob(choices: list[dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
-def _modal_fields(modal: dict[str, Any], value: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for item in walk_components(modal.get("components") or []):
-        if int(item.get("type") or 0) == 4 and item.get("custom_id"):
-            fields[str(item["custom_id"])] = value
-    assert fields, f"modal has no text inputs: {modal}"
-    return fields
-
-
-def _source_enabled(message: dict[str, Any], source: str) -> bool:
-    return any(
-        button.source == source and not button.disabled for button in buttons(message)
-    )
-
-
-def _mentions(message: dict[str, Any], user: FakeUser) -> bool:
-    blob = text(message)
-    return user.mention in blob or user.name in blob
-
-
-async def _create_lobby(
-    harness: BotHarness,
-    creator: FakeUser,
-    game: str = "tictactoe",
-    *,
-    private: bool = False,
-    channel: int | None = None,
-) -> dict[str, Any]:
-    options: dict[str, Any] = {"game": game}
-    if private:
-        options["private"] = True
-    await creator.slash("play", channel=channel or harness.games_channel_id, **options)
-    return find_lobby(harness, channel_id=channel)
-
-
 async def _free_match(harness: BotHarness, thread_id: int, *users: FakeUser) -> None:
     row = await harness.match_row(thread_id=thread_id)
     if row is None or row["status"] != "live":
@@ -292,29 +264,18 @@ async def _free_match(harness: BotHarness, thread_id: int, *users: FakeUser) -> 
     )
 
 
-async def _seat(
-    harness: BotHarness, lobby: dict[str, Any], *joiners: FakeUser
-) -> dict[str, Any]:
-    current = refresh_message(harness, lobby)
-    for joiner in joiners:
-        await joiner.click(current, source="join")
-        current = refresh_message(harness, current)
-        assert _mentions(current, joiner)
-    return current
-
-
 async def test_play_creates_public_and_private_lobbies(harness: BotHarness) -> None:
-    public = await _create_lobby(harness, harness.alice)
+    public = await create_lobby(harness, harness.alice)
     blob = text(public)
     assert harness.shows(blob, "lobby.title", game_name=harness.game_name("tictactoe"))
-    assert _mentions(public, harness.alice)
-    assert _source_enabled(public, "join")
-    assert _source_enabled(public, "leave")
-    assert _source_enabled(public, "settings")
+    assert shows_user(public, harness.alice)
+    assert has_source(public, "join")
+    assert has_source(public, "leave")
+    assert has_source(public, "settings")
     assert not any(button.source == "ready" for button in buttons(public))
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
-    private = await _create_lobby(harness, harness.dave, private=True)
+    private = await create_lobby(harness, harness.dave, private=True)
     private_blob = text(private)
     assert harness.shows(private_blob, "lobby.private_indicator")
     join = next(button for button in buttons(private) if button.source == "join")
@@ -337,7 +298,7 @@ async def test_play_unknown_disabled_busy_and_thread(harness: BotHarness) -> Non
     )
     assert harness.shows(disabled.text(), "errors.game_disabled")
 
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     busy = await harness.alice.slash(
         "play", game="connect_four", channel=harness.games_channel_id
     )
@@ -398,7 +359,7 @@ async def test_play_autocomplete_filters_and_empty(harness: BotHarness, boot) ->
 
 
 async def test_join_leave_ready_slash_and_buttons(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     already = await harness.alice.click(lobby, source="join")
     assert harness.shows(already.text(), "errors.already_in_lobby")
 
@@ -426,8 +387,8 @@ async def test_join_leave_ready_slash_and_buttons(harness: BotHarness) -> None:
     )
     assert harness.shows(joined.text(), "lobby.joined")
     lobby = refresh_message(harness, lobby)
-    assert _mentions(lobby, harness.bob)
-    assert not _source_enabled(lobby, "join")
+    assert shows_user(lobby, harness.bob)
+    assert not has_source(lobby, "join")
 
     full = await harness.carol.slash(
         "strife",
@@ -436,7 +397,7 @@ async def test_join_leave_ready_slash_and_buttons(harness: BotHarness) -> None:
         channel=harness.games_channel_id,
     )
     assert harness.shows(full.text(), "errors.lobby_full")
-    assert not _mentions(refresh_message(harness, lobby), harness.carol)
+    assert not shows_user(refresh_message(harness, lobby), harness.carol)
 
     too_few = await harness.dave.slash(
         "strife", subcommand="lobby ready", channel=harness.games_channel_id
@@ -470,26 +431,26 @@ async def test_join_leave_ready_slash_and_buttons(harness: BotHarness) -> None:
     )
     assert harness.shows(left.text(), "lobby.left")
     lobby = refresh_message(harness, lobby)
-    assert not _mentions(lobby, harness.bob)
-    assert _source_enabled(lobby, "join")
+    assert not shows_user(lobby, harness.bob)
+    assert has_source(lobby, "join")
 
     await harness.bob.click(lobby, source="join")
-    other = await _create_lobby(harness, harness.carol, "connect_four")
+    other = await create_lobby(harness, harness.carol, "connect_four")
     busy = await harness.bob.click(other, source="join")
     assert harness.shows(busy.text(), "errors.already_in_session")
-    assert not _mentions(refresh_message(harness, other), harness.bob)
+    assert not shows_user(refresh_message(harness, other), harness.bob)
 
 
 async def test_creator_leave_transfers_and_solo_leave_closes(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     lobby_id = int(lobby["id"])
     await harness.bob.click(lobby, source="join")
     await harness.alice.click(refresh_message(harness, lobby), source="leave")
     lobby = refresh_message(harness, lobby)
-    assert not _mentions(lobby, harness.alice)
-    assert _mentions(lobby, harness.bob)
+    assert not shows_user(lobby, harness.alice)
+    assert shows_user(lobby, harness.bob)
 
     kicked = await harness.bob.slash(
         "strife",
@@ -511,7 +472,7 @@ async def test_creator_leave_transfers_and_solo_leave_closes(
 async def test_kick_end_clear_ready_privacy_and_rules_commands(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     await harness.bob.click(lobby, source="join")
     lobby = refresh_message(harness, lobby)
     await harness.alice.click(lobby, source="ready")
@@ -549,8 +510,8 @@ async def test_kick_end_clear_ready_privacy_and_rules_commands(
     )
     assert harness.shows(kicked.text(), "lobby.player_kicked")
     lobby = refresh_message(harness, lobby)
-    assert not _mentions(lobby, harness.bob)
-    assert _source_enabled(lobby, "join")
+    assert not shows_user(lobby, harness.bob)
+    assert has_source(lobby, "join")
 
     await harness.bob.click(lobby, source="join")
     lobby = refresh_message(harness, lobby)
@@ -629,7 +590,7 @@ async def test_kick_end_clear_ready_privacy_and_rules_commands(
 async def test_private_request_approve_deny_preapprove_blacklist_commands(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "liars_dice", private=True)
+    lobby = await create_lobby(harness, harness.alice, "liars_dice", private=True)
     pending = await harness.bob.click(lobby, source="join")
     assert harness.shows(pending.text(), "lobby.request_sent")
     again = await harness.bob.click(refresh_message(harness, lobby), source="join")
@@ -651,9 +612,9 @@ async def test_private_request_approve_deny_preapprove_blacklist_commands(
     )
     assert harness.shows(approved.text(), "lobby.player_approved")
     lobby = refresh_message(harness, lobby)
-    assert _mentions(lobby, harness.bob)
+    assert shows_user(lobby, harness.bob)
 
-    public = await _create_lobby(harness, harness.dave)
+    public = await create_lobby(harness, harness.dave)
     not_private = await harness.dave.slash(
         "strife",
         subcommand="lobby preapprove",
@@ -661,7 +622,7 @@ async def test_private_request_approve_deny_preapprove_blacklist_commands(
         channel=harness.games_channel_id,
     )
     assert harness.shows(not_private.text(), "errors.lobby_not_private")
-    assert _source_enabled(refresh_message(harness, public), "join")
+    assert has_source(refresh_message(harness, public), "join")
 
     self_pre = await harness.alice.slash(
         "strife",
@@ -708,7 +669,7 @@ async def test_private_request_approve_deny_preapprove_blacklist_commands(
     blocked = await harness.carol.click(lobby, source="join")
     assert harness.shows(blocked.text(), "errors.request_denied")
 
-    withdrawn_lobby = await _create_lobby(harness, harness.carol, private=True)
+    withdrawn_lobby = await create_lobby(harness, harness.carol, private=True)
     await harness.eve.click(withdrawn_lobby, source="join")
     withdrawn = await harness.eve.slash(
         "strife", subcommand="lobby leave", channel=harness.games_channel_id
@@ -765,7 +726,7 @@ async def test_private_request_approve_deny_preapprove_blacklist_commands(
 
 
 async def test_bot_add_remove_and_ready_reset(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     none = await harness.bob.slash(
         "strife", subcommand="bot add", channel=harness.games_channel_id
     )
@@ -793,7 +754,7 @@ async def test_bot_add_remove_and_ready_reset(harness: BotHarness) -> None:
     lobby = refresh_message(harness, lobby)
     blob = text(lobby)
     assert "Bot-easy-1" in blob
-    assert _source_enabled(lobby, "ready")
+    assert has_source(lobby, "ready")
 
     full = await harness.alice.slash(
         "strife", subcommand="bot add", channel=harness.games_channel_id
@@ -823,7 +784,7 @@ async def test_bot_add_remove_and_ready_reset(harness: BotHarness) -> None:
     await harness.alice.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
-    dice = await _create_lobby(harness, harness.alice, "liars_dice")
+    dice = await create_lobby(harness, harness.alice, "liars_dice")
     await harness.alice.slash(
         "strife",
         subcommand="bot add",
@@ -834,7 +795,7 @@ async def test_bot_add_remove_and_ready_reset(harness: BotHarness) -> None:
     dice = refresh_message(harness, dice)
     assert "Bot-easy-1" in text(dice)
     assert "Bot-easy-2" in text(dice)
-    dice = await _seat(harness, dice, harness.bob)
+    dice = await join_lobby(harness, dice, harness.bob)
     await harness.alice.click(dice, source="ready")
     dice = refresh_message(harness, dice)
     assert harness.shows(text(dice), "lobby.ready")
@@ -853,7 +814,7 @@ async def test_bot_add_remove_and_ready_reset(harness: BotHarness) -> None:
 async def test_liars_dice_option_types_and_clear_ready_button(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "liars_dice")
+    lobby = await create_lobby(harness, harness.alice, "liars_dice")
     await harness.bob.click(lobby, source="join")
     lobby = refresh_message(harness, lobby)
     await harness.alice.click(lobby, source="ready")
@@ -919,7 +880,7 @@ async def test_liars_dice_option_types_and_clear_ready_button(
 
 
 async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "chess")
+    lobby = await create_lobby(harness, harness.alice, "chess")
     outsider = await harness.carol.click(lobby, source="settings")
     assert harness.shows(outsider.text(), "errors.not_in_lobby")
 
@@ -938,7 +899,7 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
     opened = await harness.alice.click(view, custom_id=modal_btn.custom_id)
     assert opened.modal, "int option did not open a modal"
     bad = await harness.alice.submit_modal(
-        opened, **_modal_fields(opened.modal, "nope")
+        opened, **modal_fields(opened.modal, "nope")
     )
     assert harness.shows(bad.text(), "lobby.invalid_int_option")
 
@@ -946,14 +907,14 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
         refresh_message(harness, view), custom_id=modal_btn.custom_id
     )
     ranged = await harness.alice.submit_modal(
-        opened, **_modal_fields(opened.modal, "999")
+        opened, **modal_fields(opened.modal, "999")
     )
     assert harness.shows(ranged.text(), "lobby.int_option_out_of_range")
 
     opened = await harness.alice.click(
         refresh_message(harness, view), custom_id=modal_btn.custom_id
     )
-    await harness.alice.submit_modal(opened, **_modal_fields(opened.modal, "10"))
+    await harness.alice.submit_modal(opened, **modal_fields(opened.modal, "10"))
     lobby = refresh_message(harness, lobby)
     assert "Clock (minutes): 10" in text(lobby)
 
@@ -997,7 +958,7 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
     kick = await harness.alice.select(view, [str(harness.bob.id)], source="kick")
     assert harness.shows(kick.text(), "lobby.player_kicked")
     lobby = refresh_message(harness, lobby)
-    assert not _mentions(lobby, harness.bob)
+    assert not shows_user(lobby, harness.bob)
 
     view = await open_settings(harness.alice, lobby)
     view = await open_settings_tab(harness.alice, view, "rules")
@@ -1012,7 +973,7 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
     lobby = refresh_message(harness, lobby)
     assert not harness.shows(text(lobby), "lobby.private_indicator")
 
-    c4 = await _create_lobby(harness, harness.eve, "connect_four")
+    c4 = await create_lobby(harness, harness.eve, "connect_four")
     c4_view = await open_settings(harness.eve, c4)
     rule_label = harness.t("lobby.settings_tab_rules")
     assert not any((button.label or "") == rule_label for button in buttons(c4_view))
@@ -1029,7 +990,7 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
 async def test_settings_bot_selects_privacy_end_and_stale_click(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     view = await open_settings(harness.alice, lobby)
     await harness.alice.select(view, ["easy"], source="bot_add")
     lobby = refresh_message(harness, lobby)
@@ -1055,7 +1016,7 @@ async def test_settings_bot_selects_privacy_end_and_stale_click(
 async def test_private_lobby_card_approve_deny_and_leave_withdraw(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice, private=True)
+    lobby = await create_lobby(harness, harness.alice, private=True)
     await harness.bob.click(lobby, source="join")
     lobby = refresh_message(harness, lobby)
     outsider = await harness.carol.select(
@@ -1090,13 +1051,13 @@ async def test_private_lobby_card_approve_deny_and_leave_withdraw(
     lobby = refresh_message(harness, lobby)
     await harness.alice.select(lobby, [str(harness.dave.id)], source="approve")
     lobby = refresh_message(harness, lobby)
-    assert _mentions(lobby, harness.dave)
+    assert shows_user(lobby, harness.dave)
     member_access = await open_settings(harness.dave, lobby)
     member_access = await open_settings_tab(harness.dave, member_access, "access")
     assert harness.shows(text(member_access), "lobby.settings_readonly_hint")
     assert harness.shows(text(member_access), "lobby.private_access_summary")
 
-    pre_join = await _create_lobby(harness, harness.eve, private=True)
+    pre_join = await create_lobby(harness, harness.eve, private=True)
     await harness.eve.slash(
         "strife",
         subcommand="lobby preapprove",
@@ -1104,15 +1065,15 @@ async def test_private_lobby_card_approve_deny_and_leave_withdraw(
         channel=harness.games_channel_id,
     )
     await harness.bob.click(refresh_message(harness, pre_join), source="join")
-    assert _mentions(refresh_message(harness, pre_join), harness.bob)
+    assert shows_user(refresh_message(harness, pre_join), harness.bob)
 
 
 async def test_pending_pruned_when_requester_seats_elsewhere(
     harness: BotHarness,
 ) -> None:
-    private = await _create_lobby(harness, harness.alice, private=True)
+    private = await create_lobby(harness, harness.alice, private=True)
     await harness.carol.click(private, source="join")
-    public = await _create_lobby(harness, harness.dave)
+    public = await create_lobby(harness, harness.dave)
     await harness.carol.click(public, source="join")
     private = refresh_message(harness, private)
     assert not any(sel.source == "approve" for sel in selects(private))
@@ -1123,14 +1084,14 @@ async def test_pending_pruned_when_requester_seats_elsewhere(
         channel=harness.games_channel_id,
     )
     assert harness.shows(stale.text(), "errors.no_pending_request")
-    assert _mentions(refresh_message(harness, public), harness.carol)
+    assert shows_user(refresh_message(harness, public), harness.carol)
 
 
 async def test_autostart_when_unready_player_leaves_or_is_removed(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "liars_dice")
-    lobby = await _seat(harness, lobby, harness.bob, harness.carol)
+    lobby = await create_lobby(harness, harness.alice, "liars_dice")
+    lobby = await join_lobby(harness, lobby, harness.bob, harness.carol)
     await harness.alice.click(lobby, source="ready")
     await harness.bob.click(refresh_message(harness, lobby), source="ready")
     await harness.carol.click(refresh_message(harness, lobby), source="leave")
@@ -1145,8 +1106,8 @@ async def test_autostart_when_unready_player_leaves_or_is_removed(
     assert harness.alice.id in seats and harness.bob.id in seats
     assert harness.carol.id not in seats
 
-    second = await _create_lobby(harness, harness.dave, "liars_dice")
-    second = await _seat(harness, second, harness.eve, harness.carol)
+    second = await create_lobby(harness, harness.dave, "liars_dice")
+    second = await join_lobby(harness, second, harness.eve, harness.carol)
     await harness.dave.click(second, source="ready")
     await harness.eve.click(refresh_message(harness, second), source="ready")
     await harness.dave.slash(
@@ -1174,8 +1135,8 @@ async def test_autostart_when_unready_player_leaves_or_is_removed(
 async def test_blacklist_autostart_and_start_abort_restores_lobby(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "liars_dice")
-    lobby = await _seat(harness, lobby, harness.bob, harness.carol)
+    lobby = await create_lobby(harness, harness.alice, "liars_dice")
+    lobby = await join_lobby(harness, lobby, harness.bob, harness.carol)
     await harness.alice.click(lobby, source="ready")
     await harness.bob.click(refresh_message(harness, lobby), source="ready")
     await harness.alice.slash(
@@ -1193,8 +1154,8 @@ async def test_blacklist_autostart_and_start_abort_restores_lobby(
     )
     assert row is not None and row["status"] == "live"
 
-    other = await _create_lobby(harness, harness.dave)
-    other = await _seat(harness, other, harness.eve)
+    other = await create_lobby(harness, harness.dave)
+    other = await join_lobby(harness, other, harness.eve)
     harness.discord.fail_next(
         "POST",
         "/channels/{channel_id}/messages/{message_id}/threads",
@@ -1207,8 +1168,8 @@ async def test_blacklist_autostart_and_start_abort_restores_lobby(
         blob, "lobby.already_dead"
     )
     other = refresh_message(harness, other)
-    assert _source_enabled(other, "ready")
-    assert _mentions(other, harness.dave)
+    assert has_source(other, "ready")
+    assert shows_user(other, harness.dave)
     assert (
         await harness.db.fetchval(
             "SELECT count(*) FROM matches WHERE game_key = 'tictactoe' AND status = 'live'"
@@ -1218,13 +1179,13 @@ async def test_blacklist_autostart_and_start_abort_restores_lobby(
 
 
 async def test_in_game_lobby_commands_and_closed_click(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     join_id = next(
         button.custom_id
         for button in buttons(lobby)
         if button.source == "join" and button.custom_id
     )
-    lobby = await _seat(harness, lobby, harness.bob)
+    lobby = await join_lobby(harness, lobby, harness.bob)
     await harness.alice.click(lobby, source="ready")
     await harness.bob.click(refresh_message(harness, lobby), source="ready")
     await harness.wait_for(
@@ -1244,7 +1205,7 @@ async def test_in_game_lobby_commands_and_closed_click(harness: BotHarness) -> N
 
 
 async def test_restart_closes_open_lobby(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     lobby_id = int(lobby["id"])
     await harness.bob.click(lobby, source="join")
     await harness.restart()
@@ -1262,7 +1223,7 @@ async def test_restart_closes_open_lobby(harness: BotHarness) -> None:
 
 
 async def test_join_message_gone_reports_dead_lobby(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     harness.discord.fail_next(
         "PATCH",
         "/channels/{channel_id}/messages/{message_id}",
@@ -1345,7 +1306,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
         "autocomplete.not_creator_change_options",
     )
 
-    lobby = await _create_lobby(harness, harness.alice)
+    lobby = await create_lobby(harness, harness.alice)
     creators = await harness.bob.autocomplete(
         "strife", focused="creator", subcommand="lobby join"
     )
@@ -1444,7 +1405,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     assert "random" in _choice_values(value_prefix)
     assert "creator" not in _choice_values(value_prefix)
 
-    c4 = await _create_lobby(harness, harness.dave, "connect_four")
+    c4 = await create_lobby(harness, harness.dave, "connect_four")
     no_opts = await harness.dave.autocomplete(
         "strife", focused="key", subcommand="lobby option"
     )
@@ -1454,7 +1415,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     )
     assert harness.discord.get_message(int(c4["id"])) is None
 
-    dice = await _create_lobby(harness, harness.carol, "liars_dice")
+    dice = await create_lobby(harness, harness.carol, "liars_dice")
     bools = await harness.carol.autocomplete(
         "strife",
         focused="value",
@@ -1476,7 +1437,7 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     )
     assert harness.discord.get_message(int(dice["id"])) is None
 
-    private = await _create_lobby(harness, harness.eve, private=True)
+    private = await create_lobby(harness, harness.eve, private=True)
     empty_pending = await harness.eve.autocomplete(
         "strife", focused="user", subcommand="lobby approve"
     )
@@ -1539,8 +1500,8 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
 
 
 async def test_replay_autocomplete_after_completed_match(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    lobby = await _seat(harness, lobby, harness.bob)
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
     await harness.alice.click(lobby, source="ready")
     await harness.bob.click(refresh_message(harness, lobby), source="ready")
     await harness.wait_for(
@@ -1615,10 +1576,10 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
         },
     )
 
-    ttt = await _create_lobby(harness, harness.alice)
+    ttt = await create_lobby(harness, harness.alice)
     assert "Random" in text(ttt)
 
-    dice = await _create_lobby(harness, harness.dave, "liars_dice")
+    dice = await create_lobby(harness, harness.dave, "liars_dice")
     blob = text(dice)
     assert "Dice Count: 4" in blob
     assert harness.t("lobby.off_label") in blob
@@ -1629,7 +1590,7 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
     await harness.alice.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
-    nobot = await _create_lobby(harness, harness.alice, "nobot")
+    nobot = await create_lobby(harness, harness.alice, "nobot")
     view = await open_settings(harness.alice, nobot)
     assert not any(sel.source == "bot_add" for sel in selects(view))
     refused = await harness.alice.slash(
@@ -1644,8 +1605,8 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
 
-    first = await _create_lobby(harness, harness.alice, "seatfirst")
-    first = await _seat(harness, first, harness.bob)
+    first = await create_lobby(harness, harness.alice, "seatfirst")
+    first = await join_lobby(harness, first, harness.bob)
     await harness.alice.click(first, source="ready")
     await harness.bob.click(refresh_message(harness, first), source="ready")
     await harness.wait_for(
@@ -1660,8 +1621,8 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
     assert seats[harness.bob.id] == 1
     await _free_match(harness, thread.id, harness.alice, harness.bob)
 
-    joined = await _create_lobby(harness, harness.carol, "seatjoined")
-    joined = await _seat(harness, joined, harness.dave)
+    joined = await create_lobby(harness, harness.carol, "seatjoined")
+    joined = await join_lobby(harness, joined, harness.dave)
     await harness.carol.click(joined, source="ready")
     await harness.dave.click(refresh_message(harness, joined), source="ready")
     await harness.wait_for(
@@ -1682,8 +1643,8 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
     assert joined_seats[harness.dave.id] == 1
     await _free_match(harness, joined_thread.id, harness.carol, harness.dave)
 
-    reversed_lobby = await _create_lobby(harness, harness.eve, "seatreversed")
-    reversed_lobby = await _seat(harness, reversed_lobby, harness.alice, harness.bob)
+    reversed_lobby = await create_lobby(harness, harness.eve, "seatreversed")
+    reversed_lobby = await join_lobby(harness, reversed_lobby, harness.alice, harness.bob)
     await harness.eve.click(reversed_lobby, source="ready")
     await harness.alice.click(refresh_message(harness, reversed_lobby), source="ready")
     await harness.bob.click(refresh_message(harness, reversed_lobby), source="ready")
@@ -1706,19 +1667,19 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
     assert rev_seats[harness.eve.id] == 2
     await _free_match(harness, rev_thread.id, harness.bob, harness.alice, harness.eve)
 
-    open_lobby = await _create_lobby(harness, harness.carol, "seatopen")
-    open_lobby = await _seat(harness, open_lobby, harness.dave, harness.eve)
-    assert _source_enabled(refresh_message(harness, open_lobby), "join")
+    open_lobby = await create_lobby(harness, harness.carol, "seatopen")
+    open_lobby = await join_lobby(harness, open_lobby, harness.dave, harness.eve)
+    assert has_source(refresh_message(harness, open_lobby), "join")
     fourth = await harness.alice.click(
         refresh_message(harness, open_lobby), source="join"
     )
     blob = fourth.text()
     assert not harness.shows(blob, "errors.lobby_full")
-    assert _mentions(refresh_message(harness, open_lobby), harness.alice)
+    assert shows_user(refresh_message(harness, open_lobby), harness.alice)
 
 
 async def test_int_option_modal_after_lobby_ends(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "chess")
+    lobby = await create_lobby(harness, harness.alice, "chess")
     view = await open_settings(harness.alice, lobby)
     view = await open_settings_tab(harness.alice, view, "rules")
     modal_btn = next(button for button in buttons(view) if button.source == "opt_modal")
@@ -1728,21 +1689,21 @@ async def test_int_option_modal_after_lobby_ends(harness: BotHarness) -> None:
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )
     result = await harness.alice.submit_modal(
-        opened, **_modal_fields(opened.modal, "5")
+        opened, **modal_fields(opened.modal, "5")
     )
     assert harness.shows(result.text(), "lobby.already_dead")
 
 
 async def test_option_selects_on_rules_tab(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    lobby = await _seat(harness, lobby, harness.bob)
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
     view = await open_settings(harness.alice, lobby)
     view = await open_settings_tab(harness.alice, view, "rules")
     await harness.alice.select(view, ["random"], source="opt")
     lobby = refresh_message(harness, lobby)
     assert "Random" in text(lobby)
 
-    dice = await _create_lobby(harness, harness.carol, "liars_dice")
+    dice = await create_lobby(harness, harness.carol, "liars_dice")
     view = await open_settings(harness.carol, dice)
     view = await open_settings_tab(harness.carol, view, "rules")
     bool_sel = next(
@@ -1772,21 +1733,21 @@ async def test_option_selects_on_rules_tab(harness: BotHarness) -> None:
 async def test_access_tab_forged_self_kick_and_self_blacklist(
     harness: BotHarness,
 ) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    lobby = await _seat(harness, lobby, harness.bob)
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
     view = await open_settings(harness.alice, lobby)
     view = await open_settings_tab(harness.alice, view, "access")
     self_kick = await harness.alice.select(view, [str(harness.alice.id)], source="kick")
     assert harness.shows(self_kick.text(), "errors.cannot_kick_self")
-    assert _mentions(refresh_message(harness, lobby), harness.alice)
+    assert shows_user(refresh_message(harness, lobby), harness.alice)
 
     self_ban = await harness.alice.select(
         refresh_message(harness, view), [str(harness.alice.id)], source="add_blacklist"
     )
     assert harness.shows(self_ban.text(), "errors.cannot_blacklist_self")
     lobby = refresh_message(harness, lobby)
-    assert _mentions(lobby, harness.alice)
-    assert not _source_enabled(lobby, "join")
+    assert shows_user(lobby, harness.alice)
+    assert not has_source(lobby, "join")
     full = await harness.carol.slash(
         "strife",
         subcommand="lobby join",
@@ -1797,8 +1758,8 @@ async def test_access_tab_forged_self_kick_and_self_blacklist(
 
 
 async def test_slash_ready_starts_match(harness: BotHarness) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    lobby = await _seat(harness, lobby, harness.bob)
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
     await harness.alice.slash(
         "strife", subcommand="lobby ready", channel=harness.games_channel_id
     )
@@ -1821,8 +1782,8 @@ async def test_slash_ready_starts_match(harness: BotHarness) -> None:
 async def test_private_busy_request_and_approve_when_full(
     harness: BotHarness,
 ) -> None:
-    private = await _create_lobby(harness, harness.alice, private=True)
-    public = await _create_lobby(harness, harness.dave)
+    private = await create_lobby(harness, harness.alice, private=True)
+    public = await create_lobby(harness, harness.dave)
     await harness.bob.click(public, source="join")
     busy = await harness.bob.click(refresh_message(harness, private), source="join")
     assert harness.shows(busy.text(), "errors.already_in_session")
@@ -1839,7 +1800,7 @@ async def test_private_busy_request_and_approve_when_full(
         channel=harness.games_channel_id,
     )
     private = refresh_message(harness, private)
-    assert _mentions(private, harness.carol)
+    assert shows_user(private, harness.carol)
     assert harness.shows(text(private), "lobby.approve_full_hint")
     assert not any(sel.source == "approve" for sel in selects(private))
     full = await harness.alice.slash(
@@ -1856,13 +1817,13 @@ async def test_private_busy_request_and_approve_when_full(
         values=[str(harness.eve.id)],
     )
     assert harness.shows(stale.text(), "errors.lobby_full_creator")
-    assert not _mentions(refresh_message(harness, private), harness.eve)
+    assert not shows_user(refresh_message(harness, private), harness.eve)
 
 
 async def test_join_autocomplete_in_dm_has_no_guild_lobbies(
     harness: BotHarness,
 ) -> None:
-    await _create_lobby(harness, harness.alice)
+    await create_lobby(harness, harness.alice)
     dm_id = harness.ensure_dm_channel(harness.bob)
     choices = await harness.bob.autocomplete(
         "strife",

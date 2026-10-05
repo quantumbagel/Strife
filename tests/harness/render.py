@@ -371,3 +371,77 @@ def tile_button(message: dict[str, Any], col: int, row: int) -> ButtonInfo:
         if button.source == source:
             return button
     raise AssertionError(f"no board tile {source} on message {message.get('id')}")
+
+
+def find_button(
+    message: dict[str, Any], *, source: str | None = None, label: str | None = None
+) -> ButtonInfo:
+    """First button matching *source* and/or *label*."""
+    for button in buttons(message):
+        if source is not None and button.source != source:
+            continue
+        if label is not None and (button.label or "") != label:
+            continue
+        return button
+    raise AssertionError(
+        f"no button source={source!r} label={label!r} "
+        f"available={[(b.source, b.label, b.disabled) for b in buttons(message)]}"
+    )
+
+
+def has_source(message: dict[str, Any], source: str, *, enabled: bool = True) -> bool:
+    """Whether a button or select with *source* is present (and enabled, by default)."""
+    for button in buttons(message):
+        if button.source == source:
+            return (not button.disabled) if enabled else True
+    for sel in selects(message):
+        if sel.source == source:
+            return (not sel.disabled) if enabled else True
+    return False
+
+
+def enabled_select(message: dict[str, Any], source: str) -> SelectInfo | None:
+    for sel in selects(message):
+        if sel.source == source and not sel.disabled and sel.custom_id:
+            return sel
+    return None
+
+
+def custom_id_for(message: dict[str, Any], source: str) -> str:
+    """The custom_id of the first button or select with *source*."""
+    for button in buttons(message):
+        if button.source == source and button.custom_id:
+            return button.custom_id
+    for sel in selects(message):
+        if sel.source == source and sel.custom_id:
+            return sel.custom_id
+    raise AssertionError(f"no custom_id for source={source!r}")
+
+
+def modal_fields(modal: dict[str, Any], value: str) -> dict[str, str]:
+    """Fill every text input of *modal* with *value*."""
+    fields: dict[str, str] = {}
+    for item in walk_components(modal.get("components") or []):
+        if int(item.get("type") or 0) == 4 and item.get("custom_id"):
+            fields[str(item["custom_id"])] = value
+    assert fields, f"modal has no text inputs: {modal}"
+    return fields
+
+
+def shows_user(message: dict[str, Any], user: Any) -> bool:
+    """Whether *message* mentions *user* or shows their name."""
+    blob = text(message)
+    return user.mention in blob or user.name in blob
+
+
+def select_type(message: dict[str, Any], source: str) -> int:
+    """Discord component type of the select with *source* (string, user, channel…)."""
+    match = next((sel for sel in selects(message) if sel.source == source), None)
+    if match is None:
+        raise AssertionError(f"no select source={source!r}")
+    return int(match.component_type)
+
+
+def tictactoe_board(harness: Any, thread_id: int) -> dict[str, Any]:
+    """The latest nine-tile tic-tac-toe board in *thread_id*."""
+    return find_board(harness, thread_id, source_prefix="tile_", count=9)
