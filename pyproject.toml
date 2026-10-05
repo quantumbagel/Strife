@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "pytest-cov>=6"]
 
 [project.scripts]
 strife = "strife.__main__:main"
@@ -44,3 +44,16 @@ markers = [
 "templates/game-plugin/__init__.py" = ["N999"]
 # Harness helpers fail with AssertionError on bad input and swallow teardown errors on purpose.
 "tests/**" = ["S110", "TRY004"]
+
+[tool.coverage.run]
+source = ["strife"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "raise NotImplementedError",
+  "\\.\\.\\.$",
+]

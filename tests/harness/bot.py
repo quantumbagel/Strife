@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import re
 import shutil
+import string
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -543,6 +545,37 @@ class BotHarness:
         if last_exc is not None:
             detail = f"{detail} (last error: {last_exc})"
         raise AssertionError(detail)
+
+    def t(self, key: str, **fmt: object) -> str:
+        """User-facing string for ``key`` from the running bot's text.toml.
+
+        Assert against this instead of copying wording into tests. Unlike the
+        bot's lookup, a missing key fails the test.
+        """
+        section, _, name = key.partition(".")
+        try:
+            raw = self.bot.config.text._data[section][name]
+        except KeyError:
+            raise AssertionError(f"text.toml has no key {key!r}") from None
+        return raw.format(**fmt) if fmt else raw
+
+    def t_pattern(self, key: str, **fmt: object) -> re.Pattern[str]:
+        """Regex for ``key`` where placeholders not given in ``fmt`` match anything."""
+        raw = self.t(key)
+        parts: list[str] = []
+        for literal, field, _spec, _conv in string.Formatter().parse(raw):
+            parts.append(re.escape(literal))
+            if field is None:
+                continue
+            if field in fmt:
+                parts.append(re.escape(str(fmt[field])))
+            else:
+                parts.append(".*?")
+        return re.compile("".join(parts), re.DOTALL)
+
+    def shows(self, blob: str, key: str, **fmt: object) -> bool:
+        """True when ``blob`` contains the ``key`` string (unknown placeholders are wildcards)."""
+        return self.t_pattern(key, **fmt).search(blob) is not None
 
     def thread_for(
         self, parent_id: int | None = None, *, name_contains: str | None = None
