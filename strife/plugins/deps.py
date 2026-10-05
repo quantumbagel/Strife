@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import importlib.metadata
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -122,6 +124,24 @@ def collect_requirements(roots: Iterable[Path]) -> list[str]:
 
 
 _PIP_TIMEOUT_SECONDS = 600
+_CONSTRAINT_SKIP = frozenset({"pip", "setuptools", "wheel", "strife"})
+
+
+@lru_cache(maxsize=1)
+def _host_constraint_lines() -> list[str]:
+    """Pin the host dependency closure to its installed versions.
+
+    Plugin extras may add packages but never move one the bot runs on.
+    """
+    lines: list[str] = []
+    for name in sorted(host_protected_distributions() - _CONSTRAINT_SKIP):
+        try:
+            version = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        if version:
+            lines.append(f"{name}=={version}")
+    return lines
 
 
 def pip_install(requirements: Sequence[str]) -> None:
@@ -132,33 +152,66 @@ def pip_install(requirements: Sequence[str]) -> None:
         _parse_requirement(item)
         validated.append(item.strip())
     log.info("pip install %s", " ".join(validated))
+    fd, constraints_path = tempfile.mkstemp(
+        prefix="strife-pip-constraints-", suffix=".txt"
+    )
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", *validated],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PIP_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired as exc:
-        tail = exc.stderr or exc.stdout or ""
-        if isinstance(tail, bytes):
-            tail = tail.decode("utf-8", errors="replace")
-        tail = (tail or "").strip()[-800:]
-        log.error(
-            "pip install timed out after %ss for %s: %s",
-            _PIP_TIMEOUT_SECONDS,
-            validated,
-            tail,
-        )
-        raise PluginError(
-            f"pip install timed out after {_PIP_TIMEOUT_SECONDS}s for {validated}"
-            + (f": {tail}" if tail else "")
-        ) from exc
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        log.error("pip install failed for %s: %s", validated, detail[-800:])
-        raise PluginError(f"pip install failed for {validated}: {detail[-800:]}")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(_host_constraint_lines()) + "\n")
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "-c",
+                    constraints_path,
+                    *validated,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_PIP_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            tail = exc.stderr or exc.stdout or ""
+            if isinstance(tail, bytes):
+                tail = tail.decode("utf-8", errors="replace")
+            tail = (tail or "").strip()[-800:]
+            log.error(
+                "pip install timed out after %ss for %s: %s",
+                _PIP_TIMEOUT_SECONDS,
+                validated,
+                tail,
+            )
+            raise PluginError(
+                f"pip install timed out after {_PIP_TIMEOUT_SECONDS}s for {validated}"
+                + (f": {tail}" if tail else "")
+            ) from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            tail = detail[-800:]
+            log.error("pip install failed for %s: %s", validated, tail)
+            probe = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+            if (
+                "conflict" in probe
+                or "resolutionimpossible" in probe
+                or "cannot install" in probe
+                or "conflicting dependencies" in probe
+            ):
+                raise PluginError(
+                    f"pip install failed for {validated}: a plugin dependency conflicts "
+                    f"with the bot's own packages. {tail}"
+                )
+            raise PluginError(
+                f"pip install failed for {validated}" + (f": {tail}" if tail else "")
+            )
+    finally:
+        try:
+            os.unlink(constraints_path)
+        except OSError:
+            pass
 
 
 def pip_uninstall(distributions: Sequence[str]) -> None:

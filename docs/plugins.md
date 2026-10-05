@@ -71,7 +71,7 @@ Git plugins live in `plugins/<key>/` (compose mounts `./plugins`). During `strif
 
 ## Dependencies
 
-If `STRIFE_SYNC_PLUGIN_DEPS` is true (default), boot pip-installs **missing** extras for active plugins (off the event loop). Missing = distribution absent or version doesn’t match (`chess>=1.11.2`). The Docker image runs `python -m strife.plugins sync-deps --builtins-only` at build so Chess works on first start.
+If `STRIFE_SYNC_PLUGIN_DEPS` is true (default), boot pip-installs **missing** extras for active plugins (off the event loop). Missing = distribution absent or version doesn’t match (`chess>=1.11.2`). Installs pass a pip constraints file that pins the host’s dependency closure (strife’s requirements and their installed transitive requires, excluding pip/setuptools/wheel) to exact installed versions, so an extra cannot upgrade, downgrade, or replace the bot’s own packages — pip fails instead (conflict / ResolutionImpossible errors say a plugin dependency conflicts with the bot’s packages). Directly naming a host-protected package is still rejected before pip runs. The Docker image runs `python -m strife.plugins sync-deps --builtins-only` at build so Chess works on first start.
 
 Live install/update/uninstall do **not** call pip. If extras are missing after install, files stay and the owner is told to restart. A failed update still restores the previous files. Extras are never pip-uninstalled from a running bot.
 

@@ -240,6 +240,13 @@ class PluginManager:
             except PluginError as exc:
                 log.error("%s", exc)
                 continue
+            except Exception:
+                log.exception(
+                    "Unexpected error loading plugin %s from %s",
+                    record.key,
+                    record.root,
+                )
+                continue
             if self.games_yaml_path is not None and registry.contains(record.key):
                 try:
                     has_row = has_game_entry(self.games_yaml_path, record.key)

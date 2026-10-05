@@ -50,10 +50,28 @@ class PluginRecord:
 def load_manifest(path: Path) -> PluginManifest:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise PluginError(f"Cannot read plugin manifest {path}: {exc}") from exc
 
-    key = str(data.get("key") or "").strip()
+    try:
+        return _parse_manifest_data(path, data)
+    except PluginError:
+        raise
+    except (TypeError, AttributeError, ValueError) as exc:
+        raise PluginError(f"{path}: invalid plugin manifest: {exc}") from exc
+
+
+def _parse_manifest_data(path: Path, data: object) -> PluginManifest:
+    if not isinstance(data, dict):
+        raise PluginError(f"{path}: plugin manifest must be a table")
+
+    key_value = data.get("key")
+    if key_value is None:
+        key = ""
+    elif not isinstance(key_value, str):
+        raise PluginError(f"{path}: 'key' must be a string")
+    else:
+        key = key_value.strip()
     if not KEY_RE.match(key):
         raise PluginError(
             f"{path}: 'key' must be a lowercase identifier (letter, then letters/digits/underscore, max 32)"
@@ -61,16 +79,24 @@ def load_manifest(path: Path) -> PluginManifest:
     if key in RESERVED_KEYS:
         raise PluginError(f"{path}: 'key' '{key}' is reserved by the platform")
 
-    raw_deps = data.get("dependencies") or ()
-    if isinstance(raw_deps, str):
+    raw_deps = data.get("dependencies")
+    if raw_deps is None:
+        raw_dep_items: tuple[str, ...] = ()
+    elif isinstance(raw_deps, str):
         raw_dep_items = (raw_deps,)
+    elif isinstance(raw_deps, (list, tuple)):
+        items: list[str] = []
+        for item in raw_deps:
+            if not isinstance(item, str):
+                raise PluginError(
+                    f"{path}: 'dependencies' must be a list of requirement strings"
+                )
+            items.append(item)
+        raw_dep_items = tuple(items)
     else:
-        try:
-            raw_dep_items = tuple(str(item) for item in raw_deps)
-        except TypeError as exc:
-            raise PluginError(
-                f"{path}: 'dependencies' must be a list of requirement strings"
-            ) from exc
+        raise PluginError(
+            f"{path}: 'dependencies' must be a list of requirement strings"
+        )
 
     from strife.plugins.deps import _parse_requirement
 
@@ -82,17 +108,24 @@ def load_manifest(path: Path) -> PluginManifest:
             raise PluginError(f"{path}: {exc}") from exc
         deps.append(item.strip())
 
-    if (
-        "version" not in data
-        or data.get("version") is None
-        or str(data.get("version")).strip() == ""
+    version_value = data.get("version")
+    if version_value is None or (
+        isinstance(version_value, str) and version_value.strip() == ""
     ):
         raise PluginError(f"{path}: 'version' is required")
-    version = str(data.get("version")).strip()
+    if not isinstance(version_value, str):
+        raise PluginError(f"{path}: 'version' must be a string")
+    version = version_value.strip()
     if parse_version(version) is None:
         raise PluginError(f"{path}: version '{version}' is not a version")
 
-    platform_version = str(data.get("platform_version") or "").strip()
+    platform_value = data.get("platform_version")
+    if platform_value is None:
+        platform_version = ""
+    elif not isinstance(platform_value, str):
+        raise PluginError(f"{path}: 'platform_version' must be a string")
+    else:
+        platform_version = platform_value.strip()
     if not platform_version:
         raise PluginError(f"{path}: 'platform_version' is required")
     if parse_version(platform_version) is None:
@@ -128,6 +161,9 @@ def collect_plugin_manifests(root: Path) -> list[PluginManifest]:
             manifest = load_manifest(toml_path)
         except PluginError as exc:
             log.error("%s", exc)
+            continue
+        except Exception:
+            log.exception("Failed to load plugin manifest %s", toml_path)
             continue
         previous = by_key.get(manifest.key)
         if previous is not None:
