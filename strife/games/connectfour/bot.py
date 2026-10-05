@@ -8,9 +8,6 @@ if TYPE_CHECKING:
 
 def choose_move(game: ConnectFour, difficulty: str, seat: int) -> int:
     valid_moves = game.get_valid_moves()
-    if not valid_moves:
-        # Fallback (should not happen if game loop checks for draw)
-        return 0
 
     if difficulty == "easy":
         return game.bot_rng.choice(valid_moves)

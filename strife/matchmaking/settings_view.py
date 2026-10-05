@@ -454,24 +454,6 @@ def _add_access_tab(
                     ),
                 )
             )
-    else:
-        if lobby.private:
-            container.add_text(
-                TextDisplay(
-                    markdown_content=text.get(
-                        "lobby.private_access_summary",
-                        approved=len(lobby.approved),
-                        pending=len(lobby.pending_requests),
-                    )
-                )
-            )
-        container.add_text(
-            TextDisplay(
-                markdown_content=text.get(
-                    "lobby.blacklist_count", count=len(lobby.blacklist)
-                )
-            )
-        )
 
 
 def _add_rules_tab(
@@ -483,15 +465,6 @@ def _add_rules_tab(
     text: TextConfig,
 ) -> None:
     settings_emoji = emoji.get("settings")
-    if not meta.settings:
-        container.add_text(
-            TextDisplay(
-                markdown_content=text.get("lobby.no_game_options"),
-                size_style=TextSize.BODY,
-            )
-        )
-        return
-
     container.add_text(
         TextDisplay(
             markdown_content=text.get(

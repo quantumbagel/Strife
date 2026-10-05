@@ -1,4 +1,12 @@
 [[release]]
+version = "1.2.2"
+date = "2026-10-05"
+summary = "Internal cleanup."
+changed = [
+  "Removed code no game could reach; play is unchanged. Matches live during the update end instead of resuming",
+]
+
+[[release]]
 version = "1.2.1"
 date = "2026-10-04"
 summary = "Creator color no longer swaps who is asked to move."

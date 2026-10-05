@@ -84,8 +84,6 @@ class Spyfall(Game):
         self._drop_seat(seat)
 
     def _drop_seat(self, seat: int) -> None:
-        if seat < 0 or seat >= len(self.players):
-            return
         if seat not in self.alive:
             return
         self.alive.discard(seat)
@@ -104,12 +102,6 @@ class Spyfall(Game):
         return self.alive <= self._passes
 
     def _phase_status(self, ctx: GameContext) -> str:
-        if self.accused_player is not None:
-            accused_name = self._name(self.accused_player)
-            accuser_name = (
-                self._name(self.accuser) if self.accuser is not None else "Someone"
-            )
-            return f"{accuser_name} accused {accused_name}. Voting in progress."
         return "Ask questions. Accuse a player or guess the location at any time."
 
     async def play(self, ctx: GameContext) -> GameOutcome:

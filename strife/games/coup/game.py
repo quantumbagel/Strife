@@ -693,9 +693,6 @@ class Coup(Game):
                                     keep_cards.append(options[idx])
                                     used_idx.add(idx)
                                     leftover[options[idx]] -= 1
-                            elif leftover[item] > 0:
-                                keep_cards.append(item)
-                                leftover[item] -= 1
 
                         if len(keep_cards) != prior_count:
                             keep_cards = list(self.hands[actor])
@@ -726,15 +723,6 @@ class Coup(Game):
             self.current = self._next_player(actor)
 
         # Match over
-        if not self.alive:
-            return GameOutcome(
-                results={p.seat: Result.LOSS for p in self.players},
-                summary={"history": list(self.history)},
-                description="Match ended by forfeit.",
-                player_descriptions={
-                    p.seat: "Removed from play." for p in self.players
-                },
-            )
         winner = next(iter(self.alive))
         winner_mention = self.players[winner].mention
         results = {

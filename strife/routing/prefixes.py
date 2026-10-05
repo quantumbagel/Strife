@@ -76,11 +76,3 @@ ALL_PREFIXES = (
         FORFEIT,
     }
 )
-
-
-def is_game_prefix(prefix: str) -> bool:
-    return prefix in GAME_PREFIXES
-
-
-def is_lobby_prefix(prefix: str) -> bool:
-    return prefix in LOBBY_PREFIXES

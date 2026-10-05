@@ -27,10 +27,6 @@ def plugin_emoji_name(game_key: str, stem: str) -> str:
     return name
 
 
-def is_base_emoji(name: str) -> bool:
-    return name in BASE_EMOJIS
-
-
 class EmojiResolver:
     def __init__(self, config: EmojiConfig, *, game_key: str | None = None) -> None:
         self._config = config

@@ -194,7 +194,6 @@ def option_value_choices(
             for value in sorted(suggestions, key=lambda item: (len(item), item))
             if needle in value
         ][:25]
-    return notice_choices(text.get("autocomplete.unknown_option"))
 
 
 def named_id_choices(

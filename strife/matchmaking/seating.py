@@ -16,7 +16,7 @@ def order_players(
         rng.shuffle(ordered)
     elif order == "reversed":
         ordered.reverse()
-    elif order == "creator_first" and creator_id is not None:
+    elif order == "creator_first":
         ordered.sort(key=lambda p: 0 if p.user_id == creator_id else 1)
     for idx, player in enumerate(ordered):
         player.seat = idx

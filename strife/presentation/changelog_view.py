@@ -160,17 +160,11 @@ def _scope_row(text: TextConfig, current: str) -> ActionRow:
     return row
 
 
-def format_release(
-    release: Release, emoji: EmojiResolver, *, heading: bool = True
-) -> str:
+def format_release(release: Release, emoji: EmojiResolver) -> str:
     bullet = emoji.get("bullet")
     date = f" · {release.date}" if release.date else ""
-    lines: list[str] = []
-    if heading:
-        lines.append(f"**{release.version}**{date}")
-        if release.summary:
-            lines.append(release.summary)
-    elif release.summary:
+    lines: list[str] = [f"**{release.version}**{date}"]
+    if release.summary:
         lines.append(release.summary)
     labels = (
         ("added", release.added),

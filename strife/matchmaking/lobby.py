@@ -25,15 +25,11 @@ def lobby_action(fn: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[
             await fn(self, *args, **kwargs)
         except LobbyGone:
             interaction = next(
-                (
-                    a
-                    for a in (*args, *kwargs.values())
-                    if isinstance(a, discord.Interaction)
-                ),
-                None,
+                a
+                for a in (*args, *kwargs.values())
+                if isinstance(a, discord.Interaction)
             )
-            if interaction is not None:
-                await self._error(interaction, "lobby.already_dead")
+            await self._error(interaction, "lobby.already_dead")
 
     return wrapper
 

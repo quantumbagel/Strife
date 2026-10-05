@@ -455,9 +455,6 @@ class MockContext:
                     remaining.discard(seat)
                 continue
 
-            if not remaining:
-                break
-
             if self._interactive:
                 seat = self._prompt_choose_seat(
                     f"Choose a human to act: {sorted(remaining)}; enter seat: ",

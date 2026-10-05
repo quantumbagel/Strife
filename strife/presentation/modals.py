@@ -19,25 +19,22 @@ async def send_modal_error(
     interaction: discord.Interaction,
     message: str,
     *,
-    compiler: Compiler | None,
-    emoji: EmojiResolver | None,
-    text: TextConfig | None,
+    compiler: Compiler,
+    emoji: EmojiResolver,
+    text: TextConfig,
 ) -> None:
-    if compiler is not None and emoji is not None and text is not None:
-        view = build_feedback_view(
-            icon=emoji.get("error"),
-            title=message,
-            text=text,
-        )
-        await send_ephemeral_feedback(
-            interaction,
-            view,
-            compiler=compiler,
-            prefix=P.REPLAY_NOOP,
-            resource_id=interaction.user.id,
-        )
-        return
-    await interaction.response.send_message(message, ephemeral=True)
+    view = build_feedback_view(
+        icon=emoji.get("error"),
+        title=message,
+        text=text,
+    )
+    await send_ephemeral_feedback(
+        interaction,
+        view,
+        compiler=compiler,
+        prefix=P.REPLAY_NOOP,
+        resource_id=interaction.user.id,
+    )
 
 
 async def edit_pager_message(
@@ -62,9 +59,9 @@ class PageJumpModal(ui.Modal):
         total: int,
         on_submit_cb: Callable[[discord.Interaction, int], Awaitable[None]],
         error_message: str = "Enter a valid page number.",
-        compiler: Compiler | None = None,
-        emoji: EmojiResolver | None = None,
-        text: TextConfig | None = None,
+        compiler: Compiler,
+        emoji: EmojiResolver,
+        text: TextConfig,
     ) -> None:
         super().__init__(title=title)
         self._on_submit_cb = on_submit_cb
@@ -113,9 +110,9 @@ class IntRangeModal(ui.Modal):
         on_submit_cb: Callable[[discord.Interaction, int], Awaitable[None]],
         error_message: str = "Enter a valid number.",
         range_error_message: str = "Enter a number within the allowed range.",
-        compiler: Compiler | None = None,
-        emoji: EmojiResolver | None = None,
-        text: TextConfig | None = None,
+        compiler: Compiler,
+        emoji: EmojiResolver,
+        text: TextConfig,
     ) -> None:
         super().__init__(title=title[:45])
         self._on_submit_cb = on_submit_cb

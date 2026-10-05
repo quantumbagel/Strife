@@ -12,44 +12,6 @@ from strife.plugins.state import atomic_write_text
 log = get_logger("plugins.games_yaml")
 
 
-def set_game_enabled(path: Path, key: str, *, enabled: bool) -> bool:
-    """Set ``games.<key>.enabled``. Creates the key if missing. Preserves other fields.
-
-    Returns True when the file was written. Plugin install/uninstall should use
-    ``ensure_game_entry`` instead — presence lives in ``plugins.yaml``.
-    """
-    if not path.exists():
-        return False
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        raise PluginError(f"Cannot read {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise PluginError(f"{path} must be a mapping")
-
-    games = data.get("games")
-    if games is None:
-        games = {}
-        data["games"] = games
-    if not isinstance(games, dict):
-        raise PluginError(f"{path}: 'games' must be a mapping")
-
-    entry = games.get(key)
-    changed = False
-    if not isinstance(entry, dict):
-        games[key] = {"enabled": enabled}
-        changed = True
-    elif entry.get("enabled") is not enabled:
-        entry["enabled"] = enabled
-        changed = True
-    if not changed:
-        return False
-
-    _write_yaml(path, data)
-    log.info("Set games.%s.enabled = %s in %s", key, enabled, path)
-    return True
-
-
 def ensure_game_entry(path: Path, key: str) -> bool:
     """Create ``games.<key>`` as ``enabled: true`` if missing. Never edits an existing entry.
 

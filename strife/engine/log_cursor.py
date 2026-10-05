@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, NoReturn
 
 from strife.engine.game import Game
 from strife.engine.players import Move
@@ -84,7 +84,7 @@ class LogCursor:
             return None
         return self._moves[self._cursor]
 
-    def diverge(self, message: str) -> None:
+    def diverge(self, message: str) -> NoReturn:
         raise ReplayDivergence(f"at log index {self._cursor}: {message}")
 
     def consume(self) -> Move:
@@ -178,7 +178,6 @@ class LogCursor:
             if self.matches_input(move, seat):
                 return {seat: self.consume_answer_row(seat)}
         self.diverge(f"expected until=any input for one of {actors}")
-        raise ReplayDivergence("unreachable")
 
     def take_inputs_all(self, actors: set[int]) -> dict[int, Move]:
         results, remaining = self.take_inputs_all_partial(actors)
@@ -206,7 +205,6 @@ class LogCursor:
                 self.diverge(
                     f"expected input for one of {remaining}, got {peek.source!r}"
                 )
-                raise ReplayDivergence("unreachable")
             results[matched] = self.consume_answer_row(matched)
             remaining.discard(matched)
         return results, remaining

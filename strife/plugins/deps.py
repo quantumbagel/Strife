@@ -214,24 +214,6 @@ def pip_install(requirements: Sequence[str]) -> None:
             pass
 
 
-def pip_uninstall(distributions: Sequence[str]) -> None:
-    """Remove distributions. Do not call this from a live bot; extras stay until a restart."""
-    protected = host_protected_distributions()
-    names = [name for name in distributions if normalize_dist(name) not in protected]
-    if not names:
-        return
-    log.info("pip uninstall %s", " ".join(names))
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "uninstall", "-y", *names],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        log.warning("pip uninstall failed for %s: %s", names, detail[-800:])
-
-
 def _requires_of(dist_name: str) -> list[str]:
     try:
         dist = importlib.metadata.distribution(dist_name)
@@ -264,21 +246,3 @@ def host_protected_distributions() -> frozenset[str]:
             if dep not in seen:
                 stack.append(dep)
     return frozenset(seen)
-
-
-def orphan_distributions(
-    removing: Sequence[str],
-    remaining: Sequence[str],
-) -> list[str]:
-    still_needed = {normalize_dist(distribution_name(req)) for req in remaining}
-    still_needed |= host_protected_distributions()
-    orphans: list[str] = []
-    seen: set[str] = set()
-    for req in removing:
-        name = distribution_name(req)
-        normalized = normalize_dist(name)
-        if normalized in still_needed or normalized in seen:
-            continue
-        seen.add(normalized)
-        orphans.append(name)
-    return orphans

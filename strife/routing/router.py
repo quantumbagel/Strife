@@ -298,7 +298,7 @@ class InteractionRouter:
         if route.prefix == P.SERVER_CLEAR:
             await self.server_settings.clear_channel(interaction)
             return
-        await self.server_settings.open(interaction, edit=True)
+        await self._defer(interaction)
 
     async def _handle_about(self, route, interaction: discord.Interaction) -> None:
         if self.about is None:

@@ -351,25 +351,6 @@ class Chess(TurnBasedGame):
         self.board.push(m)
         self.current = 1 - self.current
 
-    def _apply_system_timeout(self, move: Move) -> None:
-        if (
-            self.time_control_active
-            and move.source == "game_end"
-            and move.args.get("reason") == "timeout"
-            and self.last_move_time is not None
-            and move.created_at is not None
-        ):
-            t1 = self.last_move_time
-            t2 = move.created_at
-            if t1.tzinfo is not None:
-                t1 = t1.astimezone(UTC).replace(tzinfo=None)
-            if t2.tzinfo is not None:
-                t2 = t2.astimezone(UTC).replace(tzinfo=None)
-            elapsed = (t2 - t1).total_seconds()
-
-            actor = self.current
-            self.clocks[actor] = max(0.0, self.clocks[actor] - elapsed)
-
     def replay_label(self) -> str | None:
         n = len(self.board.move_stack)
         return "Start" if n == 0 else f"Move {n}"
@@ -587,8 +568,6 @@ class Chess(TurnBasedGame):
     async def bot_move(self, request: BotRequest) -> Move:
         await asyncio.sleep(0.5)
         legal = list(self.board.legal_moves)
-        if not legal:
-            return Move(actor_seat=request.seat, source="resign", args={})
 
         if request.difficulty == "capture-priority":
             captures = [m for m in legal if self.board.is_capture(m)]

@@ -160,16 +160,11 @@ class ServerSettingsService:
             if not getattr(perms, name)
         ]
 
-    async def open(
-        self, interaction: discord.Interaction, *, edit: bool = False
-    ) -> None:
+    async def open(self, interaction: discord.Interaction) -> None:
         if not await self._require_admin(interaction):
             return
         if not interaction.response.is_done():
-            if edit:
-                await interaction.response.defer()
-            else:
-                await interaction.response.defer(ephemeral=True)
+            await interaction.response.defer(ephemeral=True)
         await self.guilds.upsert(interaction.guild_id)
         channel_id = await self.guilds.get_default_channel(interaction.guild_id)
         view = self._build_view(interaction.guild_id, channel_id)
