@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -79,6 +80,10 @@ class Move:
     kind: LogEntryKind = LogEntryKind.GAME
     turn_index: int = 0
     created_at: datetime | None = None
+
+    def detached(self) -> Move:
+        """Copy whose ``args`` can be changed without touching this move."""
+        return replace(self, args=copy.deepcopy(self.args))
 
     @property
     def is_game(self) -> bool:

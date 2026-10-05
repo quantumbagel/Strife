@@ -7,6 +7,10 @@ date = "2026-10-04"
 summary = "Concealed actors for hidden-role turns."
 added = [
   "request_input(s)(conceal_actors=True): the thread header names nobody for those seats, turn warnings go by DM, and a timeout skips the seat's action privately (no strike, takeover, or public notice)",
+  "Move.detached() returns a copy whose args can change independently",
+]
+changed = [
+  "Moves handed to play() are copies: rewriting a move's args no longer changes the stored log row",
 ]
 
 [[release]]

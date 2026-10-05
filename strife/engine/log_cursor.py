@@ -144,7 +144,8 @@ class LogCursor:
         move = self.consume()
         if is_seat_event(move):
             self._apply_seat_event(move)
-        return move
+        # Hand the game a copy so it can't rewrite the stored row.
+        return move.detached()
 
     def take_input(self, actor: int) -> Move:
         self.consume_metadata({actor})

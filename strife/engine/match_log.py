@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -30,10 +31,12 @@ class MatchLog:
         created_at: datetime | None = None,
     ) -> Move:
         stamped = created_at or datetime.now(UTC)
+        # The log keeps its own copy: games may rewrite the args of the move
+        # they get back, and the stored row must stay what was submitted.
         logged = Move(
             actor_seat=actor_seat,
             source=source,
-            args=args,
+            args=copy.deepcopy(args),
             kind=kind,
             turn_index=self._turn_index,
             created_at=stamped,
@@ -42,7 +45,7 @@ class MatchLog:
         self._turn_index += 1
         if self._on_append is not None:
             self._on_append(logged)
-        return logged
+        return logged.detached()
 
     def preload(self, entries: Sequence[Move]) -> None:
         """Load stored rows without firing ``on_append`` (they are already persisted)."""
