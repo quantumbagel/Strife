@@ -24,8 +24,10 @@ from strife.session.errors import SessionError
 
 log = get_logger("lifecycle.service")
 
-# The scheduler ticks every 5s; a shorter warning would land with the timeout.
-_MIN_WARNING_SECONDS = 10.0
+# How often the AFK scheduler checks deadlines.
+_TICK_SECONDS = 5.0
+# A warning shorter than two ticks would land with the timeout.
+_MIN_WARNING_SECONDS = 2 * _TICK_SECONDS
 
 
 def _warning_window(timeout: float, configured: float | None) -> float | None:
@@ -92,7 +94,7 @@ class LifecycleService:
                 await self._tick()
             except Exception:
                 log.exception("AFK scheduler tick failed")
-            await asyncio.sleep(5)
+            await asyncio.sleep(_TICK_SECONDS)
 
     @staticmethod
     def _session_blocked(session) -> bool:

@@ -128,6 +128,17 @@ python scripts/run_game.py my_game
 
 Third-party games: GitHub template in `templates/game-plugin/`, then `strife/install <url>`. Each plugin has `plugin.toml` and `changelog.toml` (shown in `/strife about` → Changes).
 
+## Tests
+
+The end-to-end suite boots the real bot (migrations, plugins, slash commands, lobbies, matches, replays) against a throwaway Postgres and an in-memory fake of Discord, then plays through it the way Discord users would: running commands, clicking buttons, restarting the bot mid-match.
+
+```bash
+python -m pip install -e '.[dev]'
+python -m pytest
+```
+
+It needs Docker (it starts `postgres:16-alpine` on a random port and removes it afterwards) or `STRIFE_TEST_DATABASE_URL` pointing at a Postgres server where it may create databases. Without either the tests skip; set `STRIFE_TEST_REQUIRE_DB=1` to make that a failure. Tests never read `.env`. See [tests/README.md](tests/README.md).
+
 ## License
 
 GPLv3: [LICENSE](LICENSE). Data privacy notes: [docs/privacy.md](docs/privacy.md).

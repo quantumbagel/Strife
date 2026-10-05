@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3"]
 
 [project.scripts]
 strife = "strife.__main__:main"
@@ -31,8 +31,16 @@ include = ["strife*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+timeout = 45
+markers = [
+  "e2e: end-to-end tests that boot a real StrifeBot against FakeDiscord and Postgres",
+  "slow: tests that may take longer than a typical unit case but still run by default",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "templates/game-plugin/__init__.py" = ["N999"]
+# Harness helpers fail with AssertionError on bad input and swallow teardown errors on purpose.
+"tests/**" = ["S110", "TRY004"]

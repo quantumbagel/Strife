@@ -1,0 +1,661 @@
+"""Boot a real StrifeBot against FakeDiscord and a per-test Postgres database."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import os
+import shutil
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import asyncpg
+import yaml
+from discord.user import ClientUser
+from discord.webhook.async_ import AsyncWebhookAdapter
+
+from strife.bot import StrifeBot
+from strife.persistence.pool import _init_connection
+from strife.settings import Settings
+from tests.harness.fake_discord import FakeDiscord
+from tests.harness.render import set_custom_id_decoder
+from tests.harness.users import FakeUser
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_SIGNING_KEY = "test-signing-key-not-a-secret"
+_DUMMY_TOKEN = "test-token"
+
+_TIMER_KEYS = (
+    "turn_timeout_seconds",
+    "turn_warning_seconds",
+    "play_hang_seconds",
+    "turn_timeout_max_strikes",
+)
+
+PluginSource = str | Path | Callable[[Path], Any]
+BeforeBoot = Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class GuildRef:
+    """Ids for a guild the fake Discord (and bot cache) know about."""
+
+    guild_id: int
+    games_channel_id: int
+    name: str
+
+
+def _clear_strife_env(monkeypatch: Any) -> None:
+    for key in list(os.environ):
+        if key.startswith("STRIFE_") and not key.startswith("STRIFE_TEST_"):
+            monkeypatch.delenv(key, raising=False)
+
+
+def _deep_merge(base: dict[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in overlay.items():
+        existing = out.get(key)
+        if isinstance(existing, dict) and isinstance(value, Mapping):
+            out[key] = _deep_merge(existing, value)
+        else:
+            out[key] = value
+    return out
+
+
+def _clamp_timers(mapping: dict[str, Any]) -> None:
+    for key in _TIMER_KEYS:
+        if key not in mapping or mapping[key] is None:
+            continue
+        mapping[key] = max(1, int(mapping[key]))
+
+
+def configure_games(
+    config_dir: Path,
+    defaults: dict[str, Any] | None = None,
+    games: dict[str, dict] | None = None,
+) -> None:
+    """Load the copied ``games.yaml``, deep-merge *defaults* and *games*, and write it back.
+
+    Per-game tables are merged into existing keys (other games are preserved).
+    Timer fields are integers with a minimum of 1.
+    """
+    path = Path(config_dir) / "games.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise AssertionError(f"{path} must be a mapping")
+    data: dict[str, Any] = dict(raw)
+    current_defaults = (
+        data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
+    )
+    merged_defaults = _deep_merge(current_defaults, defaults or {})
+    _clamp_timers(merged_defaults)
+    data["defaults"] = merged_defaults
+
+    current_games = data.get("games") if isinstance(data.get("games"), dict) else {}
+    merged_games: dict[str, Any] = dict(current_games)
+    for key, patch in (games or {}).items():
+        existing = (
+            merged_games.get(key) if isinstance(merged_games.get(key), dict) else {}
+        )
+        entry = _deep_merge(existing, patch or {})
+        _clamp_timers(entry)
+        if isinstance(entry.get("settings_overrides"), dict):
+            entry["settings_overrides"] = dict(entry["settings_overrides"])
+        merged_games[key] = entry
+    data["games"] = merged_games
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def write_fast_timeouts(config_dir: Path, *, turn_timeout_seconds: int = 5) -> None:
+    """Merge short timers into the copied ``games.yaml`` without dropping other games.
+
+    Keeps every repo game enabled as configured (including ``test`` disabled),
+    shortens timers, and forces tic-tac-toe ``first_move=creator`` for determinism.
+    """
+    timeout = max(1, int(turn_timeout_seconds))
+    path = Path(config_dir) / "games.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    existing_games = raw.get("games") if isinstance(raw.get("games"), dict) else {}
+    per_game: dict[str, dict] = {}
+    for key, entry in existing_games.items():
+        if isinstance(entry, dict) and "turn_timeout_seconds" in entry:
+            per_game[key] = {"turn_timeout_seconds": timeout}
+    ttt = dict(per_game.get("tictactoe") or {})
+    overrides = dict(ttt.get("settings_overrides") or {})
+    overrides["first_move"] = "creator"
+    ttt["settings_overrides"] = overrides
+    ttt["turn_timeout_seconds"] = timeout
+    per_game["tictactoe"] = ttt
+    configure_games(
+        config_dir,
+        defaults={
+            "turn_timeout_seconds": timeout,
+            "turn_warning_seconds": 2,
+            "play_hang_seconds": 8,
+        },
+        games=per_game,
+    )
+
+
+def _guard_aiohttp(monkeypatch: Any) -> None:
+    async def _blocked(self: aiohttp.ClientSession, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            f"unexpected aiohttp request {args[:2]!r}; Discord transport must stay faked"
+        )
+
+    monkeypatch.setattr(aiohttp.ClientSession, "_request", _blocked)
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+async def _install_plugins(
+    plugins: Mapping[str, PluginSource] | None, plugins_dir: Path
+) -> None:
+    if not plugins:
+        return
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    for name, source in plugins.items():
+        dest = plugins_dir / name
+        if callable(source):
+            result = await _maybe_await(source(dest))
+            if isinstance(result, (str, Path)):
+                src = Path(result)
+                if src.resolve() != dest.resolve():
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                    shutil.copytree(src, dest)
+            continue
+        src = Path(source)
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(src, dest)
+
+
+def _cpu_pool_busy() -> bool:
+    """True when the shared ``run_cpu`` pool still has queued or running work."""
+    from strife.engine import workers
+
+    executor = workers._executor
+    if executor is None:
+        return False
+    try:
+        if executor._work_queue.qsize() > 0:
+            return True
+        threads = getattr(executor, "_threads", None) or ()
+        n_threads = len(threads)
+        if n_threads == 0:
+            return False
+        idle = getattr(executor, "_idle_semaphore", None)
+        if idle is None:
+            return False
+        return int(idle._value) < n_threads
+    except Exception:  # noqa: BLE001 — private ThreadPoolExecutor internals
+        return False
+
+
+def _owner_id_from_guild(fake: FakeDiscord, guild) -> int:
+    for uid in guild.member_ids:
+        user = fake.users.get(uid)
+        if user is not None and user.name == "owner" and not user.bot:
+            return uid
+    for uid in guild.member_ids:
+        user = fake.users.get(uid)
+        if user is not None and not user.bot:
+            return uid
+    return fake.bot_user_id
+
+
+class BotHarness:
+    """One real StrifeBot plus the in-memory Discord it talks to."""
+
+    def __init__(
+        self,
+        *,
+        bot: StrifeBot,
+        discord: FakeDiscord,
+        db: asyncpg.Connection,
+        database_url: str,
+        config_dir: Path,
+        plugins_dir: Path,
+        guild_id: int,
+        games_channel_id: int,
+        users: dict[str, FakeUser],
+        monkeypatch: Any,
+        session: aiohttp.ClientSession,
+        signing_key: str,
+        tick_seconds: float,
+    ) -> None:
+        self.bot = bot
+        self.discord = discord
+        self.db = db
+        self.database_url = database_url
+        self.config_dir = config_dir
+        self.plugins_dir = plugins_dir
+        self.guild_id = guild_id
+        self.games_channel_id = games_channel_id
+        self.users = users
+        self._monkeypatch = monkeypatch
+        self._session = session
+        self._signing_key = signing_key
+        self._tick_seconds = tick_seconds
+
+    @property
+    def alice(self) -> FakeUser:
+        return self.users["alice"]
+
+    @property
+    def bob(self) -> FakeUser:
+        return self.users["bob"]
+
+    @property
+    def carol(self) -> FakeUser:
+        return self.users["carol"]
+
+    @property
+    def dave(self) -> FakeUser:
+        return self.users["dave"]
+
+    @property
+    def eve(self) -> FakeUser:
+        return self.users["eve"]
+
+    @property
+    def owner(self) -> FakeUser:
+        return self.users["owner"]
+
+    @classmethod
+    async def start(
+        cls,
+        *,
+        database_url: str,
+        tmp_path: Path,
+        monkeypatch: Any,
+        discord: FakeDiscord | None = None,
+        fast_timeouts: bool = True,
+        defaults: dict[str, Any] | None = None,
+        games: dict[str, dict] | None = None,
+        plugins: Mapping[str, PluginSource] | None = None,
+        before_boot: BeforeBoot | None = None,
+        owner_ids: Sequence[int] | None = None,
+        extra_guilds: Iterable[Mapping[str, Any]] | None = None,
+        signing_key: str | None = None,
+        tick_seconds: float = 0.25,
+    ) -> BotHarness:
+        _clear_strife_env(monkeypatch)
+        _guard_aiohttp(monkeypatch)
+        cls._patch_lifecycle_clock(monkeypatch, tick_seconds)
+
+        config_dir = tmp_path / "config"
+        plugins_dir = tmp_path / "plugins"
+        if not config_dir.exists():
+            shutil.copytree(REPO_ROOT / "config", config_dir)
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        await _install_plugins(plugins, plugins_dir)
+        if fast_timeouts:
+            write_fast_timeouts(config_dir)
+        if defaults or games:
+            configure_games(config_dir, defaults=defaults, games=games)
+        if before_boot is not None:
+            await _maybe_await(before_boot(database_url, config_dir, plugins_dir))
+
+        fake = discord or FakeDiscord()
+        guild = next(iter(fake.guilds.values()), None)
+        if guild is None:
+            owner = fake.add_user(fake.ids.next(), "owner")
+            guild = fake.add_guild("Test Guild", owner_id=owner.id)
+            games_channel = fake.add_text_channel(guild.id, "games")
+            names = ("alice", "bob", "carol", "dave", "eve")
+            for name in names:
+                user = fake.add_user(fake.ids.next(), name)
+                fake.add_member(guild.id, user.id)
+            games_channel_id = games_channel.id
+        else:
+            games_channel_id = next(
+                ch.id
+                for ch in fake.channels.values()
+                if ch.guild_id == guild.id and ch.type == 0
+            )
+
+        if extra_guilds:
+            for spec in extra_guilds:
+                cls._add_guild_to_fake(
+                    fake,
+                    name=str(spec.get("name") or "Extra Guild"),
+                    users=spec.get("users") or (),
+                    owner_id=_owner_id_from_guild(fake, guild),
+                )
+
+        resolved_owner_ids: tuple[int, ...]
+        if owner_ids is not None:
+            resolved_owner_ids = tuple(int(i) for i in owner_ids)
+        else:
+            resolved_owner_ids = (_owner_id_from_guild(fake, guild),)
+
+        resolved_signing_key = signing_key if signing_key is not None else _SIGNING_KEY
+        settings = Settings(
+            _env_file=None,
+            discord_token=_DUMMY_TOKEN,
+            database_url=database_url,
+            owner_ids=resolved_owner_ids,
+            log_level="WARNING",
+            config_dir=config_dir,
+            migrations_dir=REPO_ROOT / "migrations",
+            changelog_dir=REPO_ROOT / "changelog",
+            plugins_dir=plugins_dir,
+            sync_on_start=False,
+            sync_plugin_deps=False,
+            signing_key=resolved_signing_key,
+            database_min_size=1,
+            database_max_size=5,
+            cpu_pool_size=1,
+        )
+        bot = await cls._boot_bot(settings, fake, monkeypatch)
+        db = await asyncpg.connect(database_url)
+        await _init_connection(db)
+
+        users = {
+            fake.users[uid].name: FakeUser(
+                harness=None,  # type: ignore[arg-type]  # filled below
+                user_id=uid,
+                name=fake.users[uid].name,
+                guild_id=guild.id,
+            )
+            for uid in guild.member_ids
+            if not fake.users[uid].bot
+        }
+        await asyncio.wait_for(bot.wait_until_live_resumed(), timeout=15)
+        harness = cls(
+            bot=bot,
+            discord=fake,
+            db=db,
+            database_url=database_url,
+            config_dir=config_dir,
+            plugins_dir=plugins_dir,
+            guild_id=guild.id,
+            games_channel_id=games_channel_id,
+            users=users,
+            monkeypatch=monkeypatch,
+            session=bot.http._HTTPClient__session,  # type: ignore[attr-defined]
+            signing_key=resolved_signing_key,
+            tick_seconds=float(tick_seconds),
+        )
+        for user in users.values():
+            user.harness = harness
+        await harness.settle()
+        return harness
+
+    @staticmethod
+    def _patch_lifecycle_clock(monkeypatch: Any, tick_seconds: float) -> None:
+        import strife.lifecycle.service as lifecycle_mod
+
+        tick = float(tick_seconds)
+        monkeypatch.setattr(lifecycle_mod, "_TICK_SECONDS", tick)
+        monkeypatch.setattr(lifecycle_mod, "_MIN_WARNING_SECONDS", 2.0 * tick)
+
+    @classmethod
+    def _bind_custom_id_decoder(cls, bot: StrifeBot) -> None:
+        encoder = getattr(getattr(bot, "router", None), "encoder", None)
+        decode = getattr(encoder, "decode", None)
+        set_custom_id_decoder(decode if callable(decode) else None)
+
+    @classmethod
+    async def _boot_bot(
+        cls,
+        settings: Settings,
+        fake: FakeDiscord,
+        monkeypatch: Any,
+    ) -> StrifeBot:
+        bot = StrifeBot(settings)
+        fake.attach_bot(bot)
+        bot._connection.application_id = fake.application_id
+        bot._connection.user = ClientUser(
+            state=bot._connection, data=fake.bot_user_payload()
+        )
+
+        async def _webhook_request(
+            self: AsyncWebhookAdapter, route, session, **kwargs: Any
+        ) -> Any:
+            return await fake.handle_webhook(route, **kwargs)
+
+        monkeypatch.setattr(AsyncWebhookAdapter, "request", _webhook_request)
+
+        await bot._async_setup_hook()
+        bot.http._HTTPClient__session = aiohttp.ClientSession()  # type: ignore[attr-defined]
+        await bot.setup_hook()
+
+        for guild_id in fake.guilds:
+            bot._connection.parse_guild_create(fake.guild_create_payload(guild_id))
+        bot._ready.set()
+        await asyncio.wait_for(bot.wait_until_live_resumed(), timeout=15)
+        cls._bind_custom_id_decoder(bot)
+        return bot
+
+    async def restart(
+        self,
+        *,
+        before_boot: BeforeBoot | None = None,
+        signing_key: str | None = None,
+    ) -> None:
+        """Shut down the bot (pausing live matches) and boot a new one on the same DB.
+
+        *before_boot* is ``async (database_url, config_dir, plugins_dir)`` and runs after
+        the old bot is closed so tests can edit config or plugin files (e.g. change a
+        build fingerprint) before the next ``setup_hook``.
+        *signing_key* replaces the bot's custom-id HMAC key (simulates a new deploy).
+        """
+        owner_ids = self.bot.settings.owner_ids
+        await self.bot.close()
+        try:
+            await self._session.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if before_boot is not None:
+            await _maybe_await(
+                before_boot(self.database_url, self.config_dir, self.plugins_dir)
+            )
+        if signing_key is not None:
+            self._signing_key = signing_key
+        settings = Settings(
+            _env_file=None,
+            discord_token=_DUMMY_TOKEN,
+            database_url=self.database_url,
+            owner_ids=owner_ids,
+            log_level="WARNING",
+            config_dir=self.config_dir,
+            migrations_dir=REPO_ROOT / "migrations",
+            changelog_dir=REPO_ROOT / "changelog",
+            plugins_dir=self.plugins_dir,
+            sync_on_start=False,
+            sync_plugin_deps=False,
+            signing_key=self._signing_key,
+            database_min_size=1,
+            database_max_size=5,
+            cpu_pool_size=1,
+        )
+        bot = await self._boot_bot(settings, self.discord, self._monkeypatch)
+        self.bot = bot
+        self._session = bot.http._HTTPClient__session  # type: ignore[attr-defined]
+        await self.settle()
+
+    async def close(self) -> None:
+        try:
+            if not self.bot.is_closed():
+                await self.bot.close()
+        finally:
+            try:
+                await self._session.close()
+            except Exception:  # noqa: BLE001
+                pass
+            await self.db.close()
+
+    async def settle(self, *, quiet_iters: int = 4, interval: float = 0.015) -> None:
+        """Wait until REST is quiet and the bot CPU pool has no in-flight work."""
+        last = self.discord.rest_call_count
+        stable = 0
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            await asyncio.sleep(interval)
+            if _cpu_pool_busy():
+                stable = 0
+                last = self.discord.rest_call_count
+                continue
+            count = self.discord.rest_call_count
+            if count == last:
+                stable += 1
+                if stable >= quiet_iters:
+                    return
+            else:
+                stable = 0
+                last = count
+        raise AssertionError(
+            f"bot did not become quiescent (REST calls still arriving, last={last})"
+        )
+
+    async def wait_for(
+        self,
+        predicate: Callable[[], Any],
+        timeout: float = 5.0,
+        *,
+        message: str | None = None,
+    ) -> None:
+        """Poll *predicate* until it is truthy or *timeout* elapses."""
+        deadline = time.monotonic() + timeout
+        last_exc: BaseException | None = None
+        while time.monotonic() < deadline:
+            try:
+                result = predicate()
+                if inspect.isawaitable(result):
+                    result = await result
+                if result:
+                    return
+            except Exception as exc:  # noqa: BLE001 — keep polling
+                last_exc = exc
+            await asyncio.sleep(0.01)
+        detail = message or "wait_for predicate never became true"
+        if last_exc is not None:
+            detail = f"{detail} (last error: {last_exc})"
+        raise AssertionError(detail)
+
+    def thread_for(
+        self, parent_id: int | None = None, *, name_contains: str | None = None
+    ):
+        return self.discord.thread_for(
+            parent_id or self.games_channel_id, name_contains=name_contains
+        )
+
+    def thread_messages(self, thread_id: int) -> list[dict[str, Any]]:
+        """Public (non-ephemeral) messages currently in *thread_id*."""
+        return self.discord.messages_in(int(thread_id))
+
+    async def match_row(
+        self, *, thread_id: int | None = None, match_id: int | None = None
+    ):
+        """Return the ``matches`` row for a game thread or primary key."""
+        if match_id is not None:
+            return await self.db.fetchrow(
+                "SELECT * FROM matches WHERE id = $1", match_id
+            )
+        if thread_id is None:
+            raise AssertionError("match_row requires thread_id= or match_id=")
+        return await self.db.fetchrow(
+            "SELECT * FROM matches WHERE thread_id = $1", int(thread_id)
+        )
+
+    async def moves(self, match_id: int):
+        """Moves for *match_id*, ordered by ``turn_index``."""
+        return await self.db.fetch(
+            "SELECT * FROM moves WHERE match_id = $1 ORDER BY turn_index",
+            int(match_id),
+        )
+
+    async def player_seats(self, match_id: int) -> dict[int, int]:
+        """Map ``user_id`` to ``seat_index`` for seated humans in *match_id*."""
+        rows = await self.db.fetch(
+            "SELECT user_id, seat_index FROM match_players "
+            "WHERE match_id = $1 AND user_id IS NOT NULL",
+            int(match_id),
+        )
+        return {int(row["user_id"]): int(row["seat_index"]) for row in rows}
+
+    async def add_guild(self, name: str, users: Iterable[Any] = ()) -> GuildRef:
+        """Create another guild, add members, and feed ``GUILD_CREATE`` to the bot.
+
+        *users* may mix ``FakeUser`` actors and stored user ids/names. Existing users
+        can belong to several guilds. Returns guild and ``#games`` channel ids.
+        """
+        ref = self._add_guild_to_fake(
+            self.discord,
+            name=name,
+            users=users,
+            owner_id=self.owner.id,
+        )
+        for spec in users:
+            actor = self._ensure_actor(spec, guild_id=ref.guild_id)
+            if actor.name not in self.users:
+                self.users[actor.name] = actor
+        if self.bot is not None:
+            self.bot._connection.parse_guild_create(
+                self.discord.guild_create_payload(ref.guild_id)
+            )
+            await self.settle()
+        return ref
+
+    def _ensure_actor(self, spec: Any, *, guild_id: int) -> FakeUser:
+        if isinstance(spec, FakeUser):
+            return spec
+        if isinstance(spec, int):
+            stored = self.discord.users[spec]
+            existing = self.users.get(stored.name)
+            if existing is not None:
+                return existing
+            actor = FakeUser(
+                harness=self, user_id=stored.id, name=stored.name, guild_id=guild_id
+            )
+            return actor
+        name = str(spec)
+        if name in self.users:
+            return self.users[name]
+        for user in self.discord.users.values():
+            if user.name == name and not user.bot:
+                actor = FakeUser(
+                    harness=self, user_id=user.id, name=user.name, guild_id=guild_id
+                )
+                return actor
+        raise AssertionError(f"unknown user {spec!r}")
+
+    @staticmethod
+    def _add_guild_to_fake(
+        fake: FakeDiscord,
+        *,
+        name: str,
+        users: Iterable[Any],
+        owner_id: int,
+    ) -> GuildRef:
+        guild = fake.add_guild(name, owner_id=owner_id)
+        games = fake.add_text_channel(guild.id, "games")
+        for spec in users:
+            if isinstance(spec, FakeUser):
+                uid = spec.id
+            elif isinstance(spec, int):
+                uid = spec
+            else:
+                uname = str(spec)
+                match = next(
+                    (u for u in fake.users.values() if u.name == uname and not u.bot),
+                    None,
+                )
+                if match is None:
+                    match = fake.add_user(fake.ids.next(), uname)
+                uid = match.id
+            if uid not in fake.users:
+                raise AssertionError(f"unknown user id {uid}")
+            fake.add_member(guild.id, uid)
+        return GuildRef(guild_id=guild.id, games_channel_id=games.id, name=name)
