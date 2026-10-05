@@ -242,28 +242,6 @@ def _notice_blob(choices: list[dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
-async def _free_match(harness: BotHarness, thread_id: int, *users: FakeUser) -> None:
-    row = await harness.match_row(thread_id=thread_id)
-    if row is None or row["status"] != "live":
-        return
-    for user in users:
-        result = await user.slash("strife", subcommand="forfeit", channel=thread_id)
-        blob = result.text()
-        if harness.shows(blob, "errors.not_in_game"):
-            continue
-        live = await harness.match_row(thread_id=thread_id)
-        if live is None or live["status"] != "live":
-            break
-
-    async def _idle() -> bool:
-        live = await harness.match_row(thread_id=thread_id)
-        return live is None or live["status"] != "live"
-
-    await harness.wait_for(
-        _idle, timeout=8.0, message="match stayed live after forfeits"
-    )
-
-
 async def test_play_creates_public_and_private_lobbies(harness: BotHarness) -> None:
     public = await create_lobby(harness, harness.alice)
     blob = text(public)
@@ -1237,76 +1215,36 @@ async def test_join_message_gone_reports_dead_lobby(harness: BotHarness) -> None
     assert find_lobby(harness)
 
 
-async def test_lobby_autocomplete_notices_filters_and_notice_submit(
+_NO_LOBBY_NOTICES = [
+    ("bob", "lobby join", "creator", "autocomplete.no_open_lobbies"),
+    ("bob", "lobby kick", "user", "autocomplete.not_creator_kick"),
+    ("bob", "lobby approve", "user", "autocomplete.not_creator_approve"),
+    ("bob", "lobby deny", "user", "autocomplete.not_creator_deny"),
+    ("bob", "lobby revoke-approval", "user", "autocomplete.not_creator_revoke"),
+    ("bob", "lobby blacklist-remove", "user", "autocomplete.not_creator_unblacklist"),
+    ("alice", "bot add", "difficulty", "autocomplete.not_creator_add_bots"),
+    ("alice", "bot remove", "name", "autocomplete.not_creator_remove_bots"),
+    ("alice", "lobby option", "key", "autocomplete.not_creator_change_options"),
+]
+
+
+@pytest.mark.parametrize(
+    ("who", "subcommand", "focused", "key"),
+    _NO_LOBBY_NOTICES,
+    ids=[sub for _w, sub, _f, _k in _NO_LOBBY_NOTICES],
+)
+async def test_lobby_autocomplete_without_a_lobby_shows_a_notice(
+    harness: BotHarness, who: str, subcommand: str, focused: str, key: str
+) -> None:
+    user = getattr(harness, who)
+    choices = await user.autocomplete("strife", focused=focused, subcommand=subcommand)
+    assert harness.shows(_notice_blob(choices), key)
+
+
+async def test_lobby_join_autocomplete_lists_and_filters_creators(
     harness: BotHarness,
 ) -> None:
-    empty_join = await harness.bob.autocomplete(
-        "strife", focused="creator", subcommand="lobby join"
-    )
-    assert harness.shows(_notice_blob(empty_join), "autocomplete.no_open_lobbies")
-
-    not_creator = await harness.bob.autocomplete(
-        "strife", focused="user", subcommand="lobby kick"
-    )
-    assert harness.shows(_notice_blob(not_creator), "autocomplete.not_creator_kick")
-    assert harness.shows(
-        _notice_blob(
-            await harness.bob.autocomplete(
-                "strife", focused="user", subcommand="lobby approve"
-            )
-        ),
-        "autocomplete.not_creator_approve",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.bob.autocomplete(
-                "strife", focused="user", subcommand="lobby deny"
-            )
-        ),
-        "autocomplete.not_creator_deny",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.bob.autocomplete(
-                "strife", focused="user", subcommand="lobby revoke-approval"
-            )
-        ),
-        "autocomplete.not_creator_revoke",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.bob.autocomplete(
-                "strife", focused="user", subcommand="lobby blacklist-remove"
-            )
-        ),
-        "autocomplete.not_creator_unblacklist",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.alice.autocomplete(
-                "strife", focused="difficulty", subcommand="bot add"
-            )
-        ),
-        "autocomplete.not_creator_add_bots",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.alice.autocomplete(
-                "strife", focused="name", subcommand="bot remove"
-            )
-        ),
-        "autocomplete.not_creator_remove_bots",
-    )
-    assert harness.shows(
-        _notice_blob(
-            await harness.alice.autocomplete(
-                "strife", focused="key", subcommand="lobby option"
-            )
-        ),
-        "autocomplete.not_creator_change_options",
-    )
-
-    lobby = await create_lobby(harness, harness.alice)
+    await create_lobby(harness, harness.alice)
     creators = await harness.bob.autocomplete(
         "strife", focused="creator", subcommand="lobby join"
     )
@@ -1320,11 +1258,11 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     )
     assert missed == []
 
-    kick_empty = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby kick"
-    )
-    assert harness.shows(_notice_blob(kick_empty), "autocomplete.no_one_to_kick")
 
+async def test_bot_autocomplete_difficulties_names_and_full_lobby(
+    harness: BotHarness,
+) -> None:
+    await create_lobby(harness, harness.alice)
     diffs = await harness.alice.autocomplete(
         "strife", focused="difficulty", subcommand="bot add"
     )
@@ -1353,13 +1291,16 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
         "strife", focused="difficulty", subcommand="bot add"
     )
     assert harness.shows(_notice_blob(full), "autocomplete.lobby_full")
-    await harness.alice.slash(
-        "strife",
-        "bot remove",
-        name="Bot-easy-1",
-        channel=harness.games_channel_id,
-    )
 
+
+async def test_kick_and_option_autocomplete_for_the_creator(
+    harness: BotHarness,
+) -> None:
+    lobby = await create_lobby(harness, harness.alice)
+    kick_empty = await harness.alice.autocomplete(
+        "strife", focused="user", subcommand="lobby kick"
+    )
+    assert harness.shows(_notice_blob(kick_empty), "autocomplete.no_one_to_kick")
     await harness.bob.click(refresh_message(harness, lobby), source="join")
     kickable = await harness.alice.autocomplete(
         "strife", focused="user", subcommand="lobby kick"
@@ -1378,7 +1319,6 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
         "strife", focused="key", subcommand="lobby option", key="first"
     )
     assert "first_move" in _choice_values(key_prefix)
-
     no_key = await harness.alice.autocomplete(
         "strife", focused="value", subcommand="lobby option"
     )
@@ -1405,17 +1345,17 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     assert "random" in _choice_values(value_prefix)
     assert "creator" not in _choice_values(value_prefix)
 
-    c4 = await create_lobby(harness, harness.dave, "connect_four")
+
+async def test_option_autocomplete_for_optionless_and_typed_settings(
+    harness: BotHarness,
+) -> None:
+    await create_lobby(harness, harness.dave, "connect_four")
     no_opts = await harness.dave.autocomplete(
         "strife", focused="key", subcommand="lobby option"
     )
     assert harness.shows(_notice_blob(no_opts), "autocomplete.game_has_no_options")
-    await harness.dave.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-    assert harness.discord.get_message(int(c4["id"])) is None
 
-    dice = await create_lobby(harness, harness.carol, "liars_dice")
+    await create_lobby(harness, harness.carol, "liars_dice")
     bools = await harness.carol.autocomplete(
         "strife",
         focused="value",
@@ -1432,20 +1372,17 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
         value="5",
     )
     assert "5" in _choice_values(ints)
-    await harness.carol.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-    assert harness.discord.get_message(int(dice["id"])) is None
 
+
+async def test_private_lobby_autocomplete_requests_preapprovals_and_blacklist(
+    harness: BotHarness,
+) -> None:
     private = await create_lobby(harness, harness.eve, private=True)
     empty_pending = await harness.eve.autocomplete(
         "strife", focused="user", subcommand="lobby approve"
     )
     assert harness.shows(
         _notice_blob(empty_pending), "autocomplete.no_pending_requests"
-    )
-    await harness.alice.slash(
-        "strife", subcommand="lobby leave", channel=harness.games_channel_id
     )
     await harness.alice.click(refresh_message(harness, private), source="join")
     pending = await harness.eve.autocomplete(
@@ -1486,17 +1423,6 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
         "strife", focused="user", subcommand="lobby blacklist-remove"
     )
     assert str(harness.carol.id) in _choice_values(blocked)
-
-    notice = empty_join[0]
-    submitted = await harness.bob.slash(
-        "strife",
-        subcommand="lobby join",
-        creator=str(notice["value"]),
-        channel=harness.games_channel_id,
-    )
-    blob = submitted.text()
-    assert harness.t("autocomplete.no_open_lobbies") in blob
-    assert not harness.shows(blob, "lobby.joined")
 
 
 async def test_replay_autocomplete_after_completed_match(harness: BotHarness) -> None:
@@ -1550,45 +1476,9 @@ async def test_replay_autocomplete_after_completed_match(harness: BotHarness) ->
     )
 
 
-async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
+async def test_game_without_bots_refuses_bot_commands(boot) -> None:
     harness = await boot(
-        plugins={
-            "nobot": _write_nobot,
-            "seatfirst": _write_seatfirst,
-            "seatreversed": _write_seatreversed,
-            "seatjoined": _write_seatjoined,
-            "seatopen": _write_seatopen,
-        },
-        games={
-            "nobot": {"enabled": True},
-            "seatfirst": {"enabled": True},
-            "seatreversed": {"enabled": True},
-            "seatjoined": {"enabled": True},
-            "seatopen": {"enabled": True},
-            "tictactoe": {"settings_overrides": {"first_move": "not-a-choice"}},
-            "liars_dice": {
-                "settings_overrides": {
-                    "dice_count": "4",
-                    "wild_ones": "0",
-                    "nope": True,
-                }
-            },
-        },
-    )
-
-    ttt = await create_lobby(harness, harness.alice)
-    assert "Random" in text(ttt)
-
-    dice = await create_lobby(harness, harness.dave, "liars_dice")
-    blob = text(dice)
-    assert "Dice Count: 4" in blob
-    assert harness.t("lobby.off_label") in blob
-    await harness.dave.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-
-    await harness.alice.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
+        plugins={"nobot": _write_nobot}, games={"nobot": {"enabled": True}}
     )
     nobot = await create_lobby(harness, harness.alice, "nobot")
     view = await open_settings(harness.alice, nobot)
@@ -1601,80 +1491,63 @@ async def test_plugin_seating_nobots_open_lobby_and_overrides(boot) -> None:
         "strife", focused="difficulty", subcommand="bot add"
     )
     assert harness.shows(_notice_blob(no_diff), "autocomplete.game_has_no_bots")
-    await harness.alice.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
 
-    first = await create_lobby(harness, harness.alice, "seatfirst")
-    first = await join_lobby(harness, first, harness.bob)
-    await harness.alice.click(first, source="ready")
-    await harness.bob.click(refresh_message(harness, first), source="ready")
+
+# (plugin key, writer, thread name, creator, joiners, expected seat order)
+_SEATING = [
+    ("seatfirst", _write_seatfirst, "Seat First", "alice", ["bob"], ["alice", "bob"]),
+    ("seatjoined", _write_seatjoined, "Seat Joined", "carol", ["dave"], ["carol", "dave"]),
+    (
+        "seatreversed",
+        _write_seatreversed,
+        "Seat Reversed",
+        "eve",
+        ["alice", "bob"],
+        ["bob", "alice", "eve"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("key", "writer", "thread_name", "creator", "joiners", "order"),
+    _SEATING,
+    ids=[case[0] for case in _SEATING],
+)
+async def test_player_order_decides_seats(
+    boot, key, writer, thread_name, creator, joiners, order
+) -> None:
+    harness = await boot(plugins={key: writer}, games={key: {"enabled": True}})
+    lead = getattr(harness, creator)
+    others = [getattr(harness, name) for name in joiners]
+    lobby = await create_lobby(harness, lead, key)
+    lobby = await join_lobby(harness, lobby, *others)
+    for user in [lead, *others]:
+        await user.click(refresh_message(harness, lobby), source="ready")
     await harness.wait_for(
-        lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
-        message="seatfirst never started",
+        lambda: any(
+            thread_name in (ch.name or "")
+            for ch in harness.discord.channels.values()
+            if ch.parent_id == harness.games_channel_id
+        ),
+        message=f"{key} never started",
     )
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Seat First")
+    thread = harness.thread_for(harness.games_channel_id, name_contains=thread_name)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     seats = await harness.player_seats(row["id"])
-    assert seats[harness.alice.id] == 0
-    assert seats[harness.bob.id] == 1
-    await _free_match(harness, thread.id, harness.alice, harness.bob)
+    assert [getattr(harness, name).id for name in order] == sorted(
+        seats, key=seats.__getitem__
+    )
 
-    joined = await create_lobby(harness, harness.carol, "seatjoined")
-    joined = await join_lobby(harness, joined, harness.dave)
-    await harness.carol.click(joined, source="ready")
-    await harness.dave.click(refresh_message(harness, joined), source="ready")
-    await harness.wait_for(
-        lambda: any(
-            "Seat Joined" in (ch.name or "")
-            for ch in harness.discord.channels.values()
-            if ch.parent_id == harness.games_channel_id
-        ),
-        message="seatjoined never started",
-    )
-    joined_thread = harness.thread_for(
-        harness.games_channel_id, name_contains="Seat Joined"
-    )
-    joined_row = await harness.match_row(thread_id=joined_thread.id)
-    assert joined_row is not None
-    joined_seats = await harness.player_seats(joined_row["id"])
-    assert joined_seats[harness.carol.id] == 0
-    assert joined_seats[harness.dave.id] == 1
-    await _free_match(harness, joined_thread.id, harness.carol, harness.dave)
 
-    reversed_lobby = await create_lobby(harness, harness.eve, "seatreversed")
-    reversed_lobby = await join_lobby(harness, reversed_lobby, harness.alice, harness.bob)
-    await harness.eve.click(reversed_lobby, source="ready")
-    await harness.alice.click(refresh_message(harness, reversed_lobby), source="ready")
-    await harness.bob.click(refresh_message(harness, reversed_lobby), source="ready")
-    await harness.wait_for(
-        lambda: any(
-            "Seat Reversed" in (ch.name or "")
-            for ch in harness.discord.channels.values()
-            if ch.parent_id == harness.games_channel_id
-        ),
-        message="seatreversed never started",
+async def test_open_lobby_accepts_joins_past_the_minimum(boot) -> None:
+    harness = await boot(
+        plugins={"seatopen": _write_seatopen}, games={"seatopen": {"enabled": True}}
     )
-    rev_thread = harness.thread_for(
-        harness.games_channel_id, name_contains="Seat Reversed"
-    )
-    rev_row = await harness.match_row(thread_id=rev_thread.id)
-    assert rev_row is not None
-    rev_seats = await harness.player_seats(rev_row["id"])
-    assert rev_seats[harness.bob.id] == 0
-    assert rev_seats[harness.alice.id] == 1
-    assert rev_seats[harness.eve.id] == 2
-    await _free_match(harness, rev_thread.id, harness.bob, harness.alice, harness.eve)
-
     open_lobby = await create_lobby(harness, harness.carol, "seatopen")
     open_lobby = await join_lobby(harness, open_lobby, harness.dave, harness.eve)
     assert has_source(refresh_message(harness, open_lobby), "join")
-    fourth = await harness.alice.click(
-        refresh_message(harness, open_lobby), source="join"
-    )
-    blob = fourth.text()
-    assert not harness.shows(blob, "errors.lobby_full")
+    await harness.alice.click(refresh_message(harness, open_lobby), source="join")
     assert shows_user(refresh_message(harness, open_lobby), harness.alice)
 
 

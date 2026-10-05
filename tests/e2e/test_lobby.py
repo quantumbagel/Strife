@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -501,80 +500,3 @@ async def test_play_autocomplete_returns_enabled_games_only(
     filtered_values = {str(c.get("value") or "") for c in filtered}
     assert "tictactoe" in filtered_values
     assert "test" not in filtered_values
-
-
-_NOBOT_TOML = """\
-key = "nobot"
-version = "1.0.0"
-platform_version = "3.0.0"
-dependencies = []
-"""
-
-_NOBOT_INIT = "from .game import NoBot\nGAME = NoBot\n"
-
-_NOBOT_GAME = """\
-from strife.engine import (
-    GameContext,
-    GameOutcome,
-    Move,
-    PlayerCount,
-    PlayerOrder,
-    Result,
-    TurnBasedGame,
-    game_metadata_from,
-)
-from strife.presentation.components import LayoutView
-from strife.presentation.game_ui import game_container
-
-
-@game_metadata_from(
-    key="nobot",
-    name="No Bot",
-    summary="Human-only lobby probe",
-    description="Two humans; this game does not support bots.",
-    player_count=PlayerCount(fixed=2),
-    player_order=PlayerOrder.RANDOM,
-)
-class NoBot(TurnBasedGame):
-    def apply_move(self, move: Move) -> None:
-        return
-
-    async def play(self, ctx: GameContext) -> GameOutcome:
-        return GameOutcome(
-            results={0: Result.WIN, 1: Result.LOSS},
-            summary={"winner": 0},
-            description="done",
-            player_descriptions={0: "Won", 1: "Lost"},
-        )
-
-    def render(self, ctx: GameContext, *, lead=None, prefix_emoji=None) -> LayoutView:
-        view = LayoutView()
-        view.add_container(game_container(ctx, lead=lead, prefix_emoji=prefix_emoji))
-        return view
-"""
-
-
-def _write_nobot(dest: Path) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    (dest / "plugin.toml").write_text(_NOBOT_TOML, encoding="utf-8")
-    (dest / "__init__.py").write_text(_NOBOT_INIT, encoding="utf-8")
-    (dest / "game.py").write_text(_NOBOT_GAME, encoding="utf-8")
-
-
-async def test_game_without_bots_does_not_offer_add_bot(boot) -> None:
-    harness = await boot(
-        plugins={"nobot": _write_nobot},
-        games={"nobot": {"enabled": True}},
-    )
-    await harness.alice.slash("play", game="nobot", channel=harness.games_channel_id)
-    lobby = find_lobby(harness)
-    view = await _lobby_settings_tab(harness.alice, lobby, "general")
-    dumped = describe(view)
-    assert harness.t("lobby.add_bot_placeholder") not in dumped
-    assert not any(sel.source == "bot_add" for sel in selects(view)), dumped
-    refused = await harness.alice.slash(
-        "strife",
-        subcommand="bot add",
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(refused.text(), "lobby.game_has_no_bots")

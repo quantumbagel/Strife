@@ -943,55 +943,6 @@ async def test_missing_text_key_renders_the_key_name(boot) -> None:
     assert any(b.source == "join" and not b.disabled for b in buttons(lobby))
 
 
-async def test_plugins_yaml_installed_list_at_boot_raises_config_error(boot) -> None:
-    def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "plugins.yaml").write_text(
-            "removed: []\ninstalled: [1]\n", encoding="utf-8"
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_corrupt)
-    assert "plugins.yaml" in str(err.value)
-
-
-async def test_corrupt_plugins_yaml_at_boot_raises_config_error(boot) -> None:
-    def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "plugins.yaml").write_text(":[ not yaml\n", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_corrupt)
-    assert "plugins.yaml" in str(err.value)
-
-
-async def test_corrupt_games_yaml_at_boot_raises_config_error(boot) -> None:
-    def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "games.yaml").write_text(":[ not yaml\n", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_corrupt)
-    assert "games.yaml" in str(err.value)
-
-
-async def test_corrupt_text_toml_at_boot_raises_config_error(boot) -> None:
-    def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "text.toml").write_text("[[[not toml\n", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_corrupt)
-    assert "text.toml" in str(err.value)
-
-
-async def test_non_mapping_emoji_yaml_at_boot_raises_config_error(boot) -> None:
-    def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "emoji.yaml").write_text(
-            "logo: not-a-mapping\n", encoding="utf-8"
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_corrupt)
-    assert "emoji.yaml" in str(err.value)
-
-
 def test_main_config_error_exits_nonzero(monkeypatch, caplog) -> None:
     import strife.__main__ as strife_main
 

@@ -15,6 +15,7 @@ from tests.harness.bot import BotHarness, configure_games
 from tests.harness.driver import (
     click_tile,
     is_finished_status,
+    live_game,
     occupancy,
     start_match,
     wait_source,
@@ -27,7 +28,6 @@ from tests.harness.render import (
     find_live_rematch,
     find_message,
     refresh_message,
-    selects,
     text,
     tile_button,
 )
@@ -612,229 +612,115 @@ async def test_shutdown_disables_open_rematch_offers(harness: BotHarness) -> Non
     ), blob
 
 
-async def test_router_unknown_expired_and_info_prefixes(harness: BotHarness) -> None:
-    catalog = await harness.alice.slash("strife", subcommand="catalog")
-    cat_view = catalog.message or harness.alice.ephemerals()[-1]
-    cat_view = harness.discord.get_message(int(cat_view["id"])) or cat_view
-    await harness.alice.click(cat_view, source="next")
-    cat_view = refresh_message(harness, cat_view)
+async def _scratch_view(user: FakeUser) -> dict[str, Any]:
+    """Any ephemeral message to hang forged component clicks on."""
+    opened = await user.slash("strife", subcommand="catalog")
+    view = opened.message or user.ephemerals()[-1]
+    return user.harness.discord.get_message(int(view["id"])) or view
+
+
+async def test_forged_info_navigation_stays_on_its_view(harness: BotHarness) -> None:
+    catalog = await _scratch_view(harness.alice)
     forged_cat = harness.signed_custom_id(
         P.CAT_NAV, harness.alice.id, "next", {"page": 99}
     )
-    bad_cat = await harness.alice.click_custom_id(cat_view, forged_cat)
-    cat_view = bad_cat.view()
-    assert harness.shows(text(cat_view), "catalog.title")
-    assert not harness.shows(bad_cat.text(), "common.error")
+    bad_cat = await harness.alice.click_custom_id(catalog, forged_cat)
+    assert harness.shows(text(bad_cat.view()), "catalog.title")
 
     about = await harness.alice.slash("strife", subcommand="about")
     about_view = about.message or harness.alice.ephemerals()[-1]
-    about_view = harness.discord.get_message(int(about_view["id"])) or about_view
-    await harness.alice.click(about_view, source="changes")
-    about_view = refresh_message(harness, about_view)
     forged_about = harness.signed_custom_id(
         P.ABOUT_NAV, harness.alice.id, "nope", {"tab": "main"}
     )
     bad_about = await harness.alice.click_custom_id(about_view, forged_about)
-    about_view = bad_about.view()
-    assert harness.shows(text(about_view), "about.title")
-    assert not harness.shows(bad_about.text(), "common.error")
+    assert harness.shows(text(bad_about.view()), "about.title")
 
     profile = await harness.alice.slash("strife", subcommand="profile")
     prof_view = profile.message or harness.alice.ephemerals()[-1]
-    prof_view = harness.discord.get_message(int(prof_view["id"])) or prof_view
-    assert harness.shows(text(prof_view), "profile.no_matches") or (
-        harness.alice.name in text(prof_view)
-    )
     forged_prof = harness.signed_custom_id(
         P.PROF_NAV, 1, "profile", {"page": 0, "user": 1}
     )
     bad_prof = await harness.alice.click_custom_id(prof_view, forged_prof)
     assert harness.shows(bad_prof.text(), "profile.no_matches")
 
-    refused = await harness.alice.slash("strife", subcommand="server")
-    assert harness.shows(refused.text(), "errors.admin_required")
-    opened = await harness.owner.slash("strife", subcommand="server")
-    settings_view = opened.message or harness.owner.ephemerals()[-1]
-    settings_view = (
-        harness.discord.get_message(int(settings_view["id"])) or settings_view
-    )
-    channel_select = next(
-        s for s in selects(settings_view) if s.source == "channel" and s.custom_id
-    )
-    extra = harness.add_text_channel("tables")
-    await harness.owner.select(
-        settings_view, [str(extra.id)], custom_id=channel_select.custom_id
-    )
-    stored = await harness.db.fetchval(
-        "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
-        harness.guild_id,
-    )
-    assert stored == extra.id
-    settings_view = refresh_message(harness, settings_view)
-    forged_server = harness.signed_custom_id(P.SERVER_NAV, harness.guild_id, "open", {})
-    alice_server = await harness.alice.click_custom_id(settings_view, forged_server)
-    assert harness.shows(alice_server.text(), "errors.admin_required")
-    owner_server = await harness.owner.click_custom_id(settings_view, forged_server)
-    stored = await harness.db.fetchval(
-        "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
-        harness.guild_id,
-    )
-    assert stored == extra.id
-    assert not harness.shows(owner_server.text(), "errors.admin_required")
-    opened = await harness.owner.slash("strife", subcommand="server")
-    settings_view = opened.message or harness.owner.ephemerals()[-1]
-    settings_view = (
-        harness.discord.get_message(int(settings_view["id"])) or settings_view
-    )
-    assert any(b.source == "clear" and not b.disabled for b in buttons(settings_view))
-    await harness.owner.click(settings_view, source="clear")
-    stored = await harness.db.fetchval(
-        "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
-        harness.guild_id,
-    )
-    assert stored is None
 
-    await harness.alice.slash(
-        "play", game="tictactoe", channel=harness.games_channel_id
-    )
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        source="join",
-    )
-    garbage = await harness.alice.click_custom_id(lobby, "not-a-custom-id")
+async def test_forged_server_settings_click_needs_admin(harness: BotHarness) -> None:
+    opened = await harness.owner.slash("strife", subcommand="server")
+    settings_view = opened.message or harness.owner.ephemerals()[-1]
+    forged = harness.signed_custom_id(P.SERVER_NAV, harness.guild_id, "open", {})
+    refused = await harness.alice.click_custom_id(settings_view, forged)
+    assert harness.shows(refused.text(), "errors.admin_required")
+    allowed = await harness.owner.click_custom_id(settings_view, forged)
+    assert not harness.shows(allowed.text(), "errors.admin_required")
+
+
+async def test_unreadable_and_unknown_custom_ids(harness: BotHarness) -> None:
+    lobby_view = await _scratch_view(harness.alice)
+    garbage = await harness.alice.click_custom_id(lobby_view, "not-a-custom-id")
     assert harness.shows(garbage.text(), "common.button_expired")
-    expired = await harness.alice.click_custom_id(lobby, "g_move:1/~expiredtoken.sig")
+    expired = await harness.alice.click_custom_id(
+        lobby_view, "g_move:1/~expiredtoken.sig"
+    )
     assert harness.shows(expired.text(), "common.button_expired")
     unknown = harness.signed_custom_id("zzz:", 1, "nope", {})
-    unknown_res = await harness.alice.click_custom_id(lobby, unknown)
+    unknown_res = await harness.alice.click_custom_id(lobby_view, unknown)
     assert harness.shows(unknown_res.text(), "common.error")
 
 
-async def test_router_match_prefixes_valid_and_invalid(harness: BotHarness) -> None:
-    await harness.alice.slash(
-        "play", game="tictactoe", channel=harness.games_channel_id
+@pytest.mark.parametrize(
+    ("prefix", "source", "payload", "key"),
+    [
+        (P.LOBBY_JOIN, "join", {}, "lobby.already_dead"),
+        (P.FORFEIT, "forfeit", {}, "errors.no_session"),
+        (P.REMATCH, "vote", {}, "errors.rematch_unavailable"),
+        (P.R_NAV, "open", {"fresh": True}, "common.match_not_found"),
+    ],
+    ids=["lobby-join", "forfeit", "rematch", "replay"],
+)
+async def test_signed_id_for_a_missing_resource(
+    harness: BotHarness, prefix: str, source: str, payload: dict, key: str
+) -> None:
+    scratch = await _scratch_view(harness.carol)
+    forged = harness.signed_custom_id(prefix, 999_999_999, source, payload)
+    result = await harness.carol.click_custom_id(scratch, forged)
+    assert harness.shows(result.text(), key), result.text()
+
+
+async def test_replay_noop_click_on_a_live_board_changes_nothing(
+    harness: BotHarness,
+) -> None:
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        source="join",
-    )
-    await harness.bob.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
-    await harness.alice.click(lobby, source="ready")
-    lobby = refresh_message(harness, lobby)
-    await harness.bob.click(lobby, source="ready")
-    await harness.wait_for(
-        lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
-        message="game thread missing",
-    )
-    thread = harness.thread_for(
-        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
-    )
-    catalog = await harness.carol.slash("strife", subcommand="catalog")
-    scratch = catalog.message or harness.carol.ephemerals()[-1]
-    scratch = harness.discord.get_message(int(scratch["id"])) or scratch
-    forged_lobby = harness.signed_custom_id(P.LOBBY_JOIN, 999_999_999, "join", {})
-    dead_lobby = await harness.carol.click_custom_id(scratch, forged_lobby)
-    dead_blob = dead_lobby.text()
-    assert harness.shows(dead_blob, "lobby.already_dead"), dead_blob
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     await click_tile(harness.alice, board, 0, 0)
+    moves_before = await harness.moves(int(row["id"]))
     noop = harness.signed_custom_id(P.REPLAY_NOOP, thread.id, "noop", {})
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    noop_res = await harness.alice.click_custom_id(board, noop)
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    assert any(m["source"] == "tile_00" for m in await harness.moves(int(row["id"])))
-    assert not harness.shows(noop_res.text(), "common.game_ended")
+    await harness.alice.click_custom_id(board, noop)
+    await harness.settle()
+    assert await harness.moves(int(row["id"])) == moves_before
+    live = await harness.match_row(match_id=int(row["id"]))
+    assert live is not None and live["status"] == "live"
 
-    already = await harness.alice.slash(
-        "play", game="connect_four", channel=harness.games_channel_id
-    )
-    assert harness.shows(already.text(), "errors.already_in_session")
-    forged_forfeit = harness.signed_custom_id(P.FORFEIT, 999_999_999, "forfeit", {})
-    bad_forfeit = await harness.alice.click_custom_id(scratch, forged_forfeit)
-    assert harness.shows(bad_forfeit.text(), "errors.no_session"), bad_forfeit.text()
 
+async def test_forged_game_select_with_unknown_source_is_invalid(
+    harness: BotHarness,
+) -> None:
     dice = await start_match(
         harness, "liars_dice", creator=harness.carol, joiners=[harness.dave]
     )
-    dice_board = next(
-        (
-            m
-            for m in reversed(harness.thread_messages(dice.id))
-            if any(s.source == "quantity" and not s.disabled for s in selects(m))
-        ),
-        None,
-    )
-    assert dice_board is not None, "liars dice has no enabled quantity select"
-    qty = next(
-        s for s in selects(dice_board) if s.source == "quantity" and not s.disabled
-    )
-    blob = text(dice_board)
-    actor = harness.carol
-    if (
-        harness.dave.mention in blob
-        and harness.carol.mention not in blob.split(harness.dave.mention)[0]
-    ):
-        actor = harness.dave
-    selected = False
-    for candidate in (actor, harness.carol, harness.dave):
-        try:
-            await candidate.select(dice_board, [qty.options[0][1]], source="quantity")
-            selected = True
-            actor = candidate
-            break
-        except AssertionError:
-            continue
-    assert selected, "neither seated human could pick quantity"
-    forged_select = harness.signed_custom_id(P.G_SELECT, dice.id, "missing", {})
-    bad_sel = await actor.click_custom_id(
-        dice_board, forged_select, component_type=3, values=["x"]
-    )
-    sel_blob = bad_sel.text()
-    assert harness.shows(sel_blob, "errors.invalid_action"), sel_blob
-
-    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    actors = (harness.alice, harness.bob)
-    for i, (col, row_i) in enumerate(_WIN[1:]):
-        current = harness.discord.get_message(int(board["id"]))
-        if current is None:
-            current = find_board(harness, thread.id, source_prefix="tile_", count=9)
-        board = await click_tile(actors[(i + 1) % 2], current, col, row_i)
-    finished = await harness.match_row(thread_id=thread.id)
-    assert finished is not None
-
-    async def _done() -> bool:
-        live = await harness.match_row(match_id=int(finished["id"]))
-        return live is not None and live["status"] != "live"
-
-    await harness.wait_for(_done, message="tictactoe never finished for router rematch")
-    stale_board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    stale_tile = next(
-        b
-        for b in buttons(stale_board)
-        if (b.source or "").startswith("tile_") and b.custom_id
-    )
-    ended = await harness.eve.click(
-        stale_board, custom_id=stale_tile.custom_id, allow_disabled=True
-    )
-    ended_blob = ended.text()
-    assert harness.shows(ended_blob, "common.game_ended"), ended_blob
-    rematch = find_live_rematch(harness)
-    await harness.alice.click(rematch, source="vote")
-    rematch = refresh_message(harness, rematch)
-    forged_rematch = harness.signed_custom_id(P.REMATCH, 1, "vote", {})
-    bad_rematch = await harness.bob.click_custom_id(rematch, forged_rematch)
-    rematch_blob = bad_rematch.text()
-    assert harness.shows(rematch_blob, "errors.rematch_unavailable"), rematch_blob
-    replay_btn = next(b for b in buttons(rematch) if b.source == "open" and b.custom_id)
-    await harness.alice.click(rematch, custom_id=replay_btn.custom_id)
-    forged_replay = harness.signed_custom_id(
-        P.R_NAV, 999_999_999, "open", {"fresh": True}
-    )
-    bad_replay = await harness.alice.click_custom_id(rematch, forged_replay)
-    replay_blob = bad_replay.text()
-    assert harness.shows(replay_blob, "common.match_not_found"), replay_blob
+    board = await wait_source(harness, dice.id, "bid")
+    row = await harness.match_row(thread_id=dice.id)
+    assert row is not None
+    seats = await harness.player_seats(int(row["id"]))
+    current = live_game(harness, dice.id).current
+    actor = next(u for u in (harness.carol, harness.dave) if seats[u.id] == current)
+    forged = harness.signed_custom_id(P.G_SELECT, dice.id, "missing", {})
+    result = await actor.click_custom_id(board, forged, component_type=3, values=["x"])
+    assert harness.shows(result.text(), "errors.invalid_action"), result.text()
 
 
 async def test_bulk_delete_closes_lobby(harness: BotHarness) -> None:

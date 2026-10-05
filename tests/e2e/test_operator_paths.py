@@ -174,93 +174,71 @@ def test_owner_ids_env_forms_via_main(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_emoji_yaml_unreadable_at_boot(boot) -> None:
-    def _unreadable(_db: str, config_dir: Path, _plugins: Path) -> None:
-        os.chmod(config_dir / "emoji.yaml", 0)
+_UNREADABLE = None  # chmod 000 instead of writing content
+
+# (file, content, message detail). Every case must fail boot with a ConfigError
+# naming the file.
+_BAD_CONFIG = [
+    ("emoji.yaml", _UNREADABLE, "cannot read file"),
+    ("emoji.yaml", "{\n", "invalid YAML"),
+    ("emoji.yaml", "[1]\n", "top-level value must be a mapping"),
+    (
+        "emoji.yaml",
+        "1:\n  fallback: x\n  id: null\n  animated: false\n",
+        "emoji names must be strings",
+    ),
+    ("emoji.yaml", "logo: not-a-mapping\n", "'logo' must be a mapping"),
+    (
+        "emoji.yaml",
+        "logo:\n  fallback: x\n  id: not-an-int\n  animated: false\n",
+        "'logo' has invalid field types",
+    ),
+    ("games.yaml", _UNREADABLE, "cannot read file"),
+    ("games.yaml", "{\n", "invalid YAML"),
+    ("games.yaml", "[1]\n", "top-level value must be a mapping"),
+    ("games.yaml", "", "defaults: Field required"),
+    ("games.yaml", "defaults:\n  turn_timeout_seconds: nope\n", "turn_timeout_seconds"),
+    ("plugins.yaml", _UNREADABLE, "cannot read file"),
+    ("plugins.yaml", "{\n", "invalid YAML"),
+    ("plugins.yaml", "[1]\n", "top-level value must be a mapping"),
+    ("plugins.yaml", "removed: 1\ninstalled: {}\n", "'removed' must be a list"),
+    ("plugins.yaml", "removed: []\ninstalled: [1]\n", "'installed' must be a mapping"),
+    (
+        "plugins.yaml",
+        "removed: []\ninstalled:\n  opx: 1\n",
+        "installed.opx must be a mapping or URL string",
+    ),
+    (
+        "plugins.yaml",
+        "removed: []\ninstalled:\n  opx:\n    ref: main\n",
+        "installed.opx is missing 'source'",
+    ),
+    ("text.toml", "[[[not toml\n", "invalid TOML"),
+]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "detail"),
+    _BAD_CONFIG,
+    ids=[f"{f}-{d}" for f, _c, d in _BAD_CONFIG],
+)
+async def test_bad_config_file_fails_boot(
+    boot, filename: str, content: str | None, detail: str
+) -> None:
+    def _write(_db: str, config_dir: Path, _plugins: Path) -> None:
+        path = config_dir / filename
+        if content is _UNREADABLE:
+            if not path.exists():
+                path.write_text("removed: []\ninstalled: {}\n", encoding="utf-8")
+            os.chmod(path, 0)
+        else:
+            path.write_text(content, encoding="utf-8")
 
     with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_unreadable)
-    assert "emoji.yaml" in str(err.value)
-    assert (
-        "cannot read" in str(err.value).lower()
-        or "permission" in str(err.value).lower()
-    )
-
-
-async def test_emoji_yaml_invalid_yaml_at_boot(boot) -> None:
-    def _bad_yaml(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "emoji.yaml").write_text("{\n", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_bad_yaml)
-    assert "emoji.yaml" in str(err.value)
-    assert "invalid YAML" in str(err.value) or "YAML" in str(err.value)
-
-
-async def test_emoji_yaml_list_root_at_boot(boot) -> None:
-    def _list_root(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "emoji.yaml").write_text("[1]\n", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_list_root)
-    assert "emoji.yaml" in str(err.value)
-    assert "mapping" in str(err.value)
-
-
-async def test_emoji_yaml_non_string_name_at_boot(boot) -> None:
-    def _int_name(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "emoji.yaml").write_text(
-            "1:\n  fallback: x\n  id: null\n  animated: false\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_int_name)
-    assert "emoji.yaml" in str(err.value)
-    assert "string" in str(err.value).lower()
-
-
-async def test_emoji_yaml_invalid_id_type_at_boot(boot) -> None:
-    def _bad_id(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "emoji.yaml").write_text(
-            "logo:\n  fallback: x\n  id: not-an-int\n  animated: false\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_bad_id)
-    assert "emoji.yaml" in str(err.value)
-    assert "invalid field" in str(err.value).lower() or "logo" in str(err.value)
-
-
-async def test_games_yaml_unreadable_at_boot(boot) -> None:
-    def _unreadable(_db: str, config_dir: Path, _plugins: Path) -> None:
-        os.chmod(config_dir / "games.yaml", 0)
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_unreadable)
-    assert "games.yaml" in str(err.value)
-
-
-async def test_games_yaml_empty_at_boot(boot) -> None:
-    def _empty(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "games.yaml").write_text("", encoding="utf-8")
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_empty)
-    assert "games.yaml" in str(err.value)
-
-
-async def test_games_yaml_invalid_timeout_type_at_boot(boot) -> None:
-    def _no_games(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "games.yaml").write_text(
-            "defaults:\n  turn_timeout_seconds: nope\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_no_games)
-    assert "games.yaml" in str(err.value)
+        await boot(before_boot=_write)
+    message = str(err.value)
+    assert filename in message
+    assert detail in message
 
 
 async def test_games_yaml_null_and_skip_consequence(boot) -> None:
@@ -278,52 +256,6 @@ async def test_games_yaml_null_and_skip_consequence(boot) -> None:
     ttt = harness.bot.config.games.for_game("tictactoe")
     assert ttt.turn_timeout_consequence.value == "skip"
     assert "tictactoe" in await play_choices(harness)
-
-
-async def test_plugins_yaml_unreadable_at_boot(boot) -> None:
-    def _unreadable(_db: str, config_dir: Path, _plugins: Path) -> None:
-        path = config_dir / "plugins.yaml"
-        path.write_text("removed: []\ninstalled: {}\n", encoding="utf-8")
-        os.chmod(path, 0)
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_unreadable)
-    assert "plugins.yaml" in str(err.value)
-
-
-async def test_plugins_yaml_removed_not_list_at_boot(boot) -> None:
-    def _removed_not_list(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "plugins.yaml").write_text(
-            "removed: 1\ninstalled: {}\n", encoding="utf-8"
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_removed_not_list)
-    assert "removed" in str(err.value)
-
-
-async def test_plugins_yaml_installed_scalar_at_boot(boot) -> None:
-    def _installed_scalar(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "plugins.yaml").write_text(
-            "removed: []\ninstalled:\n  opx: 1\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_installed_scalar)
-    assert "installed.opx" in str(err.value) or "mapping" in str(err.value)
-
-
-async def test_plugins_yaml_missing_source_at_boot(boot) -> None:
-    def _missing_source(_db: str, config_dir: Path, _plugins: Path) -> None:
-        (config_dir / "plugins.yaml").write_text(
-            "removed: []\ninstalled:\n  opx:\n    ref: main\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ConfigError) as err:
-        await boot(before_boot=_missing_source)
-    assert "source" in str(err.value)
 
 
 # ---------------------------------------------------------------------------

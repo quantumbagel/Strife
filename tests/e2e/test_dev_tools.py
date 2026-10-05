@@ -973,7 +973,7 @@ async def test_run_replay_divergences_and_leftovers() -> None:
     assert frames == []
 
 
-async def test_log_cursor_branches_and_args_equal() -> None:
+def test_match_ending_rows_and_args_equal() -> None:
     assert log_ends_match([]) is False
     assert is_match_ending(_move(0, "tile_00", {})) is False
     assert (
@@ -989,18 +989,25 @@ async def test_log_cursor_branches_and_args_equal() -> None:
     cycle.append(cycle)
     assert args_equal({"x": cycle}, {"x": 1}) is False
 
+
+async def test_log_cursor_end_of_log() -> None:
     game = _studio("all")
     cursor = LogCursor([], game)
-    assert cursor.total == 0
-    assert cursor.at_end()
-    assert cursor.peek() is None
-    assert cursor.position == 0
     with pytest.raises(LogEnded) as ended:
         cursor.consume()
     assert ended.value.match_ended is False
+    with pytest.raises(LogEnded):
+        LogCursor([], game).take_inputs_any({0, 1})
+    with pytest.raises(LogEnded):
+        LogCursor([], game).take_event("checkpoint", {"n": 1})
+    with pytest.raises(LogEnded):
+        LogCursor([_move(0, "vote", {}, turn_index=0)], game).take_inputs_all({0, 1})
 
+
+async def test_log_cursor_matches_inputs_and_reports_divergence() -> None:
+    game = _studio("all")
     with pytest.raises(ReplayDivergence, match="at log index"):
-        cursor.diverge("boom")
+        LogCursor([], game).diverge("boom")
 
     rows = [
         _move(0, "vote", {}, turn_index=0),
@@ -1040,17 +1047,6 @@ async def test_log_cursor_branches_and_args_equal() -> None:
         cursor.take_inputs_all({0, 1})
 
     cursor = LogCursor(
-        [_move(0, "vote", {}, turn_index=0)],
-        game,
-    )
-    with pytest.raises(LogEnded):
-        cursor.take_inputs_all({0, 1})
-
-    cursor = LogCursor([], game)
-    with pytest.raises(LogEnded):
-        cursor.take_inputs_any({0, 1})
-
-    cursor = LogCursor(
         [_move(None, "checkpoint", {"n": 1}, turn_index=0)],
         game,
     )
@@ -1070,10 +1066,16 @@ async def test_log_cursor_branches_and_args_equal() -> None:
     with pytest.raises(ReplayDivergence, match="expected record_event"):
         cursor.take_event("checkpoint", {"n": 1})
 
-    cursor = LogCursor([], game)
-    with pytest.raises(LogEnded):
-        cursor.take_event("checkpoint", {"n": 1})
+    cursor = LogCursor(
+        [_move(None, "checkpoint", {"n": 1}, turn_index=0)],
+        game,
+    )
+    with pytest.raises(ReplayDivergence, match="args mismatch"):
+        cursor.take_event("checkpoint", {"n": object()})
 
+
+async def test_log_cursor_applies_system_rows() -> None:
+    game = _studio("all")
     cursor = LogCursor(
         [
             _move(
@@ -1127,13 +1129,6 @@ async def test_log_cursor_branches_and_args_equal() -> None:
     await strike_ctx.request_input(_button_view("go"), actor=0, sources={"go"})
     assert strike_frames
     assert all(frame.takeover_info is None for frame in strike_frames)
-
-    cursor = LogCursor(
-        [_move(None, "checkpoint", {"n": 1}, turn_index=0)],
-        game,
-    )
-    with pytest.raises(ReplayDivergence, match="args mismatch"):
-        cursor.take_event("checkpoint", {"n": object()})
 
 
 async def test_match_log_record_event_system_and_preload() -> None:

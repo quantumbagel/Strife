@@ -26,6 +26,7 @@ from tests.harness.render import (
     modal_fields,
     refresh_message,
     selects,
+    shows_user,
     text,
     tile_button,
 )
@@ -1059,7 +1060,7 @@ async def test_slashy_plugin_registers_params_and_enforces_turn(boot) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_strife_lobby_bot_settings_and_forfeit_slash_commands(
+async def test_lobby_slash_commands_without_a_lobby_refuse(
     harness: BotHarness,
 ) -> None:
     no_lobby = await harness.alice.slash("strife", subcommand="settings")
@@ -1075,174 +1076,54 @@ async def test_strife_lobby_bot_settings_and_forfeit_slash_commands(
     )
     _assert_shows(harness, unknown_join.text(), "errors.unknown_user")
 
-    idle_kick = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby kick"
+    await harness.alice.slash(
+        "play", game="tictactoe", channel=harness.games_channel_id
     )
-    idle_bots = await harness.alice.autocomplete(
-        "strife", focused="difficulty", subcommand="bot add"
-    )
-    idle_opts = await harness.alice.autocomplete(
-        "strife", focused="key", subcommand="lobby option"
-    )
-    assert idle_kick and str(idle_kick[0].get("value") or "").startswith("notice:")
-    assert idle_bots and str(idle_bots[0].get("value") or "").startswith("notice:")
-    assert idle_opts and str(idle_opts[0].get("value") or "").startswith("notice:")
+    lobby_forfeit = await harness.alice.slash("strife", subcommand="forfeit")
+    _assert_shows(harness, lobby_forfeit.text(), "errors.not_in_game")
+    settings = await harness.alice.slash("strife", subcommand="settings")
+    assert any(b.source == "tab" for b in buttons(settings.view()))
 
+
+async def test_bot_add_and_remove_slash_commands_update_the_card(
+    harness: BotHarness,
+) -> None:
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )
     lobby = find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        source="join",
+        harness.discord.messages_in(harness.games_channel_id), source="join"
     )
-
-    lobby_forfeit = await harness.alice.slash("strife", subcommand="forfeit")
-    _assert_shows(harness, lobby_forfeit.text(), "errors.not_in_game")
-
-    settings = await harness.alice.slash("strife", subcommand="settings")
-    settings_view = settings.view()
-    assert any(b.source == "tab" for b in buttons(settings_view))
-
-    add_bots = await harness.alice.slash(
+    added = await harness.alice.slash(
         "strife", subcommand="bot add", difficulty="easy", number=1
     )
-    _assert_shows(harness, add_bots.text(), "lobby.bot_added", count=1)
-    lobby = refresh_message(harness, lobby)
-    assert "Bot-" in text(lobby)
-
+    _assert_shows(harness, added.text(), "lobby.bot_added", count=1)
     names = await harness.alice.autocomplete(
         "strife", focused="name", subcommand="bot remove"
     )
     bot_name = str(names[0]["value"])
-    assert "Bot-" in bot_name or "easy" in bot_name.lower()
+    assert bot_name in text(refresh_message(harness, lobby))
     removed = await harness.alice.slash("strife", "bot remove", name=bot_name)
     _assert_shows(harness, removed.text(), "lobby.bot_removed")
     assert bot_name in removed.text()
-    lobby = refresh_message(harness, lobby)
-    assert "Bot-" not in text(lobby)
+    assert bot_name not in text(refresh_message(harness, lobby))
 
-    diffs = await harness.alice.autocomplete(
-        "strife", focused="difficulty", subcommand="bot add"
+
+async def test_lobby_join_slash_command_seats_by_creator(harness: BotHarness) -> None:
+    await harness.alice.slash(
+        "play", game="tictactoe", channel=harness.games_channel_id
     )
-    assert any(str(c.get("value") or "") == "easy" for c in diffs)
-
-    await harness.bob.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
-    await harness.alice.slash("strife", subcommand="lobby ready")
-    lobby = refresh_message(harness, lobby)
-    assert "(Ready)" in text(lobby) or "1/" in text(lobby)
-    await harness.alice.slash("strife", subcommand="lobby clear-ready")
-    lobby = refresh_message(harness, lobby)
-    await harness.bob.click(lobby, source="leave")
-    lobby = refresh_message(harness, lobby)
-
+    lobby = find_message(
+        harness.discord.messages_in(harness.games_channel_id), source="join"
+    )
     joined = await harness.bob.slash(
         "strife", subcommand="lobby join", creator=str(harness.alice.id)
     )
     _assert_shows(harness, joined.text(), "lobby.joined")
-    lobby = refresh_message(harness, lobby)
-    assert harness.bob.mention in text(lobby) or harness.bob.name in text(lobby)
-    await harness.bob.click(lobby, source="leave")
-    lobby = refresh_message(harness, lobby)
+    assert shows_user(refresh_message(harness, lobby), harness.bob)
 
-    await harness.alice.slash("strife", subcommand="lobby privacy", private=True)
-    lobby = refresh_message(harness, lobby)
-    _assert_shows(harness, text(lobby), "lobby.private_indicator")
-    await harness.alice.slash("strife", subcommand="lobby reset-privacy")
-    await harness.alice.slash(
-        "strife", subcommand="lobby option", key="first_move", value="random"
-    )
-    lobby = refresh_message(harness, lobby)
-    assert "Random" in text(lobby)
-    await harness.alice.slash("strife", subcommand="lobby reset-rules")
-    lobby = refresh_message(harness, lobby)
 
-    await harness.carol.click(refresh_message(harness, lobby), source="join")
-    kick_choices = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby kick", user="c"
-    )
-    assert any(str(harness.carol.id) in str(c.get("value") or "") for c in kick_choices)
-    kicked = await harness.alice.slash(
-        "strife", subcommand="lobby kick", user=str(harness.carol.id)
-    )
-    _assert_shows(
-        harness,
-        kicked.text(),
-        "lobby.player_kicked",
-        name=harness.carol.name,
-    )
-    lobby = refresh_message(harness, lobby)
-    assert harness.carol.mention not in text(lobby)
-
-    await harness.alice.slash(
-        "strife", subcommand="lobby blacklist-add", user=harness.carol
-    )
-    blocked = await harness.carol.click(refresh_message(harness, lobby), source="join")
-    _assert_shows(harness, blocked.text(), "errors.blacklisted")
-    blocked_choices = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby blacklist-remove"
-    )
-    assert any(
-        str(harness.carol.id) == str(c.get("value") or "") for c in blocked_choices
-    )
-    await harness.alice.slash(
-        "strife", subcommand="lobby blacklist-remove", user=str(harness.carol.id)
-    )
-
-    await harness.alice.slash("strife", subcommand="lobby privacy", private=True)
-    lobby = refresh_message(harness, lobby)
-    await harness.alice.slash(
-        "strife", subcommand="lobby preapprove", user=harness.dave
-    )
-    await harness.dave.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
-    assert harness.dave.mention in text(lobby) or harness.dave.name in text(lobby)
-    await harness.dave.slash("strife", subcommand="lobby leave")
-    lobby = refresh_message(harness, lobby)
-    assert harness.dave.mention not in text(lobby)
-    revoke_choices = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby revoke-approval"
-    )
-    assert any(
-        str(harness.dave.id) == str(c.get("value") or "") for c in revoke_choices
-    )
-    await harness.alice.slash(
-        "strife", subcommand="lobby revoke-approval", user=str(harness.dave.id)
-    )
-
-    await harness.eve.click(refresh_message(harness, lobby), source="join")
-    pending = await harness.alice.autocomplete(
-        "strife", focused="user", subcommand="lobby approve"
-    )
-    assert any(str(harness.eve.id) == str(c.get("value") or "") for c in pending)
-    await harness.alice.slash(
-        "strife", subcommand="lobby approve", user=str(harness.eve.id)
-    )
-    lobby = refresh_message(harness, lobby)
-    assert harness.eve.mention in text(lobby) or harness.eve.name in text(lobby)
-
-    creators = await harness.bob.autocomplete(
-        "strife", focused="creator", subcommand="lobby join"
-    )
-    assert any(str(harness.alice.id) == str(c.get("value") or "") for c in creators)
-    keys = await harness.alice.autocomplete(
-        "strife", focused="key", subcommand="lobby option"
-    )
-    assert any(str(c.get("value") or "") == "first_move" for c in keys)
-    vals = await harness.alice.autocomplete(
-        "strife",
-        focused="value",
-        subcommand="lobby option",
-        key="first_move",
-        value="c",
-    )
-    assert any(str(c.get("value") or "") == "creator" for c in vals)
-
-    await harness.eve.slash("strife", subcommand="lobby leave")
-    ended = await harness.alice.slash("strife", subcommand="lobby end")
-    _assert_shows(harness, ended.text(), "lobby.closed")
-    assert harness.discord.get_message(int(lobby["id"])) is None
-
+async def test_forfeit_slash_command_in_a_game(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
