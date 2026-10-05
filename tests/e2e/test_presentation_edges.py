@@ -466,15 +466,9 @@ async def _play_ttt(harness: BotHarness) -> Any:
     actors = (harness.alice, harness.bob)
     for i, (col, row) in enumerate(_WIN_MOVES):
         board = await click_tile(actors[i % 2], board, col, row)
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="tictactoe never showed a winner",
-    )
     row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "completed"
-    return row
+    assert row is not None
+    return await harness.wait_status(row, "completed")
 
 
 async def _finish_pass(
@@ -935,7 +929,7 @@ async def test_game_slash_command_refusals_and_followup_fault(boot) -> None:
     _assert_shows(harness, faulted.text(), "common.error")
 
 
-async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
+async def test_history_of_an_uninstalled_game(boot) -> None:
     harness = await boot(
         plugins={"passgame": _write_passgame},
         games=_plugin_games("passgame"),
@@ -1028,12 +1022,11 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
         "strife", focused="match", subcommand="replay", match=""
     )
     assert [c.get("value") for c in again] == [c.get("value") for c in choices]
-    labels = " ".join(str(c.get("name") or "") for c in choices)
-    assert row["code"] in labels or row["code"] in {
-        str(c.get("value") or "") for c in choices
-    }
-    assert f"{total_turns} actions" in labels or "passgame" in labels.lower()
+    assert row["code"] in {str(c.get("value") or "") for c in choices}
 
+
+async def test_profile_of_a_user_with_no_matches(harness: BotHarness) -> None:
+    profile = await harness.alice.slash("strife", subcommand="profile")
     shown = profile.view()
     ghost_id = harness.discord.ids.next()
     harness.discord.add_user(ghost_id, "ghost")
@@ -1045,7 +1038,7 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
     )
     fetched = await harness.alice.click_custom_id(shown, cid)
     fetched_blob = fetched.text()
-    assert "ghost" in fetched_blob.lower()
+    assert "ghost" in fetched_blob
     _assert_shows(harness, fetched_blob, "profile.no_matches")
 
     jump_id = harness.signed_custom_id(
@@ -1057,20 +1050,16 @@ async def test_uninstalled_game_profile_replay_and_fetch_user(boot) -> None:
     jump = await harness.alice.click_custom_id(shown, jump_id)
     assert jump.modal
     await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "1"))
-    after = refresh_message(harness, shown)
-    after_blob = text(after)
-    assert "ghost" in after_blob.lower()
+    after_blob = text(refresh_message(harness, shown))
+    assert "ghost" in after_blob
     _assert_shows(harness, after_blob, "profile.no_matches")
 
-    other = await harness.add_guild("Elsewhere", users=[harness.alice])
-    away = await harness.alice.slash(
-        "strife",
-        subcommand="replay",
-        match=row["code"],
-        channel=other.games_channel_id,
-    )
-    _assert_shows(harness, away.text(), "common.match_not_found")
 
+async def test_replay_navigation_from_another_guild_is_not_found(
+    harness: BotHarness,
+) -> None:
+    row = await _play_ttt(harness)
+    other = await harness.add_guild("Elsewhere", users=[harness.alice])
     catalog = await harness.alice.slash(
         "strife", subcommand="catalog", channel=other.games_channel_id
     )

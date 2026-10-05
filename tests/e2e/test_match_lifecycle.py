@@ -15,6 +15,7 @@ from tests.harness.driver import (
     is_finished_status,
     play_until_finished,
     start_match,
+    wait_source,
 )
 from tests.harness.render import (
     all_public_text,
@@ -354,9 +355,7 @@ async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     assert row["status"] == "live"
-    blob = all_public_text(harness, thread.id)
-    assert harness.bob.mention in blob
-    board = _pass_board(harness, thread.id)
+    board = await wait_source(harness, thread.id, "pass")
     await harness.bob.click(board, source="pass")
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
@@ -380,9 +379,16 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
     await _wait_move_source(
         harness, row["id"], "timeout_strike", timeout=_wait_budget(seconds)
     )
+    # The notice posts just after the strike row is logged.
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, thread.id),
+            "match.strike_title",
+            player=harness.alice.mention,
+        ),
+        message="strike notice never posted",
+    )
     blob = all_public_text(harness, thread.id)
-    assert harness.alice.mention in blob
-    assert harness.shows(blob, "match.strike_title", player=harness.alice.mention)
     assert harness.shows(blob, "match.strike_body", current=1, max=2)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
@@ -408,8 +414,13 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
         m for m in await harness.moves(row["id"]) if m["source"] == "bot_takeover"
     ]
     assert takeover
-    header = all_public_text(harness, thread.id)
-    assert harness.shows(header, "lobby.timeout_consequence_bot_takeover")
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, thread.id),
+            "lobby.timeout_consequence_bot_takeover",
+        ),
+        message="header never showed the bot-takeover consequence",
+    )
     assert len(harness.alice.dms()) == dms_before
 
     await harness.alice.slash(

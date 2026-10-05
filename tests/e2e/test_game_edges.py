@@ -294,11 +294,15 @@ async def test_spyfall_hard_bots_act_then_forfeit_replays(boot) -> None:
 
     await harness.wait_for(_bot_moved, timeout=12.0, message="spyfall bots never acted")
     blob = await forfeit(harness.alice, thread.id)
-    assert harness.shows(blob, "match.forfeited"), blob
     finished = await wait_finished(harness, match_id)
-    assert finished["status"] == "abandoned"
-    results = await harness.player_results(match_id)
-    assert results[harness.alice.id] == "loss"
+    # Hard bots can end the round themselves just before the forfeit lands.
+    if harness.shows(blob, "errors.game_ending"):
+        assert finished["status"] == "completed"
+    else:
+        assert harness.shows(blob, "match.forfeited"), blob
+        assert finished["status"] == "abandoned"
+        results = await harness.player_results(match_id)
+        assert results[harness.alice.id] == "loss"
     # Bot discussion moves may not add frames, so the replay can be a single one.
     await _assert_replay_steps(harness.alice, finished["code"], step=False)
 

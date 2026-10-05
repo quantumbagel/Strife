@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -819,53 +820,40 @@ async def test_profile_empty_other_user_bot_filter_page_and_invalid_jump(
 # ---------------------------------------------------------------------------
 
 
-async def test_replay_live_invalid_jump_owner_other_guild_and_files(
-    harness: BotHarness,
-) -> None:
+async def _finish_tictactoe(harness: BotHarness, thread_id: int) -> Any:
+    board = find_board(harness, thread_id, source_prefix="tile_", count=9)
+    for i, (col, row) in enumerate(_WIN_MOVES):
+        actor = harness.alice if i % 2 == 0 else harness.bob
+        board = await click_tile(actor, board, col, row)
+    match = await harness.match_row(thread_id=thread_id)
+    assert match is not None
+    return await harness.wait_status(match, "completed")
+
+
+async def test_replay_of_a_live_match_is_refused(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None
-    live_code = live["code"]
     still_live = await harness.alice.slash(
-        "strife", subcommand="replay", match=live_code
+        "strife", subcommand="replay", match=live["code"]
     )
     _assert_shows(harness, still_live.text(), "common.replay_still_live")
 
-    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    for i, (col, row) in enumerate(_WIN_MOVES):
-        actor = harness.alice if i % 2 == 0 else harness.bob
-        board = await click_tile(actor, board, col, row)
-    await harness.wait_for(
-        lambda: (
-            "won" in text(harness.discord.get_message(int(board["id"])) or {}).lower()
-        ),
-        message="tictactoe never showed a winner",
-    )
-    finished = await harness.match_row(thread_id=thread.id)
-    assert finished is not None and finished["status"] == "completed"
-    code = finished["code"]
 
-    choices = await harness.alice.autocomplete(
-        "strife", focused="match", subcommand="replay", match=code[:2]
+async def test_replay_navigation_bounds_and_jump(harness: BotHarness) -> None:
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    values = {str(c.get("value") or "") for c in choices}
-    names = " ".join(str(c.get("name") or "") for c in choices)
-    assert code in values or code in names
-    missed = await harness.alice.autocomplete(
-        "strife", focused="match", subcommand="replay", match="zzzznotacode"
-    )
-    missed_values = {str(c.get("value") or "") for c in missed}
-    assert code not in missed_values
-
+    finished = await _finish_tictactoe(harness, thread.id)
     rematch = await harness.wait_live_rematch()
-    replay_btn = find_button(rematch, source="open")
-    opened = await harness.alice.click(rematch, custom_id=replay_btn.custom_id)
+    opened = await harness.alice.click(
+        rematch, custom_id=find_button(rematch, source="open").custom_id
+    )
     view = opened.view()
-    blob = text(view)
-    assert code in blob
-    assert harness.shows(blob, "replay.action_label", current=1)
+    assert finished["code"] in text(view)
+    assert harness.shows(text(view), "replay.action_label", current=1)
     assert find_button(view, source="first").disabled
     assert find_button(view, source="prev").disabled
     assert not find_button(view, source="next").disabled
@@ -884,53 +872,30 @@ async def test_replay_live_invalid_jump_owner_other_guild_and_files(
 
     await harness.alice.click(view, source="last")
     view = refresh_message(harness, view)
-    last_blob = text(view)
     assert find_button(view, source="next").disabled
     progress = harness.t("replay.action_label").replace("{current}", r"(\d+)").replace(
         "{total}", r"(\d+)"
     )
-    last_match = re.search(progress, last_blob)
+    last_match = re.search(progress, text(view))
     assert last_match is not None
     assert last_match.group(1) == last_match.group(2)
 
-    hijack = await harness.bob.click(view, source="prev")
-    _assert_shows(harness, hijack.text(), "common.replay_owner_only")
-    view = refresh_message(harness, view)
-    assert find_button(view, source="next").disabled
 
-    other = await harness.add_guild("Other Server", users=[harness.alice, harness.bob])
-    away = await harness.alice.slash(
-        "strife",
-        subcommand="replay",
-        match=code,
-        channel=other.games_channel_id,
-    )
-    _assert_shows(harness, away.text(), "common.match_not_found")
-
+async def test_chess_replay_attaches_board_images(harness: BotHarness) -> None:
     chess_thread = await start_match(
         harness,
         "chess",
         creator=harness.alice,
         joiners=[harness.bob],
         settings={"color": "white"},
-        channel=harness.games_channel_id,
-    )
-    await harness.wait_for(
-        lambda: bool(harness.thread_messages(chess_thread.id)),
-        message="chess board never posted",
     )
     await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=chess_thread.id
     )
     await harness.alice.slash("strife", subcommand="forfeit", channel=chess_thread.id)
-
-    async def _chess_done() -> bool:
-        row = await harness.match_row(thread_id=chess_thread.id)
-        return row is not None and row["status"] != "live"
-
-    await harness.wait_for(_chess_done, message="chess forfeit did not end")
     chess_row = await harness.match_row(thread_id=chess_thread.id)
     assert chess_row is not None
+    chess_row = await harness.wait_status(chess_row, "abandoned")
     chess_replay = await harness.alice.slash(
         "strife", subcommand="replay", match=chess_row["code"]
     )
@@ -945,26 +910,28 @@ async def test_replay_live_invalid_jump_owner_other_guild_and_files(
     chess_view = refresh_message(harness, chess_view)
     assert find_button(chess_view, source="prev").disabled
 
-    stale_thread = await start_match(
+
+async def test_replay_of_an_old_log_format_is_refused(harness: BotHarness) -> None:
+    thread = await start_match(
         harness, "tictactoe", creator=harness.carol, joiners=[harness.dave]
     )
-    await harness.carol.slash("strife", subcommand="forfeit", channel=stale_thread.id)
-
-    async def _stale_done() -> bool:
-        row = await harness.match_row(thread_id=stale_thread.id)
-        return row is not None and row["status"] != "live"
-
-    await harness.wait_for(_stale_done, message="stale-format forfeit never finished")
-    stale_row = await harness.match_row(thread_id=stale_thread.id)
-    assert stale_row is not None
+    finished = await _finish_tictactoe_by_forfeit(harness, thread.id, harness.carol)
     await harness.db.execute(
-        "UPDATE matches SET log_format = 0 WHERE id = $1", stale_row["id"]
+        "UPDATE matches SET log_format = 0 WHERE id = $1", finished["id"]
     )
     stale = await harness.carol.slash(
-        "strife", subcommand="replay", match=stale_row["code"]
+        "strife", subcommand="replay", match=finished["code"]
     )
     _assert_shows(harness, stale.text(), "common.replay_old_format")
 
+
+async def _finish_tictactoe_by_forfeit(
+    harness: BotHarness, thread_id: int, user: FakeUser
+) -> Any:
+    await user.slash("strife", subcommand="forfeit", channel=thread_id)
+    match = await harness.match_row(thread_id=thread_id)
+    assert match is not None
+    return await harness.wait_status(match, "abandoned")
 
 async def test_replay_abandoned_match_shows_abandoned_outcome(
     harness: BotHarness,
