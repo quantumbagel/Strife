@@ -400,7 +400,7 @@ class AdminCommands(commands.Cog):
         lobby_svc = getattr(self.bot, "lobby", None)
         try:
             if present:
-                n_sessions, n_lobbies = await _stop_live(self.bot, key)
+                n_sessions, n_lobbies, n_saving = await _stop_live(self.bot, key)
                 registry.unregister(key)
                 remove_slash_group_for_game(self.bot.tree, key)
                 try:
@@ -419,6 +419,14 @@ class AdminCommands(commands.Cog):
                             _refresh_changelog(self.bot, key)
                     raise
                 _refresh_changelog(self.bot, key, drop=True)
+                if n_saving:
+                    extra = await _sync_tree_after_plugin_change(self.bot)
+                    raise PluginError(
+                        f"Plugin `{key}` was removed but {n_saving} match(es) were "
+                        f"still saving, so history was not wiped. Run "
+                        f"`strife/uninstall {key} confirm` again in a minute to "
+                        f"wipe it.{extra}"
+                    )
 
             try:
                 n_matches = await MatchRepository(self.bot.pool).delete_for_game(key)  # type: ignore[attr-defined]
@@ -608,7 +616,21 @@ def _count_live(bot, game_key: str) -> tuple[int, int]:
     return n_sessions, n_lobbies
 
 
-async def _stop_live(bot, game_key: str) -> tuple[int, int]:
+def _count_saving(bot, game_key: str) -> int:
+    sessions = getattr(bot, "sessions", None)
+    if sessions is None:
+        return 0
+    n = 0
+    for session in sessions.active_games.values():
+        if getattr(session, "game_key", None) != game_key:
+            continue
+        task = getattr(session, "task", None)
+        if task is None or not task.done():
+            n += 1
+    return n
+
+
+async def _stop_live(bot, game_key: str) -> tuple[int, int, int]:
     lobby_svc = getattr(bot, "lobby", None)
     if lobby_svc is not None:
         begin = getattr(lobby_svc, "begin_closing_game", None)
@@ -616,7 +638,7 @@ async def _stop_live(bot, game_key: str) -> tuple[int, int]:
             begin(game_key)
     sessions = getattr(bot, "sessions", None)
     if sessions is None:
-        return 0, 0
+        return 0, 0, 0
     n_sessions = 0
     n_lobbies = 0
     seen_sessions: set[int] = set()
@@ -654,11 +676,13 @@ async def _stop_live(bot, game_key: str) -> tuple[int, int]:
         if close is not None:
             n_lobbies += await close(game_key)
         n_left, n_lobby_left = _count_live(bot, game_key)
-        if not n_left and not n_lobby_left:
+        n_saving = _count_saving(bot, game_key)
+        if not n_left and not n_lobby_left and not n_saving:
             break
     else:
         n_left, n_lobby_left = _count_live(bot, game_key)
-        if n_left or n_lobby_left:
+        n_saving = _count_saving(bot, game_key)
+        if n_left or n_lobby_left or n_saving:
             log.warning(
                 "Uninstall of %s still has %s live match(es) and %s lobby(ies) after %s passes",
                 game_key,
@@ -666,4 +690,4 @@ async def _stop_live(bot, game_key: str) -> tuple[int, int]:
                 n_lobby_left,
                 _STOP_LIVE_MAX_PASSES,
             )
-    return n_sessions, n_lobbies
+    return n_sessions, n_lobbies, _count_saving(bot, game_key)

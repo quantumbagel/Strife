@@ -241,6 +241,18 @@ class GuildRepository:
 _NOT_LIVE = "status <> 'live'"
 
 
+async def _lock_game_history(conn: asyncpg.Connection, game_key: str) -> None:
+    """Serialize finish() and delete_for_game() for one game key.
+
+    Taken first in both transactions so a finish that commits is then
+    deleted, and a finish that starts after the wipe finds no live row.
+    """
+    await conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtext('strife:game:' || $1))",
+        game_key,
+    )
+
+
 class MatchRepository:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
@@ -364,6 +376,15 @@ class MatchRepository:
             )
         return None
 
+    async def _persist_moves(
+        self,
+        conn: asyncpg.Connection,
+        match_id: int,
+        moves: list[MoveRecord],
+    ) -> None:
+        await self._insert_moves(conn, match_id, moves)
+        await self._reject_move_conflicts(conn, match_id, moves)
+
     async def _reject_move_conflicts(
         self,
         conn: asyncpg.Connection,
@@ -447,8 +468,7 @@ class MatchRepository:
             )
             if row is None or row["status"] != "live":
                 raise MatchNotLive(match_id, None if row is None else row["status"])
-            await self._insert_moves(conn, match_id, moves)
-            await self._reject_move_conflicts(conn, match_id, moves)
+            await self._persist_moves(conn, match_id, moves)
 
     async def set_board_message(self, match_id: int, board_message_id: int) -> None:
         async with self._pool.acquire() as conn:
@@ -477,65 +497,86 @@ class MatchRepository:
         if match_id is None:
             raise ValueError("finish() requires FinishedMatch.match_id")
         async with self._pool.acquire() as conn:
-            async with conn.transaction():
-                locked = await conn.fetchrow(
-                    "SELECT status FROM matches WHERE id = $1 FOR UPDATE",
-                    match_id,
-                )
-                if locked is None or locked["status"] != "live":
-                    raise RuntimeError(
-                        f"Live match {match_id} is not available to finish"
+            try:
+                async with conn.transaction():
+                    # Same key as delete_for_game; take it before the match row lock.
+                    await _lock_game_history(conn, record.game_key)
+                    locked = await conn.fetchrow(
+                        "SELECT status FROM matches WHERE id = $1 FOR UPDATE",
+                        match_id,
                     )
-                row = await conn.fetchrow(
-                    """
-                    UPDATE matches SET
-                        status = $2,
-                        outcome = $3,
-                        total_turns = $4,
-                        ended_at = $5
-                    WHERE id = $1 AND status = 'live'
-                    RETURNING id, code
-                    """,
-                    match_id,
-                    record.status,
-                    record.outcome,
-                    record.total_turns,
-                    record.ended_at or datetime.now(UTC),
-                )
-                if row is None:
-                    raise RuntimeError(
-                        f"Live match {match_id} is not available to finish"
-                    )
-                # Backfill any rows the live writer failed to persist.
-                await self._insert_moves(conn, match_id, record.moves)
-                if record.players:
-                    await conn.executemany(
+                    if locked is None or locked["status"] != "live":
+                        raise RuntimeError(
+                            f"Live match {match_id} is not available to finish"
+                        )
+                    row = await conn.fetchrow(
                         """
-                        UPDATE match_players SET
-                            user_id = $3,
-                            is_bot = $4,
-                            bot_difficulty = $5,
-                            display_name = $6,
-                            role_key = $7,
-                            result = $8
-                        WHERE match_id = $1 AND seat_index = $2
+                        UPDATE matches SET
+                            status = $2,
+                            outcome = $3,
+                            total_turns = $4,
+                            ended_at = $5
+                        WHERE id = $1 AND status = 'live'
+                        RETURNING id, code
                         """,
-                        [
-                            (
-                                match_id,
-                                player.seat_index,
-                                player.user_id,
-                                player.is_bot,
-                                player.bot_difficulty,
-                                player.display_name,
-                                player.role_key,
-                                self._stored_player_result(player),
-                            )
-                            for player in record.players
-                        ],
+                        match_id,
+                        record.status,
+                        record.outcome,
+                        record.total_turns,
+                        record.ended_at or datetime.now(UTC),
                     )
-                await self._apply_player_stats(conn, record.game_key, record.players)
-            return row["id"], row["code"]
+                    if row is None:
+                        raise RuntimeError(
+                            f"Live match {match_id} is not available to finish"
+                        )
+                    # Backfill any rows the live writer failed to persist.
+                    # Raises MoveConflict under this same FOR UPDATE lock, matching
+                    # append_moves: a differing stored row is not overwritten.
+                    await self._persist_moves(conn, match_id, record.moves)
+                    if record.players:
+                        await conn.executemany(
+                            """
+                            UPDATE match_players SET
+                                user_id = $3,
+                                is_bot = $4,
+                                bot_difficulty = $5,
+                                display_name = $6,
+                                role_key = $7,
+                                result = $8
+                            WHERE match_id = $1 AND seat_index = $2
+                            """,
+                            [
+                                (
+                                    match_id,
+                                    player.seat_index,
+                                    player.user_id,
+                                    player.is_bot,
+                                    player.bot_difficulty,
+                                    player.display_name,
+                                    player.role_key,
+                                    self._stored_player_result(player),
+                                )
+                                for player in record.players
+                            ],
+                        )
+                    await self._apply_player_stats(conn, record.game_key, record.players)
+                return row["id"], row["code"]
+            except MoveConflict:
+                # Rolled back (no stats). Same error the live writer gets.
+                # SessionFinalizer.finish forwards it; `_finalize` retries
+                # then save_failed and releases occupancy. Abandon so the
+                # row is not left live (unique thread index) with no owner.
+                async with conn.transaction():
+                    await _lock_game_history(conn, record.game_key)
+                    await conn.execute(
+                        """
+                        UPDATE matches
+                        SET status = 'abandoned', ended_at = now()
+                        WHERE id = $1 AND status = 'live'
+                        """,
+                        match_id,
+                    )
+                raise
 
     async def get(
         self, ref: str | int, *, guild_id: int | None = None, include_live: bool = False
@@ -749,7 +790,8 @@ class MatchRepository:
             return int(row["total"]) if row else 0
 
     async def delete_for_game(self, game_key: str) -> int:
-        async with self._pool.acquire() as conn:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await _lock_game_history(conn, game_key)
             status = await conn.execute(
                 "DELETE FROM matches WHERE game_key = $1", game_key
             )
@@ -809,7 +851,9 @@ class UserRepository:
         conn: asyncpg.Connection | None = None,
     ) -> None:
         async def _write(connection: asyncpg.Connection) -> None:
-            for result in results:
+            # Lock/update user and stat rows in key order so two finishes
+            # with the same players in opposite seats cannot deadlock.
+            for result in sorted(results, key=lambda r: (r.user_id, game_key)):
                 await self.touch(result.user_id, result.display_name, conn=connection)
                 if result.result not in _VALID_PLAYER_RESULTS:
                     log.warning(
