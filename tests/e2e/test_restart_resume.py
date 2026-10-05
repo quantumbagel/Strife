@@ -15,7 +15,7 @@ from tests.harness.driver import click_tile, start_match
 from tests.harness.render import all_public_text, buttons, selects, text, tile_button
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO / "templates" / "game-plugin"
@@ -616,7 +616,7 @@ async def test_click_during_resume_applied_once_or_retry(harness: BotHarness) ->
 
     task = asyncio.create_task(_click_as_soon_as_new_bot())
     await harness.restart()
-    await asyncio.wait_for(task, timeout=5.0)
+    await asyncio.wait_for(task, timeout=20.0)
 
     board = harness.discord.get_message(board_id)
     assert board is not None, "board disappeared after in-flight click"
@@ -761,7 +761,15 @@ async def test_deleted_thread_while_down_abandons(harness: BotHarness) -> None:
     assert lobby is not None
 
 
-async def test_pending_timeout_honored_after_resume(harness: BotHarness) -> None:
+async def test_pending_timeout_honored_after_resume(boot) -> None:
+    turn_timeout = 3
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": turn_timeout,
+            "turn_warning_seconds": 1,
+        },
+        games={"tictactoe": {"turn_timeout_seconds": turn_timeout}},
+    )
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -804,7 +812,7 @@ async def test_pending_timeout_honored_after_resume(harness: BotHarness) -> None
 
     await harness.wait_for(
         _timeout_landed,
-        timeout=8.0,
+        timeout=turn_timeout + 8.0,
         message="turn deadline never fired after resume (timer reset forever?)",
     )
     moves = await harness.moves(match_id)

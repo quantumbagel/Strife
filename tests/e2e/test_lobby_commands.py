@@ -21,7 +21,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN_MOVES = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
 

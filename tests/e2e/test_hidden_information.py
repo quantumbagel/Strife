@@ -19,7 +19,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 # Game-code titles/keywords (not text.toml). Match short stable tokens, not sentences.
 _DICE_HAND = "rolled hand"
@@ -240,16 +240,21 @@ async def _opening_bid(user: FakeUser, thread_id: int) -> None:
     board = user.harness.discord.get_message(int(board["id"])) or board
     await user.click(board, source="bid")
 
-    def _bid_posted() -> bool:
+    async def _bid_posted() -> bool:
         for message in user.harness.thread_messages(thread_id):
             blob = text(message).lower()
             if "current bid:" in blob and "opening bid" not in blob:
                 return True
-        return False
+        row = await user.harness.match_row(thread_id=thread_id)
+        if row is None:
+            return False
+        return any(
+            m["source"] == "bid" for m in await user.harness.moves(int(row["id"]))
+        )
 
     await user.harness.wait_for(
         _bid_posted,
-        timeout=4.0,
+        timeout=15.0,
         message=f"{user.name}'s bid did not appear on the board",
     )
 
@@ -263,15 +268,15 @@ def _current_bidder(harness: BotHarness, thread_id: int, humans: list[FakeUser])
     raise AssertionError(f"no current bidder on board:\n{describe(board)}")
 
 
-@pytest.mark.timeout(40)
+@pytest.mark.timeout(90)
 async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 4,
-            "turn_warning_seconds": 2,
+            "turn_timeout_seconds": 20,
+            "turn_warning_seconds": 8,
             "play_hang_seconds": 45,
         },
-        games={"mafia": {"turn_timeout_seconds": 4}},
+        games={"mafia": {"turn_timeout_seconds": 20}},
     )
     humans = [harness.alice, harness.bob, harness.carol, harness.dave, harness.eve]
     public = _PublicLog()
@@ -341,7 +346,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
 
     await harness.wait_for(
         _night_header,
-        timeout=6.0,
+        timeout=15.0,
         message="night header never showed hidden-actions wait",
     )
     header = _header_message(harness, await _header_row(harness, thread.id))
@@ -370,7 +375,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
 
     await harness.wait_for(
         _header_still_hidden,
-        timeout=4.0,
+        timeout=12.0,
         message="header left hidden-actions wait after a night submit",
     )
     header = _header_message(harness, await _header_row(harness, thread.id))
@@ -394,7 +399,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
 
     await harness.wait_for(
         _warning_dm,
-        timeout=5.0,
+        timeout=20.0,
         message="night actor never got a DM turn warning",
     )
     public.capture(harness, thread.id)
@@ -412,7 +417,7 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
 
     await harness.wait_for(
         _timeout_dm,
-        timeout=5.0,
+        timeout=20.0,
         message="night actor never got hidden_action_timed_out",
     )
     public.capture(harness, thread.id)
@@ -688,7 +693,7 @@ async def test_spyfall_location_private_until_game_ends(harness: BotHarness) -> 
         return current is not None and current["status"] != "live"
 
     await harness.wait_for(
-        _finished, timeout=10.0, message="spyfall did not end after spy guess"
+        _finished, timeout=20.0, message="spyfall did not end after spy guess"
     )
     public.capture(harness, thread.id)
     ended = public.joined()
@@ -750,9 +755,15 @@ async def test_closed_dms_fall_back_to_ephemeral_peek(harness: BotHarness) -> No
     assert _YOU_ARE_SPY not in public.joined()
 
 
-async def test_removed_and_taken_over_seats_lose_private_access(
-    harness: BotHarness,
-) -> None:
+async def test_removed_and_taken_over_seats_lose_private_access(boot) -> None:
+    turn_timeout = 8
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": turn_timeout,
+            "turn_warning_seconds": 1,
+        },
+        games={"liars_dice": {"turn_timeout_seconds": turn_timeout}},
+    )
     humans = [harness.alice, harness.bob, harness.carol]
     public = _PublicLog()
     thread = await start_match(
@@ -805,7 +816,9 @@ async def test_removed_and_taken_over_seats_lose_private_access(
         return "bot_takeover" in sources
 
     await harness.wait_for(
-        _takeover, timeout=12.0, message="current player was never taken over by a bot"
+        _takeover,
+        timeout=turn_timeout + 8.0,
+        message="current player was never taken over by a bot",
     )
     public.capture(harness, thread.id)
     row = await harness.match_row(thread_id=thread.id)
@@ -820,7 +833,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(
             return False
 
     await harness.wait_for(
-        _kept_to_act, timeout=6.0, message="kept seat never got the turn"
+        _kept_to_act, timeout=15.0, message="kept seat never got the turn"
     )
     await _opening_bid(kept, thread.id)
     await harness.settle()

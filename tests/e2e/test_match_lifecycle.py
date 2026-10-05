@@ -26,7 +26,9 @@ from tests.harness.render import (
     tile_button,
 )
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
+
+_TIMER_SLACK_SECONDS = 8.0
 
 _WIN_MOVES = (
     (0, 0),
@@ -131,7 +133,7 @@ def _write_cycle(dest: Path) -> None:
 def _short_timers(
     *,
     consequence: str,
-    seconds: int = 1,
+    seconds: int = 3,
     warning: int = 1,
     max_strikes: int = 3,
     extra_games: dict[str, dict] | None = None,
@@ -168,6 +170,11 @@ def _short_timers(
         },
         "games": games,
     }
+
+
+def _wait_budget(seconds: int) -> float:
+    """Poll budget: configured turn timer plus scheduler/IO slack."""
+    return float(seconds) + _TIMER_SLACK_SECONDS
 
 
 async def _boot_life(boot, *, consequence: str, **timer_kw: Any) -> BotHarness:
@@ -228,7 +235,7 @@ async def _stats(harness: BotHarness, user_id: int, game_key: str) -> Any:
 
 
 async def _wait_move_source(
-    harness: BotHarness, match_id: int, source: str, *, timeout: float = 8.0
+    harness: BotHarness, match_id: int, source: str, *, timeout: float = 15.0
 ) -> None:
     async def _found() -> bool:
         moves = await harness.moves(match_id)
@@ -245,7 +252,11 @@ async def fast(harness: BotHarness) -> BotHarness:
 
 
 async def test_turn_warning_appears_before_timeout(boot) -> None:
-    harness = await _boot_life(boot, consequence="skip", seconds=4, warning=2)
+    seconds = 8
+    warning = 3
+    harness = await _boot_life(
+        boot, consequence="skip", seconds=seconds, warning=warning
+    )
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -253,7 +264,7 @@ async def test_turn_warning_appears_before_timeout(boot) -> None:
         lambda: harness.shows(
             all_public_text(harness, thread.id), "match.turn_warning"
         ),
-        timeout=5.0,
+        timeout=_wait_budget(seconds),
         message="turn warning never posted",
     )
     blob = all_public_text(harness, thread.id)
@@ -265,7 +276,8 @@ async def test_turn_warning_appears_before_timeout(boot) -> None:
 
 
 async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
-    harness = await _boot_life(boot, consequence="skip")
+    seconds = 3
+    harness = await _boot_life(boot, consequence="skip", seconds=seconds)
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -285,7 +297,9 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
         moves = await harness.moves(row["id"])
         return any(m["source"] == "timeout" for m in moves)
 
-    await harness.wait_for(_skipped, timeout=8.0, message="skip timeout never logged")
+    await harness.wait_for(
+        _skipped, timeout=_wait_budget(seconds), message="skip timeout never logged"
+    )
 
     await harness.wait_for(
         lambda: any(
@@ -293,7 +307,7 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
             for m in harness.thread_messages(thread.id)
             for b in buttons(m)
         ),
-        timeout=8.0,
+        timeout=_wait_budget(seconds),
         message="board was not reposted after delete + skip",
     )
     new_board = find_board(harness, thread.id, source_prefix="tile_", count=9)
@@ -318,7 +332,8 @@ async def test_timeout_skip_continues_and_reposts_deleted_board(boot) -> None:
 
 
 async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
-    harness = await _boot_life(boot, consequence="auto_pass")
+    seconds = 3
+    harness = await _boot_life(boot, consequence="auto_pass", seconds=seconds)
     thread = await start_match(
         harness, "cycle", creator=harness.alice, joiners=[harness.bob]
     )
@@ -337,7 +352,7 @@ async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
         )
 
     await harness.wait_for(
-        _passed, timeout=8.0, message="auto-pass never injected pass"
+        _passed, timeout=_wait_budget(seconds), message="auto-pass never injected pass"
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -353,26 +368,28 @@ async def test_timeout_auto_pass_injects_pass_and_continues(boot) -> None:
 
 
 async def test_timeout_strike_then_bot_takeover(boot) -> None:
-    harness = await _boot_life(boot, consequence="strike", max_strikes=2)
+    seconds = 3
+    harness = await _boot_life(
+        boot, consequence="strike", seconds=seconds, max_strikes=2
+    )
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_strike")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
 
-    await harness.wait_for(
-        lambda: harness.shows(
-            all_public_text(harness, thread.id), "match.strike_body", current=1, max=2
-        ),
-        timeout=8.0,
-        message="first strike notice never posted",
+    await _wait_move_source(
+        harness, row["id"], "timeout_strike", timeout=_wait_budget(seconds)
     )
     blob = all_public_text(harness, thread.id)
     assert harness.alice.mention in blob
-    assert harness.shows(blob, "match.strike_title", player=harness.alice.mention)
+    assert harness.shows(blob, "match.strike_title", player=harness.alice.mention) or (
+        harness.shows(blob, "match.strike_body", current=1, max=2)
+    )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    await _wait_move_source(harness, row["id"], "timeout_strike")
 
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     board = await click_tile(harness.bob, board, 1, 0)
@@ -387,7 +404,7 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
         return any(m["source"] == "bot_takeover" for m in moves)
 
     await harness.wait_for(
-        _taken_over, timeout=8.0, message="bot takeover never logged"
+        _taken_over, timeout=_wait_budget(seconds), message="bot takeover never logged"
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -405,8 +422,9 @@ async def test_timeout_strike_then_bot_takeover(boot) -> None:
     _find_source(harness.discord.messages_in(harness.games_channel_id), "join")
 
 
-async def test_timeout_bot_takeover_plays_to_end(fast: BotHarness) -> None:
-    harness = fast
+async def test_timeout_bot_takeover_plays_to_end(boot) -> None:
+    seconds = 3
+    harness = await _boot_life(boot, consequence="abandon", seconds=seconds)
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -419,7 +437,9 @@ async def test_timeout_bot_takeover_plays_to_end(fast: BotHarness) -> None:
         return any(m["source"] == "bot_takeover" for m in moves)
 
     await harness.wait_for(
-        _taken_over, timeout=10.0, message="default abandon never took over alice"
+        _taken_over,
+        timeout=_wait_budget(seconds),
+        message="default abandon never took over alice",
     )
     header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_bot_takeover")
@@ -429,7 +449,7 @@ async def test_timeout_bot_takeover_plays_to_end(fast: BotHarness) -> None:
         thread_id=thread.id,
         humans=[harness.bob],
         rng=random.Random(0),
-        budget_seconds=18,
+        budget_seconds=30,
         max_steps=80,
     )
     finished = await harness.match_row(match_id=row["id"])
@@ -450,7 +470,8 @@ async def test_timeout_bot_takeover_plays_to_end(fast: BotHarness) -> None:
 
 
 async def test_timeout_game_ends_abandons_and_awards_opponent(boot) -> None:
-    harness = await _boot_life(boot, consequence="game_ends")
+    seconds = 3
+    harness = await _boot_life(boot, consequence="game_ends", seconds=seconds)
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -462,7 +483,7 @@ async def test_timeout_game_ends_abandons_and_awards_opponent(boot) -> None:
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(
-        _done, timeout=8.0, message="game_ends timeout never finished"
+        _done, timeout=_wait_budget(seconds), message="game_ends timeout never finished"
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -481,7 +502,8 @@ async def test_timeout_game_ends_abandons_and_awards_opponent(boot) -> None:
 
 
 async def test_timeout_removal_leaves_match_running(boot) -> None:
-    harness = await _boot_life(boot, consequence="abandon")
+    seconds = 3
+    harness = await _boot_life(boot, consequence="abandon", seconds=seconds)
     thread = await start_match(
         harness,
         "cycle",
@@ -502,7 +524,7 @@ async def test_timeout_removal_leaves_match_running(boot) -> None:
         )
 
     await harness.wait_for(
-        _removed, timeout=8.0, message="timeout never removed a seat"
+        _removed, timeout=_wait_budget(seconds), message="timeout never removed a seat"
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -615,8 +637,9 @@ async def test_delete_game_thread_cancels_live_match(fast: BotHarness) -> None:
     _find_source(harness.discord.messages_in(harness.games_channel_id), "join")
 
 
-async def test_delete_board_message_does_not_cancel_match(fast: BotHarness) -> None:
-    harness = fast
+async def test_delete_board_message_does_not_cancel_match(boot) -> None:
+    seconds = 3
+    harness = await _boot_life(boot, consequence="skip", seconds=seconds)
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -640,7 +663,9 @@ async def test_delete_board_message_does_not_cancel_match(fast: BotHarness) -> N
         )
 
     await harness.wait_for(
-        _board_back, timeout=12.0, message="deleted board was never replaced"
+        _board_back,
+        timeout=_wait_budget(seconds),
+        message="deleted board was never replaced",
     )
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None

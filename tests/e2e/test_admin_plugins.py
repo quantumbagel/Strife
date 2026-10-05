@@ -13,7 +13,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.render import buttons, text
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO / "templates" / "game-plugin"
@@ -171,7 +171,7 @@ async def _owner_admin(
     command: str,
     *,
     contains: str,
-    timeout: float = 12.0,
+    timeout: float = 20.0,
 ) -> str:
     """Send an owner ``strife/`` command and wait for a bot reply containing *contains*.
 

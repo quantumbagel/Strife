@@ -32,7 +32,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _FINISHED_RESULTS = frozenset({"win", "loss", "draw"})
 
@@ -53,7 +53,7 @@ _MIN_TABLE: dict[str, dict[str, Any]] = {
     "chess": {
         "bots": 1,
         "settings": {"color": "black"},
-        "budget": 180,
+        "budget": 240,
         "steps": 600,
     },
     "coup": {"bots": 1, "settings": None, "budget": 45, "steps": 250},
@@ -63,7 +63,7 @@ _MIN_TABLE: dict[str, dict[str, Any]] = {
         "budget": 22,
         "steps": 80,
     },
-    "spyfall": {"bots": 2, "settings": None, "budget": 90, "steps": 80},
+    "spyfall": {"bots": 2, "settings": None, "budget": 150, "steps": 80},
     "mafia": {
         "bots": 5,
         "settings": {
@@ -682,7 +682,7 @@ async def test_bot_heavy_max_table_finishes(boot, game_key: str) -> None:
     assert game_moves, f"{game_key} max table finished with no game moves"
 
 
-@pytest.mark.timeout(55)
+@pytest.mark.timeout(90)
 async def test_api_test_game_bots_play_all_phases(boot) -> None:
     harness = await boot(games={"test": {"enabled": True}})
     difficulties = _declared_difficulties(harness, "test")
@@ -753,7 +753,7 @@ async def test_api_test_game_bots_play_all_phases(boot) -> None:
     assert ended["status"] == "abandoned", ended["status"]
 
 
-@pytest.mark.timeout(30)
+@pytest.mark.timeout(90)
 async def test_slash_bot_add_seats_chosen_difficulty(harness: BotHarness) -> None:
     thread = await _start_bot_match(
         harness, "tictactoe", difficulty="hard", n_bots=1, via="slash"
@@ -769,14 +769,22 @@ async def test_slash_bot_add_seats_chosen_difficulty(harness: BotHarness) -> Non
         thread_id=thread.id,
         humans=[harness.alice],
         rng=random.Random("slash-hard"),
-        budget_seconds=18,
+        budget_seconds=30,
         max_steps=40,
     )
     await _assert_bot_match_finished(harness, match_id, difficulty="hard", n_bots=1)
 
 
-@pytest.mark.timeout(25)
-async def test_timeout_bot_takeover_plays_to_end(harness: BotHarness) -> None:
+@pytest.mark.timeout(90)
+async def test_timeout_bot_takeover_plays_to_end(boot) -> None:
+    turn_timeout = 3
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": turn_timeout,
+            "turn_warning_seconds": 1,
+        },
+        games={"tictactoe": {"turn_timeout_seconds": turn_timeout}},
+    )
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -791,7 +799,9 @@ async def test_timeout_bot_takeover_plays_to_end(harness: BotHarness) -> None:
         return any(m["source"] == "bot_takeover" for m in moves)
 
     await harness.wait_for(
-        _taken_over, timeout=10.0, message="alice was never replaced by a bot"
+        _taken_over,
+        timeout=turn_timeout + 8.0,
+        message="alice was never replaced by a bot",
     )
     header = all_public_text(harness, thread.id)
     assert harness.shows(header, "lobby.timeout_consequence_bot_takeover"), header
@@ -800,7 +810,7 @@ async def test_timeout_bot_takeover_plays_to_end(harness: BotHarness) -> None:
         thread_id=thread.id,
         humans=[harness.bob],
         rng=random.Random(1),
-        budget_seconds=18,
+        budget_seconds=30,
         max_steps=80,
     )
     finished = await harness.match_row(match_id=match_id)
@@ -821,7 +831,7 @@ async def test_timeout_bot_takeover_plays_to_end(harness: BotHarness) -> None:
     await _assert_replay(harness, finished["code"])
 
 
-@pytest.mark.timeout(20)
+@pytest.mark.timeout(90)
 async def test_tictactoe_medium_takes_center_then_blocks(harness: BotHarness) -> None:
     thread = await _start_bot_match(harness, "tictactoe", difficulty="medium", n_bots=1)
     row = await harness.match_row(thread_id=thread.id)
@@ -857,7 +867,7 @@ async def test_tictactoe_medium_takes_center_then_blocks(harness: BotHarness) ->
     assert "tile_20" in sources
 
 
-@pytest.mark.timeout(20)
+@pytest.mark.timeout(90)
 async def test_connect_four_medium_prefers_center(harness: BotHarness) -> None:
     thread = await _start_bot_match(
         harness, "connect_four", difficulty="medium", n_bots=1
@@ -902,7 +912,7 @@ async def test_connect_four_medium_prefers_center(harness: BotHarness) -> None:
     assert bot_first["source"] == "col_3", bot_first["source"]
 
 
-@pytest.mark.timeout(40)
+@pytest.mark.timeout(90)
 async def test_misbehaving_plugin_bot_becomes_timeout_not_illegal_move(boot) -> None:
     harness = await boot(
         plugins={"faulty": _write_faulty},

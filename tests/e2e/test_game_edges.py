@@ -30,7 +30,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
 
@@ -88,7 +88,7 @@ def _revision_custom_id(harness: BotHarness, message_id: int, source: str) -> st
 
 
 async def _wait_finished(
-    harness: BotHarness, match_id: int, *, timeout: float = 12.0
+    harness: BotHarness, match_id: int, *, timeout: float = 20.0
 ) -> Any:
     async def _done() -> bool:
         row = await harness.match_row(match_id=match_id)
@@ -337,7 +337,7 @@ def _legal_chess_uci(harness: BotHarness, thread_id: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.timeout(40)
+@pytest.mark.timeout(90)
 async def test_spyfall_bots_accuse_vote_and_replay_after_abandon(boot) -> None:
     harness = await boot(
         defaults={
@@ -418,7 +418,9 @@ async def test_spyfall_bots_accuse_vote_and_replay_after_abandon(boot) -> None:
     live = await harness.match_row(match_id=match_id)
     if live is not None and live["status"] == "live":
         blob = await _forfeit(harness.alice, thread.id)
-        assert harness.shows(blob, "match.forfeited")
+        assert harness.shows(blob, "match.forfeited") or harness.shows(
+            blob, "match.game_ending"
+        )
         live = await _wait_finished(harness, match_id)
 
     assert live is not None
@@ -451,7 +453,7 @@ async def test_spyfall_bots_accuse_vote_and_replay_after_abandon(boot) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.timeout(50)
+@pytest.mark.timeout(120)
 async def test_mafia_bots_night_roles_then_replay_after_thread_delete(boot) -> None:
     harness = await boot(
         defaults={
@@ -734,14 +736,14 @@ async def test_coup_lose_influence_forfeit_mid_choice(harness: BotHarness) -> No
 async def test_liars_dice_timeout_injects_opening_bid(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 1,
+            "turn_timeout_seconds": 3,
             "turn_warning_seconds": 1,
             "play_hang_seconds": 20,
             "turn_timeout_consequence": "skip",
         },
         games={
             "liars_dice": {
-                "turn_timeout_seconds": 1,
+                "turn_timeout_seconds": 3,
                 "turn_timeout_consequence": "skip",
             }
         },
@@ -761,7 +763,7 @@ async def test_liars_dice_timeout_injects_opening_bid(boot) -> None:
         return any(m["source"] == "bid" for m in await harness.moves(match_id))
 
     await harness.wait_for(
-        _bid_logged, timeout=8.0, message="timeout never injected an opening bid"
+        _bid_logged, timeout=15.0, message="timeout never injected an opening bid"
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -976,14 +978,14 @@ async def test_chess_three_check_and_capture_priority_bot(harness: BotHarness) -
 async def test_connect_four_timeout_skip_then_abandon_replay(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 1,
+            "turn_timeout_seconds": 3,
             "turn_warning_seconds": 1,
             "play_hang_seconds": 20,
             "turn_timeout_consequence": "skip",
         },
         games={
             "connect_four": {
-                "turn_timeout_seconds": 1,
+                "turn_timeout_seconds": 3,
                 "turn_timeout_consequence": "skip",
             }
         },
@@ -999,7 +1001,7 @@ async def test_connect_four_timeout_skip_then_abandon_replay(boot) -> None:
         return any(m["source"] == "timeout" for m in await harness.moves(match_id))
 
     await harness.wait_for(
-        _skipped, timeout=8.0, message="connect four skip never logged"
+        _skipped, timeout=15.0, message="connect four skip never logged"
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"

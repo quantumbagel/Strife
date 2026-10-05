@@ -59,7 +59,7 @@ from tests.harness.bot import REPO_ROOT, BotHarness
 from tests.harness.driver import start_match
 from tests.harness.render import buttons, find_message, tile_button
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _SCRIPTS = REPO_ROOT / "scripts"
 
@@ -1317,7 +1317,7 @@ async def test_live_host_game_end_timeout_replay(boot) -> None:
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(
-        _done, timeout=8.0, message="game_ends timeout never finished"
+        _done, timeout=15.0, message="game_ends timeout never finished"
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -1337,14 +1337,14 @@ async def test_live_host_game_end_timeout_replay(boot) -> None:
 async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 1,
+            "turn_timeout_seconds": 4,
             "turn_warning_seconds": 1,
             "turn_timeout_consequence": "strike",
             "turn_timeout_max_strikes": 1,
         },
         games={
             "tictactoe": {
-                "turn_timeout_seconds": 1,
+                "turn_timeout_seconds": 4,
                 "turn_timeout_max_strikes": 1,
                 "turn_timeout_consequence": "strike",
                 "settings_overrides": {"first_move": "creator"},
@@ -1361,7 +1361,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
         moves = await harness.moves(row["id"])
         return any(m["source"] == "bot_takeover" for m in moves)
 
-    await harness.wait_for(_taken, timeout=8.0, message="bot takeover never logged")
+    await harness.wait_for(_taken, timeout=15.0, message="bot takeover never logged")
     result = await harness.bob.slash("strife", subcommand="forfeit", channel=thread.id)
     assert harness.t("match.forfeited") in result.text()
 
@@ -1370,7 +1370,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(
-        _done, timeout=8.0, message="forfeit after takeover never ended"
+        _done, timeout=15.0, message="forfeit after takeover never ended"
     )
     finished = await harness.match_row(match_id=row["id"])
     assert finished is not None
@@ -1413,7 +1413,7 @@ async def test_live_window_timeout_then_replay(boot) -> None:
         )
 
     await harness.wait_for(
-        _window, timeout=8.0, message="until=any window timeout never logged"
+        _window, timeout=15.0, message="until=any window timeout never logged"
     )
     result = await harness.alice.slash(
         "strife", subcommand="forfeit", channel=thread.id
@@ -1425,7 +1425,7 @@ async def test_live_window_timeout_then_replay(boot) -> None:
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(
-        _done, timeout=8.0, message="spyfall never finished after forfeit"
+        _done, timeout=15.0, message="spyfall never finished after forfeit"
     )
     finished = await harness.match_row(match_id=row["id"])
     assert finished is not None

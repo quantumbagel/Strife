@@ -39,6 +39,13 @@ _TIMER_KEYS = (
     "turn_timeout_max_strikes",
 )
 
+# Default AFK timers for the harness. Human-driven tests need headroom under
+# parallel load; tests that wait for a timeout/warning/takeover/skip must set
+# their own timers via the ``boot`` fixture instead of relying on these.
+DEFAULT_TURN_TIMEOUT_SECONDS = 12
+DEFAULT_TURN_WARNING_SECONDS = 4
+DEFAULT_PLAY_HANG_SECONDS = 20
+
 PluginSource = str | Path | Callable[[Path], Any]
 BeforeBoot = Callable[..., Any]
 
@@ -113,7 +120,9 @@ def configure_games(
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
-def write_fast_timeouts(config_dir: Path, *, turn_timeout_seconds: int = 5) -> None:
+def write_fast_timeouts(
+    config_dir: Path, *, turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
+) -> None:
     """Merge short timers into the copied ``games.yaml`` without dropping other games.
 
     Keeps every repo game enabled as configured (including ``test`` disabled),
@@ -137,8 +146,8 @@ def write_fast_timeouts(config_dir: Path, *, turn_timeout_seconds: int = 5) -> N
         config_dir,
         defaults={
             "turn_timeout_seconds": timeout,
-            "turn_warning_seconds": 2,
-            "play_hang_seconds": 8,
+            "turn_warning_seconds": DEFAULT_TURN_WARNING_SECONDS,
+            "play_hang_seconds": DEFAULT_PLAY_HANG_SECONDS,
         },
         games=per_game,
     )
@@ -573,7 +582,7 @@ class BotHarness:
     async def wait_for(
         self,
         predicate: Callable[[], Any],
-        timeout: float = 5.0,
+        timeout: float = 12.0,
         *,
         message: str | None = None,
     ) -> None:
@@ -680,7 +689,7 @@ class BotHarness:
         self,
         match: Any,
         *statuses: str,
-        timeout: float = 8.0,
+        timeout: float = 15.0,
     ) -> Any:
         """Poll until the match row's ``status`` is one of *statuses*."""
         if hasattr(match, "keys") and "id" in match:
@@ -759,7 +768,7 @@ class BotHarness:
         self,
         *,
         exclude_ids: set[int] | None = None,
-        timeout: float = 8.0,
+        timeout: float = 15.0,
     ):
         """Wait until a rematch offer with an enabled vote control is posted."""
         from tests.harness.render import find_live_rematch

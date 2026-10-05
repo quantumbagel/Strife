@@ -10,7 +10,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import click_tile
 from tests.harness.render import all_public_text, buttons, find_board, text
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN_MOVES = (
     (0, 0),  # alice

@@ -27,7 +27,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO / "templates" / "game-plugin"
@@ -129,7 +129,17 @@ async def test_board_edit_404_reposts_board(harness: BotHarness) -> None:
     assert tile_button(replacement, 0, 0).disabled
 
 
-async def test_thread_send_500_and_403_keep_match_live(harness: BotHarness) -> None:
+async def test_thread_send_500_and_403_keep_match_live(boot) -> None:
+    turn_timeout = 4
+    turn_warning = 2
+    wait_budget = turn_timeout + 8.0
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": turn_timeout,
+            "turn_warning_seconds": turn_warning,
+        },
+        games={"tictactoe": {"turn_timeout_seconds": turn_timeout}},
+    )
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -143,7 +153,7 @@ async def test_thread_send_500_and_403_keep_match_live(harness: BotHarness) -> N
         return len(harness.discord._fail_next) < queued
 
     await harness.wait_for(
-        _consumed, timeout=8.0, message="500 thread send was never attempted"
+        _consumed, timeout=wait_budget, message="500 thread send was never attempted"
     )
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
@@ -155,7 +165,7 @@ async def test_thread_send_500_and_403_keep_match_live(harness: BotHarness) -> N
     queued = len(harness.discord._fail_next)
     await harness.wait_for(
         lambda: len(harness.discord._fail_next) < queued,
-        timeout=8.0,
+        timeout=wait_budget,
         message="403 thread send was never attempted",
     )
     live = await harness.match_row(match_id=match_id)
@@ -484,7 +494,15 @@ async def test_resume_match_with_no_moves(harness: BotHarness) -> None:
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
-async def test_resume_until_any_with_timeout_in_log(harness: BotHarness) -> None:
+async def test_resume_until_any_with_timeout_in_log(boot) -> None:
+    turn_timeout = 3
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": turn_timeout,
+            "turn_warning_seconds": 1,
+        },
+        games={"spyfall": {"turn_timeout_seconds": turn_timeout}},
+    )
     thread = await start_match(
         harness,
         "spyfall",
@@ -502,7 +520,9 @@ async def test_resume_until_any_with_timeout_in_log(harness: BotHarness) -> None
         )
 
     await harness.wait_for(
-        _timed_out, timeout=10.0, message="until=any timeout never logged"
+        _timed_out,
+        timeout=turn_timeout + 8.0,
+        message="until=any timeout never logged",
     )
     await harness.restart()
     await harness.wait_for(

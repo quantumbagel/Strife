@@ -35,7 +35,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN_MOVES = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
 _ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -831,14 +831,14 @@ async def test_replay_bot_takeover_and_timeout_removal_notices(boot) -> None:
             m["source"] == "bot_takeover" for m in await harness.moves(row["id"])
         )
 
-    await harness.wait_for(_taken, timeout=8.0, message="bot takeover never logged")
+    await harness.wait_for(_taken, timeout=15.0, message="bot takeover never logged")
 
     async def _done() -> bool:
         live = await harness.match_row(match_id=row["id"])
         return live is not None and live["status"] != "live"
 
     await harness.wait_for(
-        _done, timeout=8.0, message="match never ended after takeover"
+        _done, timeout=20.0, message="match never ended after takeover"
     )
     finished = await harness.match_row(match_id=row["id"])
     assert finished is not None

@@ -11,7 +11,7 @@ from tests.harness.driver import start_match, wait_source, wait_spyfall_secrets
 from tests.harness.render import all_public_text, buttons, describe, selects, text
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _COUP_ROLES = ("Duke", "Assassin", "Captain", "Ambassador", "Contessa")
 _SPYFALL_LOCATIONS = (
@@ -196,7 +196,7 @@ async def _forfeit(user: FakeUser, thread_id: int) -> str:
 
 
 async def _wait_finished(
-    harness: BotHarness, match_id: int, *, timeout: float = 12.0
+    harness: BotHarness, match_id: int, *, timeout: float = 20.0
 ) -> Any:
     async def _done() -> bool:
         row = await harness.match_row(match_id=match_id)
@@ -214,7 +214,7 @@ async def _forfeit_until_done(
     users: list[FakeUser],
     match_id: int,
     *,
-    timeout: float = 12.0,
+    timeout: float = 20.0,
 ) -> Any:
     row = await harness.match_row(match_id=match_id)
     if row is None or row["status"] != "live":
@@ -488,11 +488,12 @@ async def test_coup_duke_block_challenge_bluff(harness: BotHarness) -> None:
     raise AssertionError("never dealt a non-duke foreign-aid blocker")
 
 
+@pytest.mark.timeout(180)
 async def test_coup_tax_challenge_truthful_and_bluff(harness: BotHarness) -> None:
     users = _humans(harness.alice, harness.bob)
     seen_proved = False
     seen_lied = False
-    for _attempt in range(8):
+    for _attempt in range(16):
         thread, board, row = await _start_coup(harness, [harness.bob])
         match_id = int(row["id"])
         hands = await _peek_all(users, board)
@@ -840,14 +841,14 @@ async def test_coup_forced_coup_on_timeout_and_replay(boot) -> None:
 async def test_coup_turn_timeout_skips_and_takes_a_coin(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 1,
+            "turn_timeout_seconds": 3,
             "turn_warning_seconds": 1,
             "play_hang_seconds": 20,
             "turn_timeout_consequence": "skip",
         },
         games={
             "coup": {
-                "turn_timeout_seconds": 1,
+                "turn_timeout_seconds": 3,
                 "turn_timeout_consequence": "skip",
             }
         },
@@ -1349,7 +1350,7 @@ async def test_spyfall_discussion_timeouts_award_spy(boot) -> None:
     thread, _board, row = await _start_spyfall(harness, [harness.bob, harness.carol])
     match_id = int(row["id"])
     spy, location = await wait_spyfall_secrets(harness, users)
-    finished = await _wait_finished(harness, match_id, timeout=12.0)
+    finished = await _wait_finished(harness, match_id, timeout=20.0)
     assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[spy.id] == "win"

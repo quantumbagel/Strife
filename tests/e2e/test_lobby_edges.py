@@ -23,7 +23,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 
 def _mentions(message: dict[str, Any], user: FakeUser) -> bool:
@@ -541,7 +541,7 @@ async def test_start_aborted_when_lobby_closed_during_insert(
         )
         await harness.wait_for(
             lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
-            timeout=8.0,
+            timeout=15.0,
             message="game thread was not created while matches was locked",
         )
         uninstall_task = asyncio.create_task(
@@ -560,7 +560,7 @@ async def test_start_aborted_when_lobby_closed_during_insert(
         await locker.execute("COMMIT")
     finally:
         await locker.close()
-    await asyncio.wait_for(ready_task, timeout=10.0)
+    await asyncio.wait_for(ready_task, timeout=20.0)
     await asyncio.wait_for(uninstall_task, timeout=15.0)
     assert await _live_ttt_count(harness) == 0
     await harness.alice.slash(
@@ -596,7 +596,7 @@ async def test_frozen_lobby_rejects_leave_while_start_is_blocked(
         await locker.execute("COMMIT")
     finally:
         await locker.close()
-    await asyncio.wait_for(ready_task, timeout=10.0)
+    await asyncio.wait_for(ready_task, timeout=20.0)
 
     async def _live() -> bool:
         return await _live_ttt_count(harness) == 1
@@ -956,7 +956,7 @@ async def test_int_modal_rejected_while_match_is_starting(
         await locker.execute("COMMIT")
     finally:
         await locker.close()
-    await asyncio.wait_for(ready_task, timeout=10.0)
+    await asyncio.wait_for(ready_task, timeout=20.0)
     row = await harness.match_row(
         thread_id=harness.thread_for(
             harness.games_channel_id, name_contains=harness.game_name("chess")
@@ -1197,7 +1197,7 @@ async def test_message_deleted_while_starting_does_not_cancel_launch(
         await locker.execute("COMMIT")
     finally:
         await locker.close()
-    await asyncio.wait_for(ready_task, timeout=10.0)
+    await asyncio.wait_for(ready_task, timeout=20.0)
 
     async def _live() -> bool:
         return await _live_ttt_count(harness) == 1

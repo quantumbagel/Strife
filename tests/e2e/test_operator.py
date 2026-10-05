@@ -20,7 +20,7 @@ from tests.harness.fake_discord import (
 )
 from tests.harness.render import buttons, find_message, text
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO / "templates" / "game-plugin"

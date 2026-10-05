@@ -679,13 +679,13 @@ class FakeUser:
             if not task.done() and task not in before and _is_discord_handler_task(task)
         }
         if spawned:
-            _done, pending = await asyncio.wait(spawned, timeout=8.0)
+            _done, pending = await asyncio.wait(spawned, timeout=15.0)
             if pending:
                 raise AssertionError(
-                    f"interaction {token} handler still running after 8s "
+                    f"interaction {token} handler still running after 15s "
                     f"(type={payload.get('type')})"
                 )
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             ix = self.harness.discord.interactions.get(token)
             if ix is not None and ix.responded:

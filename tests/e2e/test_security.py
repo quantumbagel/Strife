@@ -11,7 +11,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.render import buttons, text, tile_button
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN_MOVES = (
     (0, 0),

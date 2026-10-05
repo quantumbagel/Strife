@@ -23,7 +23,7 @@ from tests.harness.render import (
 )
 from tests.harness.users import FakeUser
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _WIN = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
 _FINISHED = frozenset({"completed", "abandoned", "cancelled", "errored"})
@@ -238,7 +238,7 @@ async def _wait_abandoned(harness: BotHarness, match_id: int) -> Any:
         row = await harness.match_row(match_id=match_id)
         return row is not None and row["status"] != "live"
 
-    await harness.wait_for(_done, timeout=8.0, message=f"match {match_id} stayed live")
+    await harness.wait_for(_done, timeout=15.0, message=f"match {match_id} stayed live")
     return await harness.match_row(match_id=match_id)
 
 
@@ -247,7 +247,7 @@ async def _wait_resumed(harness: BotHarness, thread_id: int) -> None:
         lambda: harness.shows(
             all_public_text(harness, thread_id), "match.session_resumed"
         ),
-        timeout=8.0,
+        timeout=15.0,
         message="resume notice never posted",
     )
 
@@ -594,14 +594,14 @@ async def test_resume_empty_players_cannot_reconstruct(harness: BotHarness) -> N
 async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
     harness = await boot(
         defaults={
-            "turn_timeout_seconds": 1,
+            "turn_timeout_seconds": 3,
             "turn_warning_seconds": 1,
             "turn_timeout_max_strikes": 2,
             "turn_timeout_consequence": "strike",
         },
         games={
             "tictactoe": {
-                "turn_timeout_seconds": 1,
+                "turn_timeout_seconds": 3,
                 "turn_timeout_max_strikes": 2,
                 "turn_timeout_consequence": "strike",
                 "settings_overrides": {"first_move": "creator"},
@@ -620,14 +620,14 @@ async def test_resume_bot_takeover_and_strike_in_log(boot) -> None:
             m["source"] == "timeout_strike" for m in await harness.moves(match_id)
         )
 
-    await harness.wait_for(_struck, timeout=8.0, message="strike never logged")
+    await harness.wait_for(_struck, timeout=15.0, message="strike never logged")
     board = _board(harness, thread.id)
     await click_tile(harness.bob, board, 1, 0)
 
     async def _taken() -> bool:
         return any(m["source"] == "bot_takeover" for m in await harness.moves(match_id))
 
-    await harness.wait_for(_taken, timeout=8.0, message="takeover never logged")
+    await harness.wait_for(_taken, timeout=15.0, message="takeover never logged")
     await harness.restart()
     await _wait_resumed(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
@@ -815,9 +815,10 @@ async def test_header_update_403_keeps_match_live(harness: BotHarness) -> None:
     match_id = int(row["id"])
     header_id = int(row["header_message_id"])
     board = _board(harness, thread.id)
-    harness.discord.fail_next(
-        "PATCH", "/channels/{channel_id}/messages/{message_id}", status=403
-    )
+    for _ in range(4):
+        harness.discord.fail_next(
+            "PATCH", "/channels/{channel_id}/messages/{message_id}", status=403
+        )
     await click_tile(harness.alice, board, 0, 0)
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
     header = harness.discord.get_message(header_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
+from strife.config import ConfigError
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.fake_discord import FakeDiscord, StoredEmoji
@@ -21,7 +23,7 @@ pytestmark = pytest.mark.e2e
 
 @pytest.fixture(autouse=True)
 async def _close_leaked_aiohttp_sessions():
-    """setup_hook crashes (xfail config tests) leak the session created in _boot_bot."""
+    """setup_hook crashes (corrupt-config tests) leak the session created in _boot_bot."""
     yield
     import gc
 
@@ -1089,75 +1091,64 @@ async def test_truthy_non_mapping_games_yaml_does_not_block_install(
     assert "oplist3" in await _play_choices(harness)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: plugins.yaml installed: [1] raises PluginError out of setup_hook "
-    "(strife/plugins/state.py:55 via strife/bot.py:131)",
-)
-async def test_plugins_yaml_installed_list_at_boot_still_serves_builtins(boot) -> None:
+async def test_plugins_yaml_installed_list_at_boot_raises_config_error(boot) -> None:
     def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
         (config_dir / "plugins.yaml").write_text(
             "removed: []\ninstalled: [1]\n", encoding="utf-8"
         )
 
-    harness = await boot(before_boot=_corrupt)
-    choices = await _play_choices(harness)
-    assert "tictactoe" in choices
+    with pytest.raises(ConfigError) as err:
+        await boot(before_boot=_corrupt)
+    assert "plugins.yaml" in str(err.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: corrupt plugins.yaml raises PluginError out of setup_hook "
-    "(strife/plugins/state.py:44 via strife/bot.py:131)",
-)
-async def test_corrupt_plugins_yaml_at_boot_still_serves_builtins(boot) -> None:
+async def test_corrupt_plugins_yaml_at_boot_raises_config_error(boot) -> None:
     def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
         (config_dir / "plugins.yaml").write_text(":[ not yaml\n", encoding="utf-8")
 
-    harness = await boot(before_boot=_corrupt)
-    choices = await _play_choices(harness)
-    assert "tictactoe" in choices
+    with pytest.raises(ConfigError) as err:
+        await boot(before_boot=_corrupt)
+    assert "plugins.yaml" in str(err.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: corrupt games.yaml crashes load_app_config "
-    "(strife/config/games.py:140 via strife/bot.py:104)",
-)
-async def test_corrupt_games_yaml_at_boot_still_serves_builtins(boot) -> None:
+async def test_corrupt_games_yaml_at_boot_raises_config_error(boot) -> None:
     def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
         (config_dir / "games.yaml").write_text(":[ not yaml\n", encoding="utf-8")
 
-    harness = await boot(before_boot=_corrupt)
-    choices = await _play_choices(harness)
-    assert "tictactoe" in choices
+    with pytest.raises(ConfigError) as err:
+        await boot(before_boot=_corrupt)
+    assert "games.yaml" in str(err.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: corrupt text.toml crashes load_text_config "
-    "(strife/config/text.py:32 via strife/bot.py:104)",
-)
-async def test_corrupt_text_toml_at_boot_still_serves_builtins(boot) -> None:
+async def test_corrupt_text_toml_at_boot_raises_config_error(boot) -> None:
     def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
         (config_dir / "text.toml").write_text("[[[not toml\n", encoding="utf-8")
 
-    harness = await boot(before_boot=_corrupt)
-    choices = await _play_choices(harness)
-    assert "tictactoe" in choices
+    with pytest.raises(ConfigError) as err:
+        await boot(before_boot=_corrupt)
+    assert "text.toml" in str(err.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: non-mapping emoji.yaml entry crashes load_emoji_config "
-    "(strife/config/emoji.py:29 via strife/bot.py:104)",
-)
-async def test_non_mapping_emoji_yaml_at_boot_still_serves_builtins(boot) -> None:
+async def test_non_mapping_emoji_yaml_at_boot_raises_config_error(boot) -> None:
     def _corrupt(_db: str, config_dir: Path, _plugins: Path) -> None:
         (config_dir / "emoji.yaml").write_text(
             "logo: not-a-mapping\n", encoding="utf-8"
         )
 
-    harness = await boot(before_boot=_corrupt)
-    choices = await _play_choices(harness)
-    assert "tictactoe" in choices
+    with pytest.raises(ConfigError) as err:
+        await boot(before_boot=_corrupt)
+    assert "emoji.yaml" in str(err.value)
+
+
+def test_main_config_error_exits_nonzero(monkeypatch, caplog) -> None:
+    import strife.__main__ as strife_main
+
+    async def _boom() -> None:
+        raise ConfigError("config/games.yaml: invalid YAML")
+
+    monkeypatch.setattr(strife_main, "_run", _boom)
+    with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as err:
+        strife_main.main()
+    assert err.value.code not in (0, None)
+    assert "games.yaml" in caplog.text
+    assert "invalid YAML" in caplog.text

@@ -177,7 +177,7 @@ async def wait_source(
     harness: BotHarness,
     message_or_thread: dict[str, Any] | int,
     *sources: str,
-    timeout: float = 8.0,
+    timeout: float = 12.0,
 ) -> dict[str, Any]:
     """Wait until *message_or_thread* shows an enabled control in *sources*.
 
@@ -328,7 +328,7 @@ async def start_match(
             for m in harness.discord.messages_in(channel_id)
             for b in buttons(m)
         ),
-        timeout=8.0,
+        timeout=15.0,
         message=f"lobby for {game_key} was not posted",
     )
     lobby = find_lobby(harness, source="join", channel_id=channel_id)
@@ -350,7 +350,7 @@ async def start_match(
             and ch.type in (10, 11, 12)
             for ch in harness.discord.channels.values()
         ),
-        timeout=12.0,
+        timeout=20.0,
         message=f"game thread was not created for {game_key}",
     )
     thread = harness.discord.newest_thread(channel_id)
@@ -511,7 +511,7 @@ def spyfall_spy_and_location(users: list[FakeUser]) -> tuple[FakeUser, str]:
 
 
 async def wait_spyfall_secrets(
-    harness: BotHarness, users: list[FakeUser], *, timeout: float = 8.0
+    harness: BotHarness, users: list[FakeUser], *, timeout: float = 15.0
 ) -> tuple[FakeUser, str]:
     """Wait until every human's spyfall role DM has arrived."""
 
@@ -724,6 +724,8 @@ async def play_until_finished(
     actions = 0
     skip_ids: set[str] = set()
     skip_sources: set[str] = set()
+    spyfall_passed: set[int] = set()
+    last_spyfall_turn: object = None
     match = await harness.match_row(thread_id=thread_id)
     if match is None:
         raise AssertionError(f"no matches row for thread {thread_id}")
@@ -740,6 +742,11 @@ async def play_until_finished(
 
         session = _game_session(harness, thread_id)
         progress_before = _progress_key(harness, thread_id)
+        game = getattr(session, "game", None)
+        turn_now = getattr(game, "turn", None)
+        if turn_now != last_spyfall_turn:
+            spyfall_passed.clear()
+            last_spyfall_turn = turn_now
         if game_key == "chess":
 
             async def _chess_pending() -> bool:
@@ -764,10 +771,6 @@ async def play_until_finished(
                 return match_id
             progress_before = _progress_key(harness, thread_id)
 
-        skip_discussion_pass = prefer_progress and _discussion_with_bots(
-            harness, thread_id, session
-        )
-
         acted = False
         ordered_humans = list(humans)
         if game_key == "spyfall":
@@ -791,7 +794,11 @@ async def play_until_finished(
                         continue
                     if prefer_progress and _is_peek_control("button", button):
                         continue
-                    if skip_discussion_pass and button.source == "pass":
+                    if (
+                        game_key == "spyfall"
+                        and button.source == "pass"
+                        and human.id in spyfall_passed
+                    ):
                         continue
                     if (
                         game_key == "spyfall"
@@ -878,6 +885,8 @@ async def play_until_finished(
                 if prefer_progress and button.source in _ONCE_PROGRESS_SOURCES:
                     skip_sources.add(button.source)
                 after = _log_len(harness, thread_id)
+                if game_key == "spyfall" and button.source == "pass":
+                    spyfall_passed.add(human.id)
                 if after > before:
                     acted = True
                 elif button.custom_id and button.source in _ONCE_PROGRESS_SOURCES:

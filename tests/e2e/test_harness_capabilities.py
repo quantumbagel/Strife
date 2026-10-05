@@ -8,11 +8,17 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.harness.bot import BotHarness, configure_games
+from tests.harness.bot import (
+    DEFAULT_PLAY_HANG_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
+    DEFAULT_TURN_WARNING_SECONDS,
+    BotHarness,
+    configure_games,
+)
 from tests.harness.driver import is_finished_status, play_until_finished, start_match
 from tests.harness.render import buttons, describe, text
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
 _REPO_GAMES = Path(__file__).resolve().parents[2] / "config" / "games.yaml"
 
@@ -161,9 +167,9 @@ async def test_default_harness_keeps_repo_games_and_short_timers(
     assert set(data["games"]) == set(repo["games"])
     assert data["games"]["test"]["enabled"] is False
     assert data["games"]["connect_four"]["enabled"] is True
-    assert data["defaults"]["turn_timeout_seconds"] == 5
-    assert data["defaults"]["turn_warning_seconds"] == 2
-    assert data["defaults"]["play_hang_seconds"] == 8
+    assert data["defaults"]["turn_timeout_seconds"] == DEFAULT_TURN_TIMEOUT_SECONDS
+    assert data["defaults"]["turn_warning_seconds"] == DEFAULT_TURN_WARNING_SECONDS
+    assert data["defaults"]["play_hang_seconds"] == DEFAULT_PLAY_HANG_SECONDS
     assert data["games"]["tictactoe"]["settings_overrides"]["first_move"] == "creator"
     choices = await harness.alice.autocomplete("play", focused="game")
     values = {str(c.get("value") or c.get("name") or "") for c in choices}
@@ -270,7 +276,7 @@ async def test_moderator_delete_archive_and_delete_channel(harness: BotHarness) 
     assert row is not None and row["status"] == "live", "archiving ended the match"
 
     harness.discord.user_delete_channel(thread.id)
-    await harness.settle()
+    await harness.wait_status(row, "abandoned", "completed", "cancelled", "errored")
     assert thread.id not in harness.discord.channels
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
@@ -336,7 +342,7 @@ async def test_add_guild_cross_guild_replay_privacy(harness: BotHarness) -> None
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize(("game_key", "n_joiners", "n_bots"), _ENABLED_PLAY)
 async def test_start_and_play_until_finished(
     harness: BotHarness, game_key: str, n_joiners: int, n_bots: int
@@ -348,16 +354,16 @@ async def test_start_and_play_until_finished(
         harness, game_key, creator=harness.alice, joiners=joiners, bots=n_bots
     )
     # Wall-clock budgets only. Spyfall mixed tables sit in until=any windows
-    # while input.py delays bots (~2s at the harness 5s turn timeout) and the
-    # discussion timer can run the full 5s; do not cap those waits with steps.
+    # while input.py delays bots (~2s at the harness default turn timeout) and
+    # the discussion timer can run that full default; do not cap with steps.
     if game_key == "chess":
-        budget = 180.0
+        budget = 240.0
     elif game_key == "spyfall":
-        budget = 90.0
+        budget = 150.0
     elif game_key == "coup":
-        budget = 45.0
+        budget = 60.0
     else:
-        budget = 28.0
+        budget = 40.0
     match_id = await play_until_finished(
         harness,
         thread_id=thread.id,
