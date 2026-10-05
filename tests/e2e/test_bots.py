@@ -13,6 +13,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     apply_lobby_settings,
     click_tile,
+    forfeit,
     open_settings,
     open_settings_tab,
     play_until_finished,
@@ -49,12 +50,7 @@ def _slow_games(game_key: str) -> dict[str, dict] | None:
 _MIN_TABLE: dict[str, dict[str, Any]] = {
     "tictactoe": {"bots": 1, "settings": None, "budget": 18, "steps": 40},
     "connect_four": {"bots": 1, "settings": None, "budget": 22, "steps": 50},
-    "chess": {
-        "bots": 1,
-        "settings": {"color": "black"},
-        "budget": 240,
-        "steps": 600,
-    },
+    "chess": {"bots": 1, "settings": {"color": "black"}},
     "coup": {"bots": 1, "settings": None, "budget": 45, "steps": 250},
     "liars_dice": {
         "bots": 1,
@@ -74,6 +70,10 @@ _MIN_TABLE: dict[str, dict[str, Any]] = {
         "steps": 80,
     },
 }
+
+# Black replies that stay legal whatever the bot plays as white. A full random
+# chess game takes minutes, so the human answers these and then forfeits.
+_CHESS_REPLIES = ("Nf6", "Nc6")
 
 _MAX_TABLE: dict[str, dict[str, Any]] = {
     "liars_dice": {"bots": 5, "settings": {"dice_count": 2}, "budget": 32},
@@ -531,6 +531,39 @@ async def _play_api_test(harness: BotHarness, thread_id: int) -> int:
     )
 
 
+async def _play_chess_opening_then_forfeit(
+    harness: BotHarness, thread_id: int
+) -> int:
+    """Answer the bot's first plies with :data:`_CHESS_REPLIES`, then forfeit."""
+    row = await harness.match_row(thread_id=thread_id)
+    assert row is not None
+    match_id = int(row["id"])
+    bot_seat = next(
+        int(p["seat_index"]) for p in await _player_rows(harness, match_id) if p["is_bot"]
+    )
+
+    async def _wait_bot_plies(count: int) -> None:
+        async def _reached() -> bool:
+            plies = [
+                m
+                for m in await harness.moves(match_id)
+                if m["actor_seat"] == bot_seat and m["kind"] == "game"
+            ]
+            return len(plies) >= count
+
+        await harness.wait_for(
+            _reached, timeout=12.0, message=f"chess bot never made ply {count}"
+        )
+
+    for ply, reply in enumerate(_CHESS_REPLIES, start=1):
+        await _wait_bot_plies(ply)
+        await harness.alice.slash("chess", "move", channel=thread_id, move=reply)
+    await _wait_bot_plies(len(_CHESS_REPLIES) + 1)
+    await forfeit(harness.alice, thread_id)
+    await harness.wait_status(match_id, "abandoned")
+    return match_id
+
+
 async def _assert_replay(harness: BotHarness, code: str) -> None:
     result = await harness.alice.slash(
         "strife", subcommand="replay", match=code, channel=harness.games_channel_id
@@ -545,10 +578,11 @@ async def _assert_bot_match_finished(
     *,
     difficulty: str,
     n_bots: int,
+    status: str = "completed",
 ) -> Any:
     row = await harness.match_row(match_id=match_id)
     assert row is not None
-    assert row["status"] == "completed", row["status"]
+    assert row["status"] == status, row["status"]
     players = await _player_rows(harness, match_id)
     bots = [p for p in players if p["is_bot"]]
     humans = [p for p in players if not p["is_bot"]]
@@ -594,7 +628,11 @@ async def test_one_human_plus_bots_each_declared_difficulty(
         )
         row = await harness.match_row(thread_id=thread.id)
         assert row is not None and row["status"] == "live"
-        if game_key == "spyfall":
+        status = "completed"
+        if game_key == "chess":
+            match_id = await _play_chess_opening_then_forfeit(harness, thread.id)
+            status = "abandoned"
+        elif game_key == "spyfall":
             match_id = await _play_spyfall_with_bots(
                 harness,
                 thread.id,
@@ -614,24 +652,13 @@ async def test_one_human_plus_bots_each_declared_difficulty(
             match_id,
             difficulty=difficulty,
             n_bots=int(spec["bots"]),
+            status=status,
         )
-        moves = await harness.moves(match_id)
         if game_key == "chess":
-            bot_seats = {
-                int(p["seat_index"])
-                for p in await _player_rows(harness, match_id)
-                if p["is_bot"]
-            }
-            bot_plies = [
-                m
-                for m in moves
-                if m["actor_seat"] in bot_seats
-                and m["kind"] == "game"
-                and m["source"] not in {"forfeit", "timeout"}
-            ]
-            assert bot_plies, "chess bot never produced a game move"
+            results = await harness.player_results(match_id)
+            assert results[harness.alice.id] == "loss", results
         else:
-            game_moves = [m for m in moves if m["kind"] == "game"]
+            game_moves = [m for m in await harness.moves(match_id) if m["kind"] == "game"]
             assert game_moves, f"{game_key} finished with no game moves"
         assert finished["game_key"] == game_key
 

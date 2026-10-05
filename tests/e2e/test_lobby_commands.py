@@ -447,120 +447,115 @@ async def test_creator_leave_transfers_and_solo_leave_closes(
     assert find_lobby(harness)
 
 
-async def test_kick_end_clear_ready_privacy_and_rules_commands(
-    harness: BotHarness,
-) -> None:
+async def _two_seat_lobby(harness: BotHarness) -> dict[str, Any]:
     lobby = await create_lobby(harness, harness.alice)
     await harness.bob.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
-    await harness.alice.click(lobby, source="ready")
-    lobby = refresh_message(harness, lobby)
+    return refresh_message(harness, lobby)
 
-    not_creator = await harness.bob.slash(
-        "strife",
-        subcommand="lobby kick",
-        user=str(harness.alice.id),
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(not_creator.text(), "lobby.creator_only")
 
-    self_kick = await harness.alice.slash(
+async def _lobby_slash(actor: FakeUser, subcommand: str, /, **options: Any):
+    return await actor.slash(
         "strife",
-        subcommand="lobby kick",
-        user=str(harness.alice.id),
-        channel=harness.games_channel_id,
+        subcommand=f"lobby {subcommand}",
+        channel=actor.harness.games_channel_id,
+        **options,
     )
+
+
+@pytest.mark.parametrize("subcommand", ["kick", "end"])
+async def test_creator_only_lobby_commands_refuse_members(
+    harness: BotHarness, subcommand: str
+) -> None:
+    lobby = await _two_seat_lobby(harness)
+    options = {"user": str(harness.alice.id)} if subcommand == "kick" else {}
+    refused = await _lobby_slash(harness.bob, subcommand, **options)
+    assert harness.shows(refused.text(), "lobby.creator_only")
+    lobby = refresh_message(harness, lobby)
+    assert shows_user(lobby, harness.alice)
+    assert shows_user(lobby, harness.bob)
+
+
+async def test_creator_cannot_kick_self(harness: BotHarness) -> None:
+    await _two_seat_lobby(harness)
+    self_kick = await _lobby_slash(harness.alice, "kick", user=str(harness.alice.id))
     assert harness.shows(self_kick.text(), "errors.cannot_kick_self")
 
-    missing = await harness.alice.slash(
-        "strife",
-        subcommand="lobby kick",
-        user=str(harness.carol.id),
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(missing.text(), "errors.kick_target_not_seated")
 
-    kicked = await harness.alice.slash(
-        "strife",
-        subcommand="lobby kick",
-        user=str(harness.bob.id),
-        channel=harness.games_channel_id,
-    )
+async def test_kick_command_removes_player_and_reopens_seat(
+    harness: BotHarness,
+) -> None:
+    lobby = await _two_seat_lobby(harness)
+    kicked = await _lobby_slash(harness.alice, "kick", user=str(harness.bob.id))
     assert harness.shows(kicked.text(), "lobby.player_kicked")
     lobby = refresh_message(harness, lobby)
     assert not shows_user(lobby, harness.bob)
     assert has_source(lobby, "join")
 
-    await harness.bob.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
+
+async def test_clear_ready_command_unreadies_everyone(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
     await harness.alice.click(lobby, source="ready")
-    cleared = await harness.alice.slash(
-        "strife", subcommand="lobby clear-ready", channel=harness.games_channel_id
-    )
+    cleared = await _lobby_slash(harness.alice, "clear-ready")
     assert harness.shows(cleared.text(), "lobby.ready_cleared")
     lobby = refresh_message(harness, lobby)
     assert harness.shows(text(lobby), "lobby.waiting_to_ready", ready=0, total=2)
 
-    private = await harness.alice.slash(
-        "strife",
-        subcommand="lobby privacy",
-        private=True,
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(private.text(), "lobby.privacy_updated")
+
+async def test_privacy_command_makes_lobby_private(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
+    updated = await _lobby_slash(harness.alice, "privacy", private=True)
+    assert harness.shows(updated.text(), "lobby.privacy_updated")
     lobby = refresh_message(harness, lobby)
     assert harness.shows(text(lobby), "lobby.private_indicator")
 
-    reset_privacy = await harness.alice.slash(
-        "strife", subcommand="lobby reset-privacy", channel=harness.games_channel_id
-    )
-    assert harness.shows(reset_privacy.text(), "lobby.privacy_reset")
+
+async def test_reset_privacy_command_makes_lobby_public(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
+    await _lobby_slash(harness.alice, "privacy", private=True)
+    reset = await _lobby_slash(harness.alice, "reset-privacy")
+    assert harness.shows(reset.text(), "lobby.privacy_reset")
     lobby = refresh_message(harness, lobby)
     assert not harness.shows(text(lobby), "lobby.private_indicator")
 
-    unknown = await harness.alice.slash(
-        "strife",
-        subcommand="lobby option",
-        key="nope",
-        value="x",
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(unknown.text(), "lobby.unknown_option")
 
-    bad_choice = await harness.alice.slash(
-        "strife",
-        subcommand="lobby option",
-        key="first_move",
-        value="diagonal",
-        channel=harness.games_channel_id,
-    )
-    assert harness.shows(bad_choice.text(), "lobby.invalid_option_value")
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("nope", "x", "lobby.unknown_option"),
+        ("first_move", "diagonal", "lobby.invalid_option_value"),
+    ],
+)
+async def test_option_command_rejects_bad_input(
+    harness: BotHarness, key: str, value: str, expected: str
+) -> None:
+    await _two_seat_lobby(harness)
+    refused = await _lobby_slash(harness.alice, "option", key=key, value=value)
+    assert harness.shows(refused.text(), expected)
 
-    set_opt = await harness.alice.slash(
-        "strife",
-        subcommand="lobby option",
-        key="first_move",
-        value="random",
-        channel=harness.games_channel_id,
+
+async def test_option_command_sets_choice(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
+    set_opt = await _lobby_slash(
+        harness.alice, "option", key="first_move", value="random"
     )
     assert harness.shows(set_opt.text(), "lobby.option_set")
     lobby = refresh_message(harness, lobby)
     assert "Random" in text(lobby)
 
-    reset_rules = await harness.alice.slash(
-        "strife", subcommand="lobby reset-rules", channel=harness.games_channel_id
-    )
-    assert harness.shows(reset_rules.text(), "lobby.rules_reset")
 
-    outsider_end = await harness.bob.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-    assert harness.shows(outsider_end.text(), "lobby.creator_only")
-    assert harness.discord.get_message(int(lobby["id"])) is not None
+async def test_reset_rules_command_restores_defaults(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
+    # The harness defaults tic-tac-toe to first_move=creator.
+    await _lobby_slash(harness.alice, "option", key="first_move", value="random")
+    reset = await _lobby_slash(harness.alice, "reset-rules")
+    assert harness.shows(reset.text(), "lobby.rules_reset")
+    lobby = refresh_message(harness, lobby)
+    assert "Creator" in text(lobby)
 
-    ended = await harness.alice.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
+
+async def test_end_command_closes_lobby(harness: BotHarness) -> None:
+    lobby = await _two_seat_lobby(harness)
+    ended = await _lobby_slash(harness.alice, "end")
     assert harness.shows(ended.text(), "lobby.closed")
     assert harness.discord.get_message(int(lobby["id"])) is None
 

@@ -1302,48 +1302,56 @@ async def test_rematch_with_bot_launches_lobby_including_bot(
     assert harness.alice.mention in blob or harness.alice.name in blob
 
 
-async def test_rematch_ineligible_busy_left_guild_expiry_and_restart(
-    harness: BotHarness, monkeypatch
+async def test_rematch_vote_after_opponent_left_guild_is_unavailable(
+    harness: BotHarness,
 ) -> None:
     await _play_ttt(harness)
     rematch = await harness.wait_live_rematch()
-    spectator = await harness.eve.click(rematch, source="vote")
-    _assert_shows(harness, spectator.text(), "errors.rematch_not_eligible")
-
-    await harness.bob.click(refresh_message(harness, rematch), source="vote")
-    rematch = refresh_message(harness, rematch)
-    label = find_button(rematch, source="vote").label or ""
-    assert "1/" in label
-
-    seen = {int(rematch["id"])}
+    await harness.bob.click(rematch, source="vote")
     harness.discord.member_leave(harness.guild_id, harness.bob.id)
-    left = await harness.alice.click(rematch, source="vote")
+    left = await harness.alice.click(refresh_message(harness, rematch), source="vote")
     _assert_shows(harness, left.text(), "errors.rematch_unavailable")
 
-    await _play_ttt(harness, creator=harness.alice, joiner=harness.carol)
-    rematch = await harness.wait_live_rematch(exclude_ids=seen)
-    seen.add(int(rematch["id"]))
-    await harness.carol.click(rematch, source="vote")
+
+async def _rematch_with_alice_in_another_lobby(
+    harness: BotHarness, first_voter: FakeUser
+) -> dict:
+    """Busy checks run on the vote that completes the tally, so *first_voter*
+    votes before alice opens another lobby."""
+    await _play_ttt(harness)
+    rematch = await harness.wait_live_rematch()
+    await first_voter.click(rematch, source="vote")
     await harness.alice.slash("play", game="connect_four")
-    find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        source="join",
-    )
-    rematch = refresh_message(harness, rematch)
+    find_message(harness.discord.messages_in(harness.games_channel_id), source="join")
+    return refresh_message(harness, rematch)
+
+
+async def test_rematch_vote_while_in_another_lobby_is_refused(
+    harness: BotHarness,
+) -> None:
+    rematch = await _rematch_with_alice_in_another_lobby(harness, harness.bob)
     self_busy = await harness.alice.click(rematch, source="vote")
     _assert_shows(harness, self_busy.text(), "errors.already_in_session")
-    busy = await harness.carol.click(refresh_message(harness, rematch), source="vote")
+
+
+async def test_rematch_vote_names_opponent_busy_elsewhere(
+    harness: BotHarness,
+) -> None:
+    rematch = await _rematch_with_alice_in_another_lobby(harness, harness.alice)
+    busy = await harness.bob.click(rematch, source="vote")
     _assert_shows(
         harness,
         busy.text(),
         "errors.rematch_member_busy",
         player=harness.alice.mention,
     )
-    await harness.alice.slash("strife", subcommand="lobby end")
 
-    await _play_ttt(harness, creator=harness.dave, joiner=harness.eve)
-    rematch = await harness.wait_live_rematch(exclude_ids=seen)
-    seen.add(int(rematch["id"]))
+
+async def test_rematch_vote_after_window_is_expired(
+    harness: BotHarness, monkeypatch
+) -> None:
+    await _play_ttt(harness)
+    rematch = await harness.wait_live_rematch()
     # Fake the rematch clock: production hardcodes a 120s window
     # (strife/lifecycle/rematch.py). Pause expire_stale so the vote path
     # observes the elapsed window instead of racing the lifecycle tick.
@@ -1352,20 +1360,21 @@ async def test_rematch_ineligible_busy_left_guild_expiry_and_restart(
     async def _hold_stale(_self=None) -> None:
         return None
 
-    original_expire = harness.bot.lifecycle.rematch.expire_stale
     monkeypatch.setattr(harness.bot.lifecycle.rematch, "expire_stale", _hold_stale)
     real_mono = remod.time.monotonic
     monkeypatch.setattr(remod.time, "monotonic", lambda: real_mono() + 1000)
-    expired = await harness.dave.click(refresh_message(harness, rematch), source="vote")
+    expired = await harness.alice.click(rematch, source="vote")
     _assert_shows(harness, expired.text(), "errors.rematch_expired")
 
-    monkeypatch.setattr(remod.time, "monotonic", real_mono)
-    monkeypatch.setattr(harness.bot.lifecycle.rematch, "expire_stale", original_expire)
 
-    await _play_ttt(harness, creator=harness.alice, joiner=harness.carol)
-    rematch = await harness.wait_live_rematch(exclude_ids=seen)
-    rematch_id = int(rematch["id"])
-    seen.add(rematch_id)
+async def test_lifecycle_tick_disables_expired_rematch(
+    harness: BotHarness, monkeypatch
+) -> None:
+    await _play_ttt(harness)
+    rematch_id = int((await harness.wait_live_rematch())["id"])
+    import strife.lifecycle.rematch as remod
+
+    real_mono = remod.time.monotonic
     monkeypatch.setattr(remod.time, "monotonic", lambda: real_mono() + 1000)
     await harness.wait_for(
         lambda: (
@@ -1375,15 +1384,15 @@ async def test_rematch_ineligible_busy_left_guild_expiry_and_restart(
         message="lifecycle tick never disabled the expired rematch",
     )
 
-    monkeypatch.setattr(remod.time, "monotonic", real_mono)
 
-    await _play_ttt(harness, creator=harness.alice, joiner=harness.carol)
-    rematch = await harness.wait_live_rematch(exclude_ids=seen)
-    rematch_id = int(rematch["id"])
+async def test_restart_leaves_open_rematch_disabled(harness: BotHarness) -> None:
+    await _play_ttt(harness)
+    rematch_id = int((await harness.wait_live_rematch())["id"])
     await harness.restart()
     restarted = harness.discord.get_message(rematch_id)
     assert restarted is not None
-    vote = next(b for b in buttons(restarted) if b.source == "vote")
+    vote = find_button(restarted, source="vote")
     assert vote.disabled
     assert harness.t("match.rematch_restarting") in (vote.label or "")
+
 

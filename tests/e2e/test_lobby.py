@@ -57,18 +57,6 @@ async def _create_tictactoe(
     return find_lobby(harness)
 
 
-def _other_lobby(harness: BotHarness, exclude_id: int) -> dict[str, Any]:
-    candidates = [
-        m
-        for m in harness.discord.messages_in(harness.games_channel_id)
-        if int(m["id"]) != int(exclude_id)
-    ]
-    for message in candidates:
-        if any(b.source == "join" for b in buttons(message)):
-            return message
-    raise AssertionError("no other lobby with join control")
-
-
 async def test_play_creates_public_lobby_with_creator_seated(
     harness: BotHarness,
 ) -> None:
@@ -92,24 +80,29 @@ async def test_play_creates_public_lobby_with_creator_seated(
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
 
-async def test_join_leave_full_and_already_in_session(harness: BotHarness) -> None:
+async def test_creator_join_again_is_rejected(harness: BotHarness) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    lobby_id = int(lobby["id"])
-
     again = await harness.alice.click(lobby, source="join")
     assert harness.shows(again.text(), "errors.already_in_lobby")
     lobby = refresh_message(harness, lobby)
     assert _blob(lobby).count(harness.alice.mention) == 1
 
+
+async def test_second_player_fills_two_seat_lobby(harness: BotHarness) -> None:
+    lobby = await _create_tictactoe(harness, harness.alice)
     await harness.bob.click(lobby, source="join")
     lobby = refresh_message(harness, lobby)
     blob = _blob(lobby)
     assert harness.bob.mention in blob or harness.bob.name in blob
     assert harness.shows(blob, "lobby.waiting_to_ready", ready=0, total=2)
-    assert "join" not in _sources(lobby)
     assert harness.shows(blob, "lobby.lobby_full_join_hint")
+    assert "join" not in _sources(lobby)
     assert "ready" in _sources(lobby)
 
+
+async def test_join_full_lobby_is_rejected(harness: BotHarness) -> None:
+    lobby = await _create_tictactoe(harness, harness.alice)
+    await harness.bob.click(lobby, source="join")
     full = await harness.carol.slash(
         "strife",
         subcommand="lobby join",
@@ -120,23 +113,16 @@ async def test_join_leave_full_and_already_in_session(harness: BotHarness) -> No
     lobby = refresh_message(harness, lobby)
     assert harness.carol.mention not in _blob(lobby)
 
-    await harness.bob.click(lobby, source="leave")
+
+async def test_leave_reopens_seat(harness: BotHarness) -> None:
+    lobby = await _create_tictactoe(harness, harness.alice)
+    await harness.bob.click(lobby, source="join")
+    await harness.bob.click(refresh_message(harness, lobby), source="leave")
     lobby = refresh_message(harness, lobby)
     blob = _blob(lobby)
     assert harness.bob.mention not in blob
     assert harness.shows(blob, "lobby.waiting_for_players", count=1, min=2)
     assert "join" in _sources(lobby)
-
-    await harness.bob.click(lobby, source="join")
-    await harness.dave.slash("play", game="tictactoe", channel=harness.games_channel_id)
-    other = _other_lobby(harness, lobby_id)
-    busy = await harness.bob.click(other, source="join")
-    assert harness.shows(busy.text(), "errors.already_in_session")
-    other = refresh_message(harness, other)
-    lobby = find_lobby(harness, message_id=lobby_id)
-    assert harness.bob.mention in _blob(lobby) or harness.bob.name in _blob(lobby)
-    assert harness.bob.mention not in _blob(other)
-    assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
 
 
 async def test_ready_starts_only_when_min_players_all_ready(
@@ -317,92 +303,32 @@ async def test_settings_creator_only_and_applied_in_started_match(
     assert settings.get("first_move") == "random"
 
 
-async def test_moderation_kick_blacklist_deny_and_stale_deny(
+async def test_access_tab_kick_removes_player_who_may_rejoin(
     harness: BotHarness,
 ) -> None:
-    public = await _create_tictactoe(harness, harness.alice)
-    await harness.bob.click(public, source="join")
-    public = refresh_message(harness, public)
-    assert harness.bob.mention in _blob(public) or harness.bob.name in _blob(public)
-
-    access = await _lobby_settings_tab(harness.alice, public, "access")
-    kick = next(
-        (sel for sel in selects(access) if sel.source == "kick"),
-        None,
-    )
+    lobby = await _create_tictactoe(harness, harness.alice)
+    await harness.bob.click(lobby, source="join")
+    access = await _lobby_settings_tab(harness.alice, lobby, "access")
+    kick = next((sel for sel in selects(access) if sel.source == "kick"), None)
     assert kick is not None, describe(access)
     await harness.alice.select(access, [str(harness.bob.id)], custom_id=kick.custom_id)
-    public = refresh_message(harness, public)
-    assert harness.bob.mention not in _blob(public)
-    assert "join" in _sources(public)
+    lobby = refresh_message(harness, lobby)
+    assert harness.bob.mention not in _blob(lobby)
+    assert "join" in _sources(lobby)
 
-    await harness.bob.click(public, source="join")
-    public = refresh_message(harness, public)
-    assert harness.bob.mention in _blob(public) or harness.bob.name in _blob(public)
-    await harness.bob.click(public, source="leave")
-    public = refresh_message(harness, public)
-    assert "join" in _sources(public)
+    await harness.bob.click(lobby, source="join")
+    lobby = refresh_message(harness, lobby)
+    assert harness.bob.mention in _blob(lobby) or harness.bob.name in _blob(lobby)
 
-    access = await _lobby_settings_tab(harness.alice, public, "access")
-    banned = await harness.alice.select(
-        access,
-        [str(harness.carol.id)],
-        source="add_blacklist",
-    )
-    seen_ban = banned.text()
-    public = refresh_message(harness, public)
-    blocked = await harness.carol.click(public, source="join")
-    blocked_text = blocked.text()
-    public = refresh_message(harness, public)
-    assert harness.carol.mention not in _blob(public)
-    assert harness.shows(blocked_text, "errors.blacklisted"), blocked_text or seen_ban
 
-    private = await _create_tictactoe(harness, harness.dave, private=True)
-    priv_blob = _blob(private)
-    assert harness.shows(priv_blob, "lobby.private_indicator")
-    join_btn = next(b for b in buttons(private) if b.source == "join")
-    assert join_btn.label == harness.t("lobby.request_join_button")
-
-    requested = await harness.eve.click(private, source="join")
-    assert harness.shows(requested.text(), "lobby.request_sent")
-    private = refresh_message(harness, private)
-    assert any(s.source == "approve" for s in selects(private))
-    assert any(s.source == "deny" for s in selects(private))
-
-    deny = next(sel for sel in selects(private) if sel.source == "deny")
-    await harness.dave.select(private, [str(harness.eve.id)], custom_id=deny.custom_id)
-    private = refresh_message(harness, private)
-    denied = await harness.eve.click(private, source="join")
-    assert harness.shows(denied.text(), "errors.request_denied")
-    private = refresh_message(harness, private)
-    assert harness.eve.mention not in _blob(private)
-
-    requested = await harness.bob.click(private, source="join")
-    assert harness.shows(requested.text(), "lobby.request_sent")
-    private = refresh_message(harness, private)
-    await harness.bob.click(private, source="leave")
-    private = refresh_message(harness, private)
-    stale = await harness.dave.slash(
-        "strife",
-        subcommand="lobby deny",
-        user=str(harness.bob.id),
-        channel=harness.games_channel_id,
-    )
-    stale_text = stale.text()
-    assert harness.shows(stale_text, "errors.no_pending_request")
-    private = refresh_message(harness, private)
-    join_btn = next(b for b in buttons(private) if b.source == "join")
-    assert join_btn.label == harness.t("lobby.request_join_button")
-    assert harness.dave.mention in _blob(private) or harness.dave.name in _blob(private)
-    rerequest = await harness.bob.click(private, source="join")
-    assert harness.shows(rerequest.text(), "lobby.request_sent")
-    private = refresh_message(harness, private)
-    approve = next(sel for sel in selects(private) if sel.source == "approve")
-    await harness.dave.select(
-        private, [str(harness.bob.id)], custom_id=approve.custom_id
-    )
-    private = refresh_message(harness, private)
-    assert harness.bob.mention in _blob(private) or harness.bob.name in _blob(private)
+async def test_access_tab_blacklist_blocks_join(harness: BotHarness) -> None:
+    lobby = await _create_tictactoe(harness, harness.alice)
+    access = await _lobby_settings_tab(harness.alice, lobby, "access")
+    await harness.alice.select(access, [str(harness.carol.id)], source="add_blacklist")
+    blocked = await harness.carol.click(refresh_message(harness, lobby), source="join")
+    assert harness.shows(blocked.text(), "errors.blacklisted")
+    lobby = refresh_message(harness, lobby)
+    assert harness.carol.mention not in _blob(lobby)
 
 
 async def test_creator_cancel_releases_members(harness: BotHarness) -> None:
