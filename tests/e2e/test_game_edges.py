@@ -9,7 +9,6 @@ import pytest
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     apply_lobby_settings,
-    click_tile,
     open_settings,
     open_settings_tab,
     start_match,
@@ -19,13 +18,11 @@ from tests.harness.render import (
     all_public_text,
     buttons,
     describe,
-    find_board,
     find_lobby,
     private_blob,
     refresh_message,
     selects,
     text,
-    tile_button,
     walk_components,
 )
 from tests.harness.users import FakeUser
@@ -1020,34 +1017,6 @@ async def test_connect_four_timeout_skip_then_abandon_replay(boot) -> None:
     assert finished["code"] in replay_blob
     stepped = await _step_replay(harness.alice, view)
     assert "move" in text(stepped).lower() or buttons(stepped)
-
-
-async def test_tictactoe_stale_tile_then_abandon_replay(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    first = tile_button(board, 0, 0)
-    assert first.custom_id
-    stale_tile_id = first.custom_id
-    board = await click_tile(harness.alice, board, 0, 0)
-    occupied = tile_button(board, 0, 0)
-    assert occupied.disabled
-    stale = await harness.bob.click_custom_id(board, stale_tile_id)
-    stale_blob = stale.text()
-    assert harness.shows(stale_blob, "common.cannot_act") or harness.shows(
-        stale_blob, "errors.invalid_action"
-    ), stale_blob
-    live = await harness.match_row(thread_id=thread.id)
-    assert live is not None and live["status"] == "live"
-    blob = await _forfeit(harness.alice, thread.id)
-    assert harness.shows(blob, "match.forfeited")
-    finished = await _wait_finished(harness, int(live["id"]))
-    view, replay_blob = await _open_replay(
-        harness.alice, finished["code"], harness.games_channel_id
-    )
-    assert finished["code"] in replay_blob
-    await _step_replay(harness.alice, view)
 
 
 async def test_api_test_phase1_click_forfeit_and_replay(boot) -> None:

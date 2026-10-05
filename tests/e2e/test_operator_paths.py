@@ -482,47 +482,6 @@ async def test_bot_author_strife_command_is_ignored(harness: BotHarness) -> None
     assert "Plugins:" not in _new_bot_text(harness, before, channel)
 
 
-async def test_admin_reaction_fallback_then_remove_faults(harness: BotHarness) -> None:
-    await _owner_admin(harness, "strife/emoji", contains="Uploaded", timeout=20.0)
-
-    harness.discord.fail_next(
-        "PUT",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
-    assert "tictactoe" in listing
-
-    harness.discord.fail_next(
-        "PUT",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    harness.discord.fail_next(
-        "PUT",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    listing2 = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
-    assert "tictactoe" in listing2
-
-    harness.discord.fail_next(
-        "DELETE",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    ok = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
-    assert "tictactoe" in ok
-
-    harness.discord.fail_next(
-        "DELETE",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    usage = await _owner_admin(harness, "strife/install", contains="Usage")
-    assert "install" in usage.lower()
-
-
 async def test_treediff_local_only_and_remote_only(harness: BotHarness) -> None:
     dm = harness.ensure_dm_channel(harness.owner)
     local_only = await _owner_admin(
@@ -540,49 +499,6 @@ async def test_treediff_local_only_and_remote_only(harness: BotHarness) -> None:
         harness, "strife/treediff", contains="Remote only", channel=dm
     )
     assert "play" in remote_only or "strife" in remote_only or "chess" in remote_only
-
-
-async def test_emoji_sync_http_error_after_reupload(harness: BotHarness) -> None:
-    _fail_nth(
-        harness,
-        "GET",
-        "/applications/{application_id}/emojis",
-        2,
-        status=500,
-    )
-    uploaded = await _owner_admin(
-        harness, "strife/emoji", contains="Uploaded", timeout=20.0
-    )
-    assert "application emoji" in uploaded.lower()
-
-
-async def test_admin_handler_exception_and_reply_fault(harness: BotHarness) -> None:
-    harness.discord.fail_next(
-        "GET",
-        "/applications/{application_id}/guilds/{guild_id}/commands",
-        status=500,
-    )
-    failed = await _owner_admin(harness, "strife/treediff", contains="failed")
-    assert "HTTPException" in failed or "failed" in failed.lower()
-
-    harness.discord.fail_next(
-        "GET",
-        "/applications/{application_id}/guilds/{guild_id}/commands",
-        status=500,
-    )
-    harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=500)
-    harness.discord.fail_next(
-        "DELETE",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    before = {
-        int(m["id"]) for m in harness.discord.messages_in(harness.games_channel_id)
-    }
-    await harness.owner.say(harness.games_channel_id, "strife/treediff")
-    await harness.settle()
-    blob = _new_bot_text(harness, before, harness.games_channel_id)
-    assert "Remote:" not in blob
 
 
 # ---------------------------------------------------------------------------

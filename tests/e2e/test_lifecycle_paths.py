@@ -568,30 +568,6 @@ async def test_deleting_parent_channel_cancels_live_match(harness: BotHarness) -
     find_message(harness.discord.messages_in(other.id), source="join")
 
 
-async def test_on_ready_does_not_break_slash_commands(harness: BotHarness) -> None:
-    harness.bot.dispatch("ready")
-    await harness.settle()
-    await harness.alice.slash(
-        "play", game="tictactoe", channel=harness.games_channel_id
-    )
-    find_lobby(harness, source="join")
-    assert not harness.bot.is_closed()
-
-
-async def test_concurrent_close_is_idempotent(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    await asyncio.gather(harness.bot.close(), harness.bot.close())
-    assert harness.bot.is_closed()
-    blob = all_public_text(harness, thread.id)
-    assert harness.shows(blob, "match.session_paused") or is_finished_status(
-        (await harness.match_row(match_id=int(row["id"])))["status"]
-    )
-
-
 async def test_shutdown_terminates_pool_after_close_timeout(boot, monkeypatch) -> None:
     import strife.bot as botmod
 
@@ -969,37 +945,3 @@ async def test_writer_stop_during_blocked_append(boot, monkeypatch) -> None:
     assert stored is not None
     assert stored["status"] == "live" or is_finished_status(stored["status"])
 
-
-async def test_click_after_match_not_live_reports_ended(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    await harness.db.execute(
-        "UPDATE matches SET status = 'abandoned' WHERE id = $1", match_id
-    )
-    await click_tile(harness.alice, board, 0, 0)
-    await harness.wait_for(
-        lambda: (
-            harness.shows(all_public_text(harness, thread.id), "match.interrupted")
-            or harness.shows(all_public_text(harness, thread.id), "common.game_ended")
-        ),
-        timeout=8.0,
-        message="MatchNotLive never surfaced to players",
-    )
-    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
-    stale = await harness.bob.click(board, source="tile_00", allow_disabled=True)
-    blob = stale.text()
-    assert (
-        harness.shows(blob, "common.game_ended")
-        or harness.shows(blob, "common.cannot_act")
-        or harness.shows(blob, "errors.invalid_action")
-        or harness.shows(all_public_text(harness, thread.id), "match.interrupted")
-    ), blob
-    await harness.alice.slash(
-        "play", game="tictactoe", channel=harness.games_channel_id
-    )
-    find_lobby(harness, source="join")

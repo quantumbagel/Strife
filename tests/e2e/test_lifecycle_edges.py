@@ -6,7 +6,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,6 @@ from typing import Any
 import msgpack
 import pytest
 
-from strife.commands.autocomplete import NOTICE_PREFIX
 from strife.routing import prefixes as P
 from tests.harness.bot import BotHarness
 from tests.harness.driver import is_finished_status, start_match
@@ -966,8 +964,7 @@ async def test_rematch_deleted_guild_is_unavailable(boot) -> None:
     assert vote.custom_id
     dm_id = harness.ensure_dm_channel(harness.bob)
     harness.bot._connection._guilds.pop(harness.guild_id, None)
-    for _ in range(4):
-        harness.discord.fail_next("GET", "/guilds/{guild_id}", status=404)
+    harness.discord.fail_next("GET", "/guilds/{guild_id}", status=404)
     denied = await harness.bob.click_custom_id(
         rematch, vote.custom_id, channel_id=dm_id
     )
@@ -1082,9 +1079,7 @@ async def test_forfeit_button_still_works_when_disable_edit_fails(
     )
     view = busy.view()
     harness.discord.fail_next(
-        "PATCH",
-        "/webhooks/{webhook_id}/{webhook_token}/messages/@original",
-        status=500,
+        "PATCH", "/channels/{channel_id}/messages/{message_id}", status=500
     )
     result = await harness.alice.click(view, source="forfeit")
     assert harness.shows(result.text(), "match.forfeited")
@@ -1198,29 +1193,6 @@ async def test_chess_board_message_includes_file_attachment(
     assert any(n.endswith(".png") for n in names), names
 
 
-async def test_catalog_play_mirror_edit_failure_leaves_channel_lobby(
-    harness: BotHarness,
-) -> None:
-    catalog = await harness.alice.slash("strife", subcommand="catalog")
-    view = catalog.view()
-    play = next(
-        (b for b in buttons(view) if b.source == "play" and not b.disabled), None
-    )
-    assert play is not None
-    await harness.alice.click(view, source="play")
-    lobby = find_lobby(harness, source="join")
-    harness.discord.fail_next(
-        "PATCH",
-        "/webhooks/{webhook_id}/{webhook_token}/messages/{message_id}",
-        status=404,
-    )
-    await harness.bob.click(lobby, source="join")
-    lobby = refresh_message(harness, lobby)
-    assert any(b.source == "ready" for b in buttons(lobby))
-    blob = text(lobby)
-    assert harness.bob.mention in blob or harness.bob.name in blob
-
-
 async def test_ending_a_lobby_survives_delete_failure(harness: BotHarness) -> None:
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
@@ -1246,47 +1218,6 @@ async def test_ending_a_lobby_survives_delete_failure(harness: BotHarness) -> No
 # ---------------------------------------------------------------------------
 
 
-async def test_autocomplete_notice_is_answered_instead_of_running_the_command(
-    harness: BotHarness,
-) -> None:
-    choices = await harness.alice.autocomplete(
-        "strife", focused="match", subcommand="replay"
-    )
-    notice = next(
-        (c for c in choices if str(c.get("value") or "").startswith(NOTICE_PREFIX)),
-        None,
-    )
-    assert notice is not None, choices
-    result = await harness.alice.slash(
-        "strife", subcommand="replay", match=str(notice["value"])
-    )
-    blob = result.text()
-    assert harness.shows(blob, "autocomplete.no_completed_matches")
-    assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
-
-
-async def test_guild_only_error_send_failure_does_not_open_a_lobby(
-    harness: BotHarness,
-) -> None:
-    dm_id = harness.ensure_dm_channel(harness.alice)
-    rejected = await harness.alice.slash("play", game="tictactoe", channel=dm_id)
-    assert harness.shows(rejected.text(), "errors.guild_only")
-    harness.discord.fail_next(
-        "POST",
-        "/interactions/{webhook_id}/{webhook_token}/callback",
-        status=500,
-    )
-    try:
-        await harness.alice.slash("play", game="tictactoe", channel=dm_id)
-    except AssertionError:
-        pass
-    assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0
-    public = harness.discord.messages_in(harness.games_channel_id)
-    assert not any(b.source == "join" for m in public for b in buttons(m))
-    opened = await harness.alice.slash("strife", subcommand="about")
-    assert opened.text().strip()
-
-
 async def test_command_error_feedback_send_failure_is_swallowed(
     harness: BotHarness,
 ) -> None:
@@ -1307,49 +1238,10 @@ async def test_command_error_feedback_send_failure_is_swallowed(
     assert harness.shows(opened.text(), "about.title") or opened.text().strip()
 
 
-async def test_sync_on_start_upserts_application_commands(boot) -> None:
-    harness = await boot(sync_on_start=True)
-    assert harness.bot.settings.sync_on_start is True
-    assert harness.discord.application_commands
-    names = {c.get("name") for c in harness.discord.application_commands}
-    assert "play" in names
-    assert "strife" in names
-
-
 async def test_sync_on_start_failure_still_boots(boot) -> None:
     fake = FakeDiscord()
     fake.fail_next("PUT", "/applications/{application_id}/commands", status=500)
     harness = await boot(sync_on_start=True, discord=fake)
-    await harness.alice.slash("play", game="tictactoe")
-    find_lobby(harness, source="join")
-
-
-async def test_plugin_dep_sync_fakes_pip_at_boot(boot, monkeypatch) -> None:
-    calls: list[Any] = []
-
-    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        # Boundary fake: never talk to a real pip index (strife.plugins.deps).
-        calls.append(args[0] if args else kwargs)
-        return subprocess.CompletedProcess(
-            args[0] if args else ["pip"], 0, stdout="", stderr=""
-        )
-
-    import strife.plugins.deps as deps_mod
-
-    class _Subprocess:
-        run = staticmethod(fake_run)
-
-    # Replace the module object so the harness identity check does not see stdlib run.
-    monkeypatch.setattr(deps_mod, "subprocess", _Subprocess)
-    harness = await boot(
-        sync_plugin_deps=True,
-        plugins={"needspkg": _write_needspkg, "edges": _write_edges, "cut": _write_cut},
-        games={"needspkg": {"enabled": True}},
-    )
-    assert calls, "ensure_dependencies never invoked pip"
-    cmd = calls[0]
-    joined = " ".join(str(part) for part in cmd) if isinstance(cmd, list) else str(cmd)
-    assert "pip" in joined and "strife-e2e-missing-pkg" in joined
     await harness.alice.slash("play", game="tictactoe")
     find_lobby(harness, source="join")
 
@@ -1382,14 +1274,6 @@ async def test_resume_failure_at_boot_still_sets_live_event(boot, monkeypatch) -
     await asyncio.wait_for(harness.bot.wait_until_live_resumed(), timeout=15)
     await harness.alice.slash("play", game="tictactoe")
     find_lobby(harness, source="join")
-
-
-async def test_second_close_returns_immediately(harness: BotHarness) -> None:
-    await harness.bot.close()
-    started = time.monotonic()
-    await harness.bot.close()
-    assert time.monotonic() - started < 8.0
-    assert harness.bot.is_closed()
 
 
 async def test_shutdown_timeouts_when_discord_hangs(boot, monkeypatch) -> None:

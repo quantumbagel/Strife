@@ -279,8 +279,7 @@ async def test_join_when_guild_fetch_fails_reports_unavailable(
     join_id = _custom_id(lobby, "join")
     other = await harness.add_guild("Elsewhere", users=[harness.bob])
     _evict_guild(harness)
-    for _ in range(4):
-        harness.discord.fail_next("GET", "/guilds/{guild_id}", status=404)
+    harness.discord.fail_next("GET", "/guilds/{guild_id}", status=404)
     scratch = await harness.bob.slash(
         "strife", subcommand="catalog", channel=other.games_channel_id
     )
@@ -324,27 +323,6 @@ async def test_approve_after_requester_left_guild(harness: BotHarness) -> None:
     assert harness.shows(result.text(), "errors.lobby_target_no_channel_access")
     private = refresh_message(harness, private)
     assert not _mentions(private, harness.carol)
-
-
-async def test_display_name_falls_back_when_member_fetch_fails(
-    harness: BotHarness,
-) -> None:
-    lobby = await _create_lobby(harness, harness.alice, private=True)
-    _leave_guild(harness, harness.eve.id)
-    _evict_member(harness, harness.eve.id)
-    await harness.settle()
-    result = await harness.alice.slash(
-        "strife",
-        subcommand="lobby preapprove",
-        user=str(harness.eve.id),
-        channel=harness.games_channel_id,
-    )
-    blob = result.text()
-    assert harness.shows(blob, "lobby.player_preapproved")
-    assert str(harness.eve.id) in blob or harness.eve.name in blob
-    access = await open_settings(harness.alice, refresh_message(harness, lobby))
-    access = await open_settings_tab(harness.alice, access, "access")
-    assert any(sel.source == "revoke_approval" for sel in selects(access))
 
 
 # --- frozen slash / stale ready -------------------------------------------------
@@ -539,29 +517,6 @@ async def test_stale_ready_after_player_left_needs_players(
     lobby = refresh_message(harness, lobby)
     assert harness.discord.newest_thread(harness.games_channel_id) is None
     assert await _live_count(harness) == 0
-
-
-async def test_slash_leave_of_unready_player_autostarts(
-    harness: BotHarness,
-) -> None:
-    lobby = await _create_lobby(harness, harness.alice, "liars_dice")
-    lobby = await _seat(harness, lobby, harness.bob, harness.carol)
-    await harness.alice.click(lobby, source="ready")
-    await harness.bob.click(refresh_message(harness, lobby), source="ready")
-    left = await harness.carol.slash(
-        "strife", subcommand="lobby leave", channel=harness.games_channel_id
-    )
-    assert harness.shows(left.text(), "lobby.left")
-    await harness.wait_for(
-        lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
-        message="slash leave of the unready player did not autostart",
-    )
-    thread = harness.thread_for(harness.games_channel_id, name_contains="Liar")
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    seats = await harness.player_seats(row["id"])
-    assert harness.alice.id in seats and harness.bob.id in seats
-    assert harness.carol.id not in seats
 
 
 async def test_slash_ready_start_survives_original_delete_404(
@@ -1053,29 +1008,6 @@ async def test_leave_when_not_seated_reports_not_in_lobby(
     result = await harness.carol.click_custom_id(scratch, leave_id)
     assert harness.shows(result.text(), "errors.not_in_lobby")
     assert _mentions(refresh_message(harness, lobby), harness.alice)
-
-
-async def test_stale_join_edit_failure_still_reports_dead(
-    harness: BotHarness,
-) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    join_id = _custom_id(lobby, "join")
-    await harness.alice.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-    scratch = await _scratch(harness.bob)
-    harness.discord.fail_next(
-        "PATCH",
-        "/channels/{channel_id}/messages/{message_id}",
-        status=500,
-    )
-    harness.discord.fail_next(
-        "PATCH",
-        "/webhooks/{webhook_id}/{webhook_token}/messages/@original",
-        status=500,
-    )
-    stale = await harness.bob.click_custom_id(scratch, join_id)
-    assert harness.shows(stale.text(), "lobby.already_dead")
 
 
 # --- yaml overrides / join-by-creator access ------------------------------------

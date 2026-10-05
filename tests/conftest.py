@@ -14,6 +14,12 @@ from tests.harness.postgres import PostgresProvider
 _PG_STATE_NAME = "strife-postgres.json"
 
 
+def _fail_on_unconsumed_faults(harness: BotHarness) -> None:
+    leftover = harness.discord.unconsumed_faults()
+    if leftover:
+        pytest.fail(f"fail_next faults never fired: {leftover}", pytrace=False)
+
+
 def _pg_state_path(tmp_path_factory) -> Path:
     return tmp_path_factory.getbasetemp().parent / _PG_STATE_NAME
 
@@ -118,6 +124,7 @@ async def harness(
     finally:
         await started.close()
         await pg.drop_database(database_url)
+    _fail_on_unconsumed_faults(started)
 
 
 @pytest.fixture
@@ -154,6 +161,8 @@ async def boot(pg: PostgresProvider, tmp_path, monkeypatch):
             except Exception:  # noqa: BLE001
                 pass
             await pg.drop_database(database_url)
+    for harness, _ in started:
+        _fail_on_unconsumed_faults(harness)
 
 
 __all__ = [

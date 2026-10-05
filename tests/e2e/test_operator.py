@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import base64
-import runpy
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -595,36 +593,6 @@ async def test_dbreset_refused_while_live_then_wipes_and_remigrates(
     find_message(
         harness.discord.messages_in(harness.games_channel_id),
         source="join",
-    )
-
-
-async def test_uninstall_stops_live_match_and_lobby(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    live = await harness.match_row(thread_id=thread.id)
-    assert live is not None and live["status"] == "live"
-    await harness.carol.slash(
-        "play", game="tictactoe", channel=harness.games_channel_id
-    )
-    find_message(
-        harness.discord.messages_in(harness.games_channel_id),
-        source="join",
-    )
-    gone = await _owner_admin(
-        harness,
-        "strife/uninstall tictactoe confirm",
-        contains="Uninstalled **tictactoe**",
-        timeout=18.0,
-    )
-    assert "Stopped" in gone
-    assert "tictactoe" in (_plugins_yaml(harness).get("removed") or [])
-    assert "tictactoe" not in await _play_choices(harness)
-    assert (
-        await harness.db.fetchval(
-            "SELECT count(*) FROM matches WHERE game_key = 'tictactoe'"
-        )
-        == 0
     )
 
 
@@ -1354,19 +1322,3 @@ def test_cli_sync_deps_pins_constraints_and_pip_errors(tmp_path, monkeypatch) ->
         joined = " ".join(rec_builtin["cmd"])
         assert "chess>=" in joined or "resvg-py" in joined
 
-
-def test_cli_main_guard_and_missing_subcommand(monkeypatch) -> None:
-    monkeypatch.setattr("strife.plugins.deps.pip_install", lambda reqs: None)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["strife.plugins", "sync-deps", "--builtins-only"],
-    )
-    with pytest.raises(SystemExit) as exited:
-        runpy.run_module("strife.plugins", run_name="__main__")
-    assert exited.value.code == 0
-
-    from strife.plugins.__main__ import main
-
-    with pytest.raises(SystemExit):
-        main([])

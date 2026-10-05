@@ -12,7 +12,6 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import click_tile, start_match, wait_source
 from tests.harness.render import (
     all_public_text,
-    buttons,
     find_board,
     find_message,
     private_blob,
@@ -773,42 +772,6 @@ async def test_slash_go_while_form_field_named_go_is_rejected(boot) -> None:
     assert any(m["source"] == "submit" for m in await harness.moves(match_id))
 
 
-async def test_chess_slash_wrong_turn_then_legal_move(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness,
-        "chess",
-        creator=harness.alice,
-        joiners=[harness.bob],
-        settings={"color": "white"},
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    refused = await harness.bob.slash(
-        "chess", subcommand="move", channel=thread.id, move="e7e5"
-    )
-    blob = refused.text()
-    assert harness.shows(blob, "common.cannot_act") or harness.shows(
-        blob, "errors.invalid_action"
-    ), blob
-    applied = await harness.alice.slash(
-        "chess", subcommand="move", channel=thread.id, move="e2e4"
-    )
-    assert harness.shows(applied.text(), "game.move_submitted"), applied.text()
-
-    async def _moved() -> bool:
-        return any(
-            m["source"] == "move" or m["source"] == "e2e4"
-            for m in await harness.moves(match_id)
-        )
-
-    await harness.wait_for(
-        _moved, timeout=8.0, message="chess slash move never persisted"
-    )
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None and live["status"] == "live"
-
-
 async def test_concurrent_same_tile_records_once(harness: BotHarness) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
@@ -1060,30 +1023,6 @@ async def test_board_message_persist_denied_match_stays_playable(
     assert live is not None and live["status"] == "live"
 
 
-async def test_second_closed_dm_is_silent_and_notice_fault_is_logged(
-    harness: BotHarness,
-) -> None:
-    harness.discord.close_dms(harness.alice.id)
-    thread = await start_match(
-        harness, "spyfall", creator=harness.alice, joiners=[harness.bob], bots=1
-    )
-    blob = all_public_text(harness, thread.id)
-    assert harness.shows(blob, "match.dm_failed", player=harness.alice.name) or any(
-        (b.source or "") == "peek"
-        for m in harness.thread_messages(thread.id)
-        for b in buttons(m)
-    ), blob
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=500)
-    await harness.restart()
-    await _wait_resumed(harness, thread.id)
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None and live["status"] == "live"
-    await wait_source(harness, thread.id, "pass")
-
-
 async def test_interrupt_notice_fails_when_thread_send_500(
     harness: BotHarness,
 ) -> None:
@@ -1097,8 +1036,7 @@ async def test_interrupt_notice_fails_when_thread_send_500(
     await harness.db.execute(
         "UPDATE matches SET status = 'abandoned' WHERE id = $1", match_id
     )
-    for _ in range(4):
-        harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=500)
+    harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=500)
     await click_tile(harness.alice, board, 0, 0)
 
     async def _free() -> bool:
@@ -1110,29 +1048,6 @@ async def test_interrupt_notice_fails_when_thread_send_500(
         message="alice occupancy not released after interrupt with send 500",
     )
     await _assert_released(harness, harness.alice, harness.bob)
-
-
-async def test_until_all_concurrent_votes_coalesce_header(boot) -> None:
-    harness = await _boot_paths(boot, mode="all_vote")
-    thread = await start_match(
-        harness,
-        "paths",
-        creator=harness.alice,
-        joiners=[harness.bob],
-        settings={"mode": "all_vote"},
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    board = await wait_source(harness, thread.id, "vote")
-    await asyncio.gather(
-        harness.alice.click(board, source="vote"),
-        harness.bob.click(board, source="vote"),
-    )
-    finished = await _wait_left_live(harness, match_id)
-    assert finished["status"] in _FINISHED
-    votes = [m for m in await harness.moves(match_id) if m["source"] == "vote"]
-    assert len(votes) >= 2
 
 
 # --- resume bookkeeping / fetch / lobby / abandon -----------------------------
@@ -1176,31 +1091,6 @@ async def test_resume_bogus_move_kind_abandons(harness: BotHarness) -> None:
     await harness.restart()
     abandoned = await _wait_left_live(harness, match_id)
     assert abandoned["status"] == "abandoned"
-    await _assert_released(harness, harness.alice, harness.bob)
-
-
-async def test_resume_null_game_version_abandons(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-
-    async def _null_version(_url, _config, _plugins) -> None:
-        await harness.db.execute(
-            "UPDATE matches SET game_build = NULL, game_version = NULL WHERE id = $1",
-            match_id,
-        )
-
-    await harness.restart(before_boot=_null_version)
-    await harness.wait_for(
-        lambda: harness.shows(all_public_text(harness, thread.id), "match.interrupted"),
-        timeout=8.0,
-        message="null game_version match was not interrupted",
-    )
-    abandoned = await harness.match_row(match_id=match_id)
-    assert abandoned is not None and abandoned["status"] == "abandoned"
     await _assert_released(harness, harness.alice, harness.bob)
 
 

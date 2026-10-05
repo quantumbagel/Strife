@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import random
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +11,6 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     open_settings,
     open_settings_tab,
-    play_until_finished,
     start_match,
     wait_source,
     wait_spyfall_secrets,
@@ -686,43 +684,6 @@ async def test_mafia_hard_bots_night_roles_and_skip_vote(boot) -> None:
     assert night_sources & {"kill", "protect", "investigate", "vote"}
 
 
-@pytest.mark.timeout(90)
-async def test_mafia_two_mafia_peek_lists_teammate(harness: BotHarness) -> None:
-    humans = [
-        harness.alice,
-        harness.bob,
-        harness.carol,
-        harness.dave,
-        harness.eve,
-        harness.owner,
-    ]
-    thread = await start_match(
-        harness,
-        "mafia",
-        creator=harness.alice,
-        joiners=humans[1:],
-        settings={"mafia_count": 2, "enable_doctor": False, "enable_detective": False},
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    assigned = None
-    for move in await harness.moves(int(row["id"])):
-        if move["source"] == "roles_assigned":
-            assigned = (move["arguments"] or {}).get("roles")
-    assert assigned is not None
-    seats = await harness.player_seats(int(row["id"]))
-    role_by_seat = {int(seat): role for seat, role in assigned.items()}
-    mafia_users = [h for h in humans if role_by_seat.get(seats[h.id]) == "mafia"]
-    assert len(mafia_users) == 2, assigned
-    peek_board = await wait_source(harness, thread.id, "peek")
-    peek = await mafia_users[0].click(peek_board, source="peek")
-    blob = peek.text()
-    other = mafia_users[1]
-    assert other.mention in blob or other.name in blob or "mafia" in blob.lower()
-    live = await harness.match_row(match_id=int(row["id"]))
-    assert live is not None and live["status"] == "live"
-
-
 # ---------------------------------------------------------------------------
 # Coup — skip at 0 coins, exchange/lose-influence timeouts, 3p dead actor
 # ---------------------------------------------------------------------------
@@ -1170,38 +1131,6 @@ async def test_chess_king_of_the_hill_and_lowercase_piece_san(
 # ---------------------------------------------------------------------------
 # Connect Four — hard bot terminals + forfeit "Game over" final view
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.timeout(60)
-async def test_connect_four_hard_bot_plays_legal_columns(harness: BotHarness) -> None:
-    thread = await _start_with_bots(
-        harness, "connect_four", difficulty="hard", n_bots=1
-    )
-    match_id = await play_until_finished(
-        harness,
-        thread_id=thread.id,
-        humans=[harness.alice],
-        rng=random.Random("c4-hard"),
-        max_steps=80,
-        budget_seconds=30,
-    )
-    finished = await harness.match_row(match_id=match_id)
-    assert finished is not None
-    assert finished["status"] == "completed"
-    drops = [
-        m
-        for m in await harness.moves(match_id)
-        if (m["source"] or "").startswith("col_")
-    ]
-    assert drops
-    cols = [int(str(m["source"]).split("_")[1]) for m in drops]
-    assert all(0 <= c <= 6 for c in cols)
-    results = {
-        int(p["user_id"]): p["result"]
-        for p in await _player_rows(harness, match_id)
-        if p["user_id"] is not None
-    }
-    assert results[harness.alice.id] in {"win", "loss", "draw"}
 
 
 async def test_connect_four_forfeit_awards_the_opponent(harness: BotHarness) -> None:

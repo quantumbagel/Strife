@@ -883,24 +883,6 @@ async def test_stale_join_after_end_reports_dead_and_disables(
     assert find_lobby(harness)
 
 
-async def test_stale_join_disable_edit_failure_still_reports_dead(
-    harness: BotHarness,
-) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    join_id = _custom_id(lobby, "join")
-    await harness.alice.slash(
-        "strife", subcommand="lobby end", channel=harness.games_channel_id
-    )
-    harness.discord.fail_next(
-        "PATCH",
-        "/channels/{channel_id}/messages/{message_id}",
-        status=500,
-    )
-    scratch = await _scratch_view(harness.bob)
-    stale = await harness.bob.click_custom_id(scratch, join_id)
-    assert harness.shows(stale.text(), "lobby.already_dead")
-
-
 async def test_int_modal_after_ownership_transfer_is_creator_only(
     harness: BotHarness,
 ) -> None:

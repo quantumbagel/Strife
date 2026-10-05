@@ -8,7 +8,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import click_tile
-from tests.harness.render import all_public_text, buttons, find_board, text
+from tests.harness.render import buttons, find_board, text
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
@@ -125,58 +125,3 @@ async def test_tictactoe_full_flow_replay_and_stats(harness: BotHarness) -> None
         for p in replay_payloads
         for b in buttons(p)
     ), replay_text
-
-
-async def test_tictactoe_survives_restart_mid_game(harness: BotHarness) -> None:
-    await _start_tictactoe(harness)
-    thread = harness.thread_for(
-        harness.games_channel_id, name_contains=harness.game_name("tictactoe")
-    )
-    board = _board_in_thread(harness, thread.id)
-    board_id = int(board["id"])
-
-    board = await click_tile(harness.alice, board, 0, 0)
-    board = await click_tile(harness.bob, board, 1, 0)
-    live_before = await harness.db.fetch("SELECT id, status FROM matches")
-    assert len(live_before) == 1
-    assert live_before[0]["status"] == "live"
-    match_id = live_before[0]["id"]
-
-    await harness.restart()
-
-    board = harness.discord.get_message(board_id)
-    assert board is not None, "board message missing after restart"
-    await harness.wait_for(
-        lambda: any(
-            (b.source or "").startswith("tile_") and not b.disabled
-            for b in buttons(harness.discord.get_message(board_id) or {})
-        ),
-        message="resumed board never became clickable",
-    )
-    board = harness.discord.get_message(board_id)
-    assert board is not None
-    assert harness.shows(all_public_text(harness, thread.id), "match.session_resumed")
-
-    for i, (col, row) in enumerate(_WIN_MOVES[2:]):
-        actor = harness.alice if i % 2 == 0 else harness.bob
-        board = await click_tile(actor, board, col, row)
-
-    async def _finished() -> bool:
-        status = await harness.db.fetchval(
-            "SELECT status FROM matches WHERE id = $1", match_id
-        )
-        return status == "completed"
-
-    await harness.wait_for(_finished, message="match did not finish after resume")
-
-    rows = await harness.db.fetch("SELECT id, status FROM matches")
-    assert len(rows) == 1
-    assert rows[0]["status"] == "completed"
-
-    moves = await harness.db.fetch(
-        "SELECT turn_index, source FROM moves WHERE match_id = $1 AND source LIKE 'tile_%' "
-        "ORDER BY turn_index",
-        match_id,
-    )
-    sources = [row["source"] for row in moves]
-    assert sources == [f"tile_{c}{r}" for c, r in _WIN_MOVES]

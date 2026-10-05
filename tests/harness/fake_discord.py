@@ -811,6 +811,10 @@ class FakeDiscord:
             (method.upper(), path_template, int(status), code, message)
         )
 
+    def unconsumed_faults(self) -> list[tuple[str, str, int]]:
+        """``fail_next`` faults the bot never hit; teardown fails the test if any remain."""
+        return [(method, path, status) for method, path, status, _, _ in self._fail_next]
+
     def user_delete_message(self, message_id: int) -> None:
         """Moderator/user deleted a message: store as deleted and feed MESSAGE_DELETE."""
         stored = self.messages.get(int(message_id))

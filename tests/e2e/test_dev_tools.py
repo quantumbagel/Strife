@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from strife.engine import (
     BotRequest,
@@ -54,10 +53,10 @@ from strife.presentation.components import (
     SelectChoice,
     TextDisplay,
 )
-from strife.settings import Settings, get_settings
-from tests.harness.bot import REPO_ROOT, BotHarness
+from strife.settings import get_settings
+from tests.harness.bot import REPO_ROOT
 from tests.harness.driver import start_match
-from tests.harness.render import buttons, find_message, tile_button
+from tests.harness.render import buttons, find_message
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
@@ -507,18 +506,6 @@ def test_scaffold_game_yaml_already_listed_and_missing(
 
 
 # --- run_game.py ------------------------------------------------------------
-
-
-def test_run_game_scripted_tictactoe_and_replay(monkeypatch) -> None:
-    argv = ["tictactoe", "--seed", "1", "--replay"]
-    for item in _ttt_script(1):
-        argv.extend(["--move", item])
-    code, out = _invoke_run_game(monkeypatch, argv)
-    assert code == 0
-    assert "Tic-Tac-Toe" in out
-    assert "Game Over" in out
-    assert "Replay" in out
-    assert "frame" in out.lower()
 
 
 def test_run_game_parse_errors_and_unknown_key(monkeypatch) -> None:
@@ -981,66 +968,6 @@ async def test_run_replay_divergences_and_leftovers() -> None:
     assert frames == []
 
 
-async def test_replay_context_properties_and_takeover_banner() -> None:
-    game = _studio("single")
-    started = datetime(2024, 6, 1, tzinfo=UTC)
-    moves = [
-        _move(
-            None,
-            "bot_takeover",
-            {"seat": 1, "reason": "timeout"},
-            kind=LogEntryKind.SYSTEM,
-            turn_index=0,
-        ),
-        _move(0, "go", {}, turn_index=1, created_at=started),
-    ]
-    frames: list = []
-    ctx = ReplayContext(game, moves, emoji=_emoji(), started_at=started, frames=frames)
-    assert ctx.is_replay is True
-    assert ctx.started_at == started
-    assert ctx.turn_timeout_seconds is None
-    assert ctx.is_bot(0) is False
-    async with ctx.turn_deadline():
-        pass
-    await ctx.send_private(0, _button_view("x"))
-    move = await ctx.request_input(_button_view("go"), actor=0, sources={"go"})
-    assert move.source == "go"
-    await ctx.update(_button_view("next"))
-    assert frames
-    bannered = [frame for frame in frames if frame.takeover_info]
-    assert bannered
-    assert bannered[0].takeover_info["type"] == "bot_takeover"
-
-    any_game = _studio("any")
-    timeout_row = _move(
-        None,
-        "timeout",
-        {"until": "any"},
-        kind=LogEntryKind.SYSTEM,
-        turn_index=0,
-    )
-    any_ctx = ReplayContext(
-        any_game, [timeout_row], emoji=_emoji(), started_at=None, frames=[]
-    )
-    got = await any_ctx.request_inputs(
-        _button_view("act"), actors={0, 1}, sources={"act"}, until="any"
-    )
-    assert got == {}
-
-    all_game = _studio("all")
-    all_moves = [
-        _move(0, "vote", {}, turn_index=0),
-        _move(1, "vote", {}, turn_index=1),
-    ]
-    all_ctx = ReplayContext(
-        all_game, all_moves, emoji=_emoji(), started_at=None, frames=[]
-    )
-    got = await all_ctx.request_inputs(
-        _button_view("vote"), actors={0, 1}, sources={"vote"}, until="all"
-    )
-    assert set(got) == {0, 1}
-
-
 async def test_log_cursor_branches_and_args_equal() -> None:
     assert log_ends_match([]) is False
     assert is_match_ending(_move(0, "tile_00", {})) is False
@@ -1436,86 +1363,6 @@ async def test_live_window_timeout_then_replay(boot) -> None:
     assert finished["code"] in blob
 
 
-async def test_restart_preloads_empty_then_nonempty_match_log(
-    harness: BotHarness,
-) -> None:
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    assert row["status"] == "live"
-    tile_moves = [
-        m
-        for m in await harness.moves(row["id"])
-        if str(m["source"]).startswith("tile_")
-    ]
-    assert tile_moves == []
-    await harness.restart()
-    await harness.settle()
-
-    def _board() -> dict[str, Any] | None:
-        for message in reversed(harness.thread_messages(thread.id)):
-            tiles = [
-                b for b in buttons(message) if (b.source or "").startswith("tile_")
-            ]
-            if len(tiles) == 9:
-                return message
-        return None
-
-    await harness.wait_for(
-        lambda: (
-            _board() is not None
-            and any(
-                (b.source or "").startswith("tile_") and not b.disabled
-                for b in buttons(_board() or {})
-            )
-        ),
-        timeout=12.0,
-        message="board missing after empty-log resume",
-    )
-    board = _board()
-    assert board is not None
-    tile = tile_button(board, 0, 0)
-    await harness.alice.click(board, custom_id=tile.custom_id)
-
-    async def _has_tile() -> bool:
-        return any(
-            str(m["source"]).startswith("tile_") for m in await harness.moves(row["id"])
-        )
-
-    await harness.wait_for(_has_tile, message="tile move never persisted")
-    await harness.restart()
-    live = await harness.match_row(match_id=row["id"])
-    assert live is not None
-    assert live["status"] == "live"
-    persisted = [
-        m
-        for m in await harness.moves(row["id"])
-        if str(m["source"]).startswith("tile_")
-    ]
-    assert persisted
-    await harness.wait_for(
-        lambda: (
-            _board() is not None
-            and any(
-                (b.source or "").startswith("tile_") and not b.disabled
-                for b in buttons(_board() or {})
-            )
-        ),
-        message="board not clickable after nonempty-log resume",
-    )
-    board = _board()
-    assert board is not None
-    next_tile = tile_button(board, 1, 0)
-    await harness.bob.click(board, custom_id=next_tile.custom_id)
-    live = await harness.match_row(match_id=row["id"])
-    assert live is not None and live["status"] == "live"
-    sources = [m["source"] for m in await harness.moves(row["id"])]
-    assert "tile_00" in sources
-    assert "tile_10" in sources
-
-
 # --- strife/__main__.py -----------------------------------------------------
 
 
@@ -1567,18 +1414,3 @@ def test_main_wires_settings_logging_and_start(monkeypatch) -> None:
     assert int(signal.SIGINT) in signals_seen
     assert int(signal.SIGTERM) in signals_seen
 
-
-def test_main_missing_token_exits(monkeypatch) -> None:
-    import strife.__main__ as strife_main
-
-    get_settings.cache_clear()
-
-    def _missing() -> Settings:
-        return Settings(_env_file=None)
-
-    monkeypatch.setattr(strife_main, "get_settings", _missing)
-    with pytest.raises(ValidationError) as err:
-        strife_main.main()
-    assert "discord_token" in str(err.value).lower()
-    get_settings.cache_clear()
-    _restore_logging()

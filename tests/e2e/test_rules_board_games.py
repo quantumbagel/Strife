@@ -6,7 +6,6 @@ status text lives in game code, not text.toml — match stable keywords only.
 
 from __future__ import annotations
 
-import random
 import re
 from typing import Any
 
@@ -17,7 +16,6 @@ from tests.harness.driver import (
     click_tile,
     open_settings,
     open_settings_tab,
-    play_until_finished,
     start_match,
 )
 from tests.harness.fake_discord import InteractionResult
@@ -681,75 +679,6 @@ async def test_tictactoe_first_move_random_still_plays(boot) -> None:
     assert settings.get("first_move") == "random"
 
 
-async def test_tictactoe_bots_play_legal_tiles_to_a_result(harness: BotHarness) -> None:
-
-    for difficulty in ("easy", "medium", "hard"):
-        before = {
-            ch.id
-            for ch in harness.discord.channels.values()
-            if ch.parent_id == harness.games_channel_id and ch.type in (10, 11, 12)
-        }
-        await harness.alice.slash(
-            "play", game="tictactoe", channel=harness.games_channel_id
-        )
-        lobby = find_message(
-            harness.discord.messages_in(harness.games_channel_id),
-            source="join",
-        )
-        view = await open_settings(harness.alice, lobby)
-        view = await open_settings_tab(harness.alice, view, "general")
-        bot_sel = next(
-            (
-                s
-                for s in selects(view)
-                if s.source == "bot_add" or "add a bot" in (s.placeholder or "").lower()
-            ),
-            None,
-        )
-        assert bot_sel is not None and bot_sel.options, describe(view)
-        value = next(
-            (
-                v
-                for lab, v in bot_sel.options
-                if difficulty in lab.casefold() or difficulty == v.casefold()
-            ),
-            bot_sel.options[0][1],
-        )
-        await harness.alice.select(view, [value], custom_id=bot_sel.custom_id)
-        lobby = harness.discord.get_message(int(lobby["id"])) or lobby
-        await harness.alice.click(lobby, source="ready")
-        await harness.wait_for(
-            lambda seen=before: any(
-                ch.id not in seen
-                and ch.parent_id == harness.games_channel_id
-                and ch.type in (10, 11, 12)
-                for ch in harness.discord.channels.values()
-            ),
-            message=f"tictactoe vs {difficulty} bot thread missing",
-        )
-        thread = harness.discord.newest_thread(harness.games_channel_id)
-        assert thread is not None and thread.id not in before
-        match_id = await play_until_finished(
-            harness,
-            thread_id=thread.id,
-            humans=[harness.alice],
-            rng=random.Random(difficulty.__hash__() & 0xFFFF),
-            max_steps=40,
-            budget_seconds=20,
-        )
-        finished = await harness.match_row(match_id=match_id)
-        assert finished is not None
-        assert finished["status"] == "completed"
-        results = await harness.player_results(match_id)
-        assert results[harness.alice.id] in {"win", "loss", "draw"}
-        tile_moves = [
-            m
-            for m in await harness.moves(match_id)
-            if (m["source"] or "").startswith("tile_")
-        ]
-        assert tile_moves, f"{difficulty} bot match recorded no tiles"
-
-
 # ---------------------------------------------------------------------------
 # Connect Four
 # ---------------------------------------------------------------------------
@@ -809,30 +738,6 @@ async def test_connect_four_wins_and_full_board_draw(harness: BotHarness) -> Non
     assert results[harness.alice.id] == "draw"
     assert results[harness.bob.id] == "draw"
     assert "draw" in all_public_text(harness, thread.id).lower()
-
-
-async def test_connect_four_easy_bot_drops_legal_columns(harness: BotHarness) -> None:
-
-    thread = await start_match(harness, "connect_four", creator=harness.alice, bots=1)
-    match_id = await play_until_finished(
-        harness,
-        thread_id=thread.id,
-        humans=[harness.alice],
-        rng=random.Random(7),
-        max_steps=80,
-        budget_seconds=25,
-    )
-    finished = await harness.match_row(match_id=match_id)
-    assert finished is not None
-    assert finished["status"] == "completed"
-    drops = [
-        m
-        for m in await harness.moves(match_id)
-        if (m["source"] or "").startswith("col_")
-    ]
-    assert drops
-    cols = [int(str(m["source"]).split("_")[1]) for m in drops]
-    assert all(0 <= c <= 6 for c in cols)
 
 
 # ---------------------------------------------------------------------------

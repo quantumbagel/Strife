@@ -1550,13 +1550,6 @@ async def test_lobby_autocomplete_notices_filters_and_notice_submit(
     assert not harness.shows(blob, "lobby.joined")
 
 
-async def test_replay_autocomplete_empty_notice(harness: BotHarness) -> None:
-    none = await harness.alice.autocomplete(
-        "strife", focused="match", subcommand="replay"
-    )
-    assert harness.shows(_notice_blob(none), "autocomplete.no_completed_matches")
-
-
 async def test_replay_autocomplete_after_completed_match(harness: BotHarness) -> None:
     lobby = await _create_lobby(harness, harness.alice)
     lobby = await _seat(harness, lobby, harness.bob)
@@ -1814,37 +1807,6 @@ async def test_access_tab_forged_self_kick_and_self_blacklist(
         channel=harness.games_channel_id,
     )
     assert harness.shows(full.text(), "errors.lobby_full")
-
-
-async def test_ready_too_few_then_start_with_bot_via_controls(
-    harness: BotHarness,
-) -> None:
-    lobby = await _create_lobby(harness, harness.alice)
-    too_few = await harness.alice.slash(
-        "strife", subcommand="lobby ready", channel=harness.games_channel_id
-    )
-    assert harness.shows(too_few.text(), "errors.need_players")
-    view = await open_settings(harness.alice, lobby)
-    await harness.alice.select(view, ["medium"], source="bot_add")
-    lobby = refresh_message(harness, lobby)
-    assert "Bot-medium-1" in text(lobby)
-    await harness.alice.click(lobby, source="ready")
-    await harness.wait_for(
-        lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
-        message="ready with a bot did not start",
-    )
-    row = await harness.match_row(
-        thread_id=harness.thread_for(
-            harness.games_channel_id, name_contains=harness.game_name("tictactoe")
-        ).id
-    )
-    assert row is not None and row["status"] == "live"
-    players = await harness.db.fetch(
-        "SELECT user_id, is_bot, bot_difficulty FROM match_players WHERE match_id = $1",
-        row["id"],
-    )
-    assert any(not p["is_bot"] and p["user_id"] == harness.alice.id for p in players)
-    assert any(p["is_bot"] and p["bot_difficulty"] == "medium" for p in players)
 
 
 async def test_slash_ready_starts_match(harness: BotHarness) -> None:

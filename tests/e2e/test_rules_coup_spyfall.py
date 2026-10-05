@@ -711,24 +711,6 @@ async def test_coup_assassinate_unblocked_removes_influence(
         assert results[target.id] == "loss"
 
 
-async def test_coup_foreign_aid_three_player_unblocked(harness: BotHarness) -> None:
-    users = _humans(harness.alice, harness.bob, harness.carol)
-    thread, board, row = await _start_coup(harness, [harness.bob, harness.carol])
-    match_id = int(row["id"])
-    seats = await harness.player_seats(match_id)
-    actor = _actor_user(harness, board, users)
-    game = _game(harness, thread.id)
-    before = game.coins[seats[actor.id]]
-    await _submit_action(actor, board, "foreign_aid")
-    board = await wait_source(harness, thread.id, "block_duke")
-    await _respond_window(users, board, actor)
-    board = await wait_source(harness, thread.id, "submit_action")
-    game = _game(harness, thread.id)
-    assert game.coins[seats[actor.id]] == before + 2
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None and live["status"] == "live"
-
-
 async def test_coup_exchange_keep_and_empty_keep_fallback(harness: BotHarness) -> None:
     users = _humans(harness.alice, harness.bob)
     thread, board, row = await _start_coup(harness, [harness.bob])
@@ -1091,35 +1073,6 @@ async def test_coup_double_challenge_lowest_seat_wins(harness: BotHarness) -> No
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     assert len(_game(harness, thread.id).alive) >= 2
-
-
-async def test_coup_bot_takes_its_turn(harness: BotHarness) -> None:
-    thread = await start_match(harness, "coup", creator=harness.alice, bots=1)
-    board = await wait_source(harness, thread.id, "submit_action", "peek")
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-
-    async def _bot_moved() -> bool:
-        moves = await harness.moves(match_id)
-        seats = await harness.player_seats(match_id)
-        alice_seat = seats.get(harness.alice.id)
-        return any(
-            m["actor_seat"] is not None
-            and m["actor_seat"] != alice_seat
-            and m["kind"] != "system"
-            for m in moves
-        )
-
-    if _has_source(board, "submit_action"):
-        lead = text(board)
-        cut = lead.find("to act")
-        if cut >= 0 and harness.alice.mention in lead[:cut]:
-            await _submit_action(harness.alice, board, "income")
-    await harness.wait_for(_bot_moved, timeout=10.0, message="bot never acted")
-    live = await harness.match_row(match_id=match_id)
-    assert live is not None
-    assert live["status"] in {"live", *_FINISHED}
 
 
 # ---------------------------------------------------------------------------

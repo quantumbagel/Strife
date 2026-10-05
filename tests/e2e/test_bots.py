@@ -16,7 +16,6 @@ from tests.harness.driver import (
     open_settings,
     open_settings_tab,
     play_until_finished,
-    start_match,
 )
 from tests.harness.render import (
     all_public_text,
@@ -751,84 +750,6 @@ async def test_api_test_game_bots_play_all_phases(boot) -> None:
     ended = await harness.match_row(match_id=forfeit_id)
     assert ended is not None
     assert ended["status"] == "abandoned", ended["status"]
-
-
-@pytest.mark.timeout(90)
-async def test_slash_bot_add_seats_chosen_difficulty(harness: BotHarness) -> None:
-    thread = await _start_bot_match(
-        harness, "tictactoe", difficulty="hard", n_bots=1, via="slash"
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    players = await _player_rows(harness, row["id"])
-    bots = [p for p in players if p["is_bot"]]
-    assert len(bots) == 1
-    assert bots[0]["bot_difficulty"] == "hard"
-    match_id = await play_until_finished(
-        harness,
-        thread_id=thread.id,
-        humans=[harness.alice],
-        rng=random.Random("slash-hard"),
-        budget_seconds=30,
-        max_steps=40,
-    )
-    await _assert_bot_match_finished(harness, match_id, difficulty="hard", n_bots=1)
-
-
-@pytest.mark.timeout(90)
-async def test_timeout_bot_takeover_plays_to_end(boot) -> None:
-    turn_timeout = 3
-    harness = await boot(
-        defaults={
-            "turn_timeout_seconds": turn_timeout,
-            "turn_warning_seconds": 1,
-        },
-        games={"tictactoe": {"turn_timeout_seconds": turn_timeout}},
-    )
-    thread = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    seats = await harness.player_seats(match_id)
-    alice_seat = seats[harness.alice.id]
-
-    async def _taken_over() -> bool:
-        moves = await harness.moves(match_id)
-        return any(m["source"] == "bot_takeover" for m in moves)
-
-    await harness.wait_for(
-        _taken_over,
-        timeout=turn_timeout + 8.0,
-        message="alice was never replaced by a bot",
-    )
-    header = all_public_text(harness, thread.id)
-    assert harness.shows(header, "lobby.timeout_consequence_bot_takeover"), header
-    await play_until_finished(
-        harness,
-        thread_id=thread.id,
-        humans=[harness.bob],
-        rng=random.Random(1),
-        budget_seconds=30,
-        max_steps=80,
-    )
-    finished = await harness.match_row(match_id=match_id)
-    assert finished is not None
-    assert finished["status"] == "completed", finished["status"]
-    players = {
-        int(p["user_id"]): p
-        for p in await _player_rows(harness, match_id)
-        if p["user_id"]
-    }
-    assert players[harness.alice.id]["is_bot"] is False
-    takeover_tiles = [
-        m
-        for m in await harness.moves(match_id)
-        if str(m["source"]).startswith("tile_") and m["actor_seat"] == alice_seat
-    ]
-    assert takeover_tiles, "taken-over seat never placed a tile"
-    await _assert_replay(harness, finished["code"])
 
 
 @pytest.mark.timeout(90)

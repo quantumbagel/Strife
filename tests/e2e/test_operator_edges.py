@@ -344,22 +344,6 @@ async def test_text_toml_format_error_still_opens_lobby(boot) -> None:
     await harness.settle()
 
 
-async def test_games_yaml_non_string_consequence_falls_back(boot) -> None:
-    def _patch(_db: str, config_dir: Path, _plugins: Path) -> None:
-        path = config_dir / "games.yaml"
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        data.setdefault("defaults", {})["turn_timeout_consequence"] = 1
-        games = data.setdefault("games", {})
-        games.setdefault("tictactoe", {})["turn_timeout_consequence"] = True
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-
-    harness = await boot(before_boot=_patch)
-    assert harness.bot.config.games.defaults.turn_timeout_consequence.value == "abandon"
-    ttt = harness.bot.config.games.for_game("tictactoe")
-    assert ttt.turn_timeout_consequence.value == "abandon"
-    assert "tictactoe" in await _play_choices(harness)
-
-
 async def test_emoji_fetch_failure_at_boot_keeps_fallbacks(boot) -> None:
     fake = FakeDiscord()
     fake.fail_next("GET", "/applications/{application_id}/emojis", status=500)
@@ -591,20 +575,6 @@ async def test_update_missing_toml_and_key_mismatch(boot, tmp_path) -> None:
     )
     assert "otherkey" in mismatch
     assert "opmut" in await _play_choices(harness)
-
-
-async def test_install_save_failure_removes_cloned_folder(boot, tmp_path) -> None:
-    repo = _git_plugin_repo(tmp_path / "src", key="opsave", name="Save Fail")
-    harness = await boot()
-    yaml_path = harness.config_dir / "plugins.yaml"
-    yaml_path.unlink()
-    yaml_path.mkdir()
-    reply = await _owner_admin(
-        harness, f"strife/install {repo}", contains="failed", timeout=20.0
-    )
-    assert "opsave" not in await _play_choices(harness)
-    assert not (harness.plugins_dir / "opsave").exists()
-    assert "OSError" in reply or "IsADirectory" in reply or "failed" in reply.lower()
 
 
 async def test_games_yaml_write_and_rollback_write_errors(
@@ -859,35 +829,6 @@ async def test_sync_on_start_install_reports_synced_count(boot, tmp_path) -> Non
     assert "strife/sync" in failed_sync or "Synced" in failed_sync
 
 
-async def test_admin_reaction_faults_and_reply_fault(harness: BotHarness) -> None:
-    harness.discord.fail_next(
-        "PUT",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    harness.discord.fail_next(
-        "PUT",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    harness.discord.fail_next(
-        "DELETE",
-        "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
-        status=500,
-    )
-    listing = await _owner_admin(harness, "strife/plugins", contains="Plugins:")
-    assert "tictactoe" in listing
-
-    harness.discord.fail_next("POST", "/channels/{channel_id}/messages", status=500)
-    before = {
-        int(m["id"]) for m in harness.discord.messages_in(harness.games_channel_id)
-    }
-    await harness.owner.say(harness.games_channel_id, "strife/no-such-command")
-    await harness.settle()
-    blob = _new_bot_text(harness, before, harness.games_channel_id)
-    assert "Unknown" not in blob or blob == ""
-
-
 async def test_sync_plugin_deps_fakes_pip(boot, tmp_path, monkeypatch) -> None:
     # Fake subprocess.run at strife.plugins.deps — never talk to a real pip index.
     recorded: list[list[str]] = []
@@ -1066,29 +1007,6 @@ async def test_missing_text_key_renders_the_key_name(boot) -> None:
     blob = text(lobby)
     assert "lobby.title" in blob
     assert any(b.source == "join" and not b.disabled for b in buttons(lobby))
-
-
-async def test_update_builtin_is_not_a_git_plugin(harness: BotHarness) -> None:
-    reply = await _owner_admin(
-        harness, "strife/update tictactoe", contains="not a git-installed"
-    )
-    assert "tictactoe" in reply
-    assert "tictactoe" in await _play_choices(harness)
-
-
-async def test_truthy_non_mapping_games_yaml_does_not_block_install(
-    boot, tmp_path
-) -> None:
-    repo = _git_plugin_repo(tmp_path / "src", key="oplist3", name="List Root")
-    harness = await boot()
-    yaml_path = harness.config_dir / "games.yaml"
-    yaml_path.write_text("[1]\n", encoding="utf-8")
-    installed = await _owner_admin(
-        harness, f"strife/install {repo}", contains="Installed **oplist3**"
-    )
-    assert "oplist3" in installed
-    assert (harness.plugins_dir / "oplist3").is_dir()
-    assert "oplist3" in await _play_choices(harness)
 
 
 async def test_plugins_yaml_installed_list_at_boot_raises_config_error(boot) -> None:

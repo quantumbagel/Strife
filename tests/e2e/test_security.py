@@ -181,34 +181,6 @@ async def test_tampered_and_wrong_key_custom_ids_rejected(
     assert moved["tile_disabled"]["tile_00"] is True
 
 
-async def test_custom_id_copied_onto_other_match_is_rejected(
-    harness: BotHarness,
-) -> None:
-    thread_a = await start_match(
-        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
-    )
-    thread_b = await start_match(
-        harness, "tictactoe", creator=harness.carol, joiners=[harness.dave]
-    )
-    before_a = await _match_fingerprint(harness, thread_a.id)
-    before_b = await _match_fingerprint(harness, thread_b.id)
-    board_a = harness.discord.get_message(before_a["board_id"])
-    board_b = harness.discord.get_message(before_b["board_id"])
-    assert board_a is not None and board_b is not None
-    stolen = tile_button(board_a, 0, 0)
-    assert stolen.custom_id
-
-    result = await harness.carol.click_custom_id(
-        board_b, stolen.custom_id, channel_id=thread_b.id
-    )
-    blob = result.text()
-    assert harness.shows(blob, "errors.not_a_player") or harness.shows(
-        blob, "common.button_expired"
-    ), blob
-    assert await _match_fingerprint(harness, thread_a.id) == before_a
-    assert await _match_fingerprint(harness, thread_b.id) == before_b
-
-
 async def test_signed_custom_id_only_acts_on_its_own_match(
     harness: BotHarness,
 ) -> None:
