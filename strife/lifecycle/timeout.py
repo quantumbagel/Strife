@@ -41,6 +41,18 @@ def _input_consequence(session: object, seat: int) -> InputTimeoutConsequence:
     return InputTimeoutConsequence.ABANDON
 
 
+def _only_seat_still_in(session: object, seat: int) -> bool:
+    """True when every other seat has already been removed.
+
+    ``active_seats()`` can mean "whose turn it is", so it is not the list of
+    people still in the match. ``_removed_seats`` is.
+    """
+    players = getattr(session, "players", ())
+    removed = set(getattr(session, "_removed_seats", ()))
+    others = {player.seat for player in players} - {seat}
+    return bool(others) and others <= removed
+
+
 def will_removal_end_game(session: object, seat: int) -> bool:
     """Check if removing ``seat`` from the game will cause it to end.
 
@@ -105,6 +117,10 @@ def determine_consequence(
     meta = session.game.metadata  # type: ignore[attr-defined]
 
     if meta.supports_bots:
+        # Everyone else already quit. This seat won; a takeover would cancel
+        # the match and record them as the one who lost.
+        if _only_seat_still_in(session, seat):
+            return ResolvedTimeoutConsequence.GAME_ENDS
         return ResolvedTimeoutConsequence.BOT_TAKEOVER
 
     if meta.supports_player_removal:

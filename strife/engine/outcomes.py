@@ -11,6 +11,7 @@ def forfeit_outcome(
     min_players: int = 1,
     reason: str = "forfeit",
     must_end: bool = False,
+    last_standing: bool = False,
 ) -> GameOutcome | None:
     """Build a forfeit ``GameOutcome`` when the game should end after a forfeit move.
 
@@ -32,6 +33,26 @@ def forfeit_outcome(
 
     results: dict[int, Result] = {}
     player_descriptions: dict[int, str] = {}
+    if last_standing:
+        for player in players:
+            if player.seat == forfeiter_seat:
+                results[player.seat] = Result.WIN
+                player_descriptions[player.seat] = "Won"
+            else:
+                results[player.seat] = Result.LOSS
+                player_descriptions[player.seat] = "Forfeited"
+        forfeiter_mention = str(players[forfeiter_seat])
+        return GameOutcome(
+            results=results,
+            summary={
+                "reason": reason,
+                "forfeiter": forfeiter_seat,
+                "winner": forfeiter_seat,
+            },
+            description=f"{forfeiter_mention} won",
+            player_descriptions=player_descriptions,
+        )
+
     for player in players:
         if player.seat == forfeiter_seat:
             results[player.seat] = Result.LOSS

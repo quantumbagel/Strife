@@ -15,10 +15,12 @@ import pytest
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     click_tile,
+    forfeit,
     open_settings,
     open_settings_tab,
     play_until_finished,
     start_match,
+    wait_finished,
 )
 from tests.harness.fake_discord import InteractionResult
 from tests.harness.render import (
@@ -1576,3 +1578,52 @@ async def test_mafia_count_setting_seats_two_mafia(harness: BotHarness) -> None:
     assert roles[harness.alice.id].title() in peek.text()
     live = await harness.match_row(thread_id=thread.id)
     assert live is not None and live["status"] == "live"
+
+
+async def test_mafia_last_human_forfeit_names_one_faction(harness: BotHarness) -> None:
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=harness.alice,
+        bots=5,
+        settings={
+            "mafia_count": 2,
+            "enable_doctor": True,
+            "enable_detective": True,
+        },
+    )
+
+    async def _live() -> bool:
+        current = await harness.match_row(thread_id=thread.id)
+        return current is not None and current["status"] == "live"
+
+    await harness.wait_for(_live, message="mafia never went live")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    blob = await forfeit(harness.alice, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    finished = await wait_finished(harness, match_id)
+    summary = (finished["outcome"] or {}).get("summary") or {}
+    faction = summary.get("winning_faction")
+    assert faction in {"town", "mafia"}, summary
+    roles = summary.get("roles") or {}
+    players = await harness.db.fetch(
+        "SELECT seat_index, result FROM match_players WHERE match_id = $1",
+        match_id,
+    )
+    winners = [player for player in players if player["result"] == "win"]
+    assert winners, [dict(player) for player in players]
+
+    def _role(seat: int) -> str:
+        if str(seat) in roles:
+            return str(roles[str(seat)])
+        return str(roles.get(seat, ""))
+
+    assert all(
+        (_role(int(player["seat_index"])) == "mafia") == (faction == "mafia")
+        for player in winners
+    ), (faction, roles, [dict(player) for player in players])
+    public = all_public_text(harness, thread.id).lower()
+    assert f"{faction} wins" in public, public[-2000:]
+    assert "unknown wins" not in public, public[-2000:]
