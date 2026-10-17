@@ -162,9 +162,8 @@ class TicTacToe(TurnBasedGame):
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         summary = outcome.summary or {}
-        line = summary.get("line")
         status, status_emoji = self._final_status(outcome)
-        highlight = line if isinstance(line, list) else None
+        highlight = self._highlight(summary)
         return self._board_view(
             ctx,
             lead=status,
@@ -230,11 +229,8 @@ class TicTacToe(TurnBasedGame):
         view.add_container(container)
         return view
 
-    def _winning_line(
-        self, seat: int, board: list[int | None] | None = None
-    ) -> list[int] | None:
-        cells = self.board if board is None else board
-        lines = [
+    def _lines(self) -> list[list[int]]:
+        return [
             [0, 1, 2],
             [3, 4, 5],
             [6, 7, 8],
@@ -244,10 +240,34 @@ class TicTacToe(TurnBasedGame):
             [0, 4, 8],
             [2, 4, 6],
         ]
-        for line in lines:
-            if all(cells[i] == seat for i in line):
-                return line
-        return None
+
+    def _completed_lines(
+        self, seat: int, board: list[int | None] | None = None
+    ) -> list[list[int]]:
+        cells = self.board if board is None else board
+        return [
+            line
+            for line in self._lines()
+            if all(cells[i] == seat for i in line)
+        ]
+
+    def _winning_line(
+        self, seat: int, board: list[int | None] | None = None
+    ) -> list[int] | None:
+        found = self._completed_lines(seat, board)
+        return found[0] if found else None
+
+    def _highlight(self, summary: dict) -> list[int] | None:
+        stored = summary.get("line")
+        winner = summary.get("winner")
+        if not isinstance(winner, int) or not isinstance(stored, list):
+            return None
+        cells = [
+            idx for line in self._completed_lines(winner) for idx in line
+        ]
+        if not cells:
+            return list(stored)
+        return list(dict.fromkeys(cells))
 
     async def bot_move(self, request: BotRequest) -> Move:
         col, row = await run_cpu(choose_move, self, request.difficulty, request.seat)
