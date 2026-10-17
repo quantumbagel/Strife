@@ -1,4 +1,4 @@
-"""Liar's Dice rounds when a player leaves mid-bid."""
+"""Liar's Dice rounds when a player leaves mid-bid, and the final replay frame."""
 
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ import pytest
 from tests.e2e.test_rules_board_games import (
     _hands_from_log,
     _ld_bid,
+    _ld_board,
     _ld_challenge,
     _to_act,
 )
 from tests.harness.bot import BotHarness
 from tests.harness.driver import forfeit, start_match, wait_source
-from tests.harness.render import buttons
+from tests.harness.render import buttons, find_button, refresh_message, text
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
@@ -329,3 +330,73 @@ async def test_liars_dice_takeover_bot_stops_calling_liar_after_the_bidder_leave
     assert seen["challenges"] < 5, seen
 
 
+async def test_liars_dice_final_replay_frame_says_who_won(
+    harness: BotHarness,
+) -> None:
+    """The last replay frame uses the finished board, not the next bidding prompt."""
+    humans = [harness.alice, harness.bob]
+    thread_id, match_id = await _start(
+        harness, humans, settings={"dice_count": 2, "wild_ones": False}
+    )
+    for _step in range(8):
+        row = await harness.match_row(match_id=match_id)
+        if row is not None and row["status"] != "live":
+            break
+        actor = _to_act(harness, thread_id, humans)
+        board = _ld_board(harness, thread_id)
+        before = text(board)
+        logged = len(await _sources(harness, match_id))
+        challenge = next(b for b in buttons(board) if b.source == "challenge")
+        if challenge.disabled:
+            await _ld_bid(actor, thread_id, 1, 1)
+        else:
+            await _ld_challenge(actor, thread_id)
+
+        async def _moved(before: str = before, logged: int = logged) -> bool:
+            current = await harness.match_row(match_id=match_id)
+            if current is not None and current["status"] != "live":
+                return True
+            if len(await _sources(harness, match_id)) <= logged:
+                return False
+            try:
+                fresh = _ld_board(harness, thread_id)
+            except AssertionError:
+                return False
+            return text(fresh) != before
+
+        await harness.wait_for(_moved, message="liars dice action did not advance")
+    else:
+        raise AssertionError("two-player liar's dice never finished")
+
+    finished = await harness.wait_status(match_id, "completed")
+    results = await harness.player_results(match_id)
+    winner = next(user for user in humans if results[user.id] == "win")
+
+    async def _winner_on_board() -> bool:
+        current = await harness.match_row(match_id=match_id)
+        if current is None or not current["board_message_id"]:
+            return False
+        payload = harness.discord.get_message(int(current["board_message_id"]))
+        return payload is not None and winner.mention in text(payload)
+
+    await harness.wait_for(
+        _winner_on_board, message="finished board never named the winner"
+    )
+    current = await harness.match_row(match_id=match_id)
+    assert current is not None and current["board_message_id"]
+    payload = harness.discord.get_message(int(current["board_message_id"]))
+    assert payload is not None
+    header = next(
+        line
+        for line in text(payload).splitlines()
+        if line.startswith("###") and winner.mention in line
+    )
+    replay = await winner.slash("strife", subcommand="replay", match=finished["code"])
+    view = replay.view()
+    if not find_button(view, source="last").disabled:
+        await winner.click(view, source="last")
+        view = refresh_message(harness, view)
+    blob = text(view)
+    assert header in blob, blob
+    assert harness.shows(blob, "replay.action_label_detail", label="Final"), blob
+    assert "to bid" not in blob, blob

@@ -521,9 +521,32 @@ class LiarsDice(Game):
         view.add_container(container)
         return view
 
+    def _finished_view(
+        self, ctx: GameContext, winner_seat: int | None
+    ) -> LayoutView:
+        view = LayoutView()
+        container = Container()
+        winner_name = (
+            self.players[winner_seat].mention if winner_seat is not None else "Unknown"
+        )
+        message_lead(
+            container,
+            f"{winner_name} wins the match!",
+            emoji=ctx.emoji,
+            prefix_emoji="success",
+        )
+        self._add_last_round(container, ctx)
+        block = history_block(self.history, ctx.emoji, limit=10)
+        if block:
+            add_body(container, block)
+        view.add_container(container)
+        return view
+
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
+        if len(self.alive) <= 1:
+            return self._finished_view(ctx, next(iter(self.alive), None))
         if self.current in self.alive:
             lead = self._action_status(ctx, self.current)
         else:
@@ -625,26 +648,8 @@ class LiarsDice(Game):
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         summary = outcome.summary or {}
-        winner_seat = summary.get("winner")
-        view = LayoutView()
-        container = Container()
-        winner_name = (
-            self.players[winner_seat].mention if winner_seat is not None else "Unknown"
-        )
-        message_lead(
-            container,
-            f"{winner_name} wins the match!",
-            emoji=ctx.emoji,
-            prefix_emoji="success",
-        )
-
-        self._add_last_round(container, ctx)
-
-        block = history_block(self.history, ctx.emoji, limit=10)
-        if block:
-            add_body(container, block)
-        view.add_container(container)
-        return view
+        winner = summary.get("winner")
+        return self._finished_view(ctx, winner if isinstance(winner, int) else None)
 
     async def bot_move(self, request: BotRequest) -> Move:
         return await run_cpu(choose_move, self, request.difficulty, request.seat)
