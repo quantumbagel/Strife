@@ -307,7 +307,27 @@ async def test_spyfall_hard_bots_act_then_forfeit_replays(boot) -> None:
     await _assert_replay_steps(harness.alice, finished["code"], step=False)
 
 
-@pytest.mark.timeout(120)
+async def _dealt_role(harness: BotHarness, match_id: int, user_id: int) -> str:
+    async def _ready() -> bool:
+        return any(
+            move["source"] == "roles_assigned" for move in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(_ready, timeout=8.0, message="roles_assigned was not logged")
+    move = next(
+        item
+        for item in await harness.moves(match_id)
+        if item["source"] == "roles_assigned"
+    )
+    raw = (move["arguments"] or {}).get("roles") or {}
+    by_seat = {int(seat): str(role) for seat, role in raw.items()}
+    seats = await harness.player_seats(match_id)
+    role = by_seat.get(seats[user_id])
+    assert role, raw
+    return role
+
+
+@pytest.mark.timeout(150)
 async def test_mafia_hard_bots_take_night_roles_then_thread_delete_replays(
     boot,
 ) -> None:
@@ -319,56 +339,74 @@ async def test_mafia_hard_bots_take_night_roles_then_thread_delete_replays(
         },
         games={"mafia": {"turn_timeout_seconds": 25}},
     )
-    thread = await _start_with_bots(
-        harness,
-        "mafia",
-        difficulty="hard",
-        n_bots=5,
-        settings={
-            "mafia_count": 1,
-            "enable_doctor": True,
-            "enable_detective": True,
-        },
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    match_id = int(row["id"])
-    seats = await harness.player_seats(match_id)
-    alice_seat = seats[harness.alice.id]
+    settings = {
+        "mafia_count": 1,
+        "enable_doctor": True,
+        "enable_detective": True,
+    }
+    # Hard mafia kills the detective before day. Once she is dead every seat
+    # is a bot, so the match can finish before the thread is deleted.
+    for _attempt in range(8):
+        thread = await _start_with_bots(
+            harness,
+            "mafia",
+            difficulty="hard",
+            n_bots=5,
+            settings=settings,
+        )
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None and row["status"] == "live"
+        match_id = int(row["id"])
+        seats = await harness.player_seats(match_id)
+        alice_seat = seats[harness.alice.id]
+        if await _dealt_role(harness, match_id, harness.alice.id) == "detective":
+            await forfeit(harness.alice, thread.id)
+            await wait_finished(harness, match_id)
+            continue
 
-    # Alice may hold a night role; act so the night doesn't wait on her timeout.
-    board = await wait_source(harness, thread.id, "night_act", "peek")
-    if has_source(board, "night_act"):
-        before = len(harness.alice.ephemerals())
-        await harness.alice.click(board, source="night_act")
+        # Alice may hold a night role; act so the night doesn't wait on her timeout.
+        board = await wait_source(harness, thread.id, "night_act", "peek")
+        if has_source(board, "night_act"):
+            before = len(harness.alice.ephemerals())
+            await harness.alice.click(board, source="night_act")
+            await harness.wait_for(
+                lambda before=before: len(harness.alice.ephemerals()) > before,
+                message="night action panel never opened",
+            )
+            panel = harness.alice.ephemerals()[-1]
+            # The night button is on the public board. A villager's panel has
+            # no target select; only a night role needs to answer.
+            selectable = [s for s in selects(panel) if not s.disabled and s.options]
+            if selectable:
+                sel = selectable[0]
+                await harness.alice.select(
+                    panel, [sel.options[0][1]], custom_id=sel.custom_id
+                )
+
+        async def _night_resolved(match_id: int = match_id) -> bool:
+            return any(
+                m["source"] == "night_outcome" for m in await harness.moves(match_id)
+            )
+
         await harness.wait_for(
-            lambda: len(harness.alice.ephemerals()) > before,
-            message="night action panel never opened",
+            _night_resolved, timeout=16.0, message="mafia night never resolved"
         )
-        panel = harness.alice.ephemerals()[-1]
-        sel = next(s for s in selects(panel) if not s.disabled and s.options)
-        await harness.alice.select(panel, [sel.options[0][1]], custom_id=sel.custom_id)
-
-    async def _night_resolved() -> bool:
-        return any(
-            m["source"] == "night_outcome" for m in await harness.moves(match_id)
+        moves = await harness.moves(match_id)
+        bot_night = [
+            m
+            for m in moves
+            if m["source"] in {"kill", "protect", "investigate"}
+            and m["actor_seat"] != alice_seat
+        ]
+        assert bot_night, (
+            f"bots never took a night action: {[m['source'] for m in moves]}"
         )
-
-    await harness.wait_for(
-        _night_resolved, timeout=16.0, message="mafia night never resolved"
-    )
-    moves = await harness.moves(match_id)
-    bot_night = [
-        m
-        for m in moves
-        if m["source"] in {"kill", "protect", "investigate"}
-        and m["actor_seat"] != alice_seat
-    ]
-    assert bot_night, f"bots never took a night action: {[m['source'] for m in moves]}"
-    harness.discord.user_delete_channel(thread.id)
-    finished = await wait_finished(harness, match_id)
-    assert finished["status"] == "abandoned"
-    await _assert_replay_steps(harness.alice, finished["code"])
+        harness.discord.user_delete_channel(thread.id)
+        finished = await wait_finished(harness, match_id)
+        assert finished["status"] == "abandoned"
+        await _assert_replay_steps(harness.alice, finished["code"])
+        return
+    raise AssertionError("alice was the detective on every hard-bot deal")
 
 
 # ---------------------------------------------------------------------------
