@@ -27,8 +27,15 @@ class SessionLifecycleMixin:
             await asyncio.wait({task}, timeout=10.0)
         async with self.lock:
             self.log.system("game_end", {"reason": reason, "cancelled": True})
+        end_status = "abandoned"
         if forfeiter_seat is not None:
+            # Quitters are only in the log while play() is blocked, so the
+            # game still counts them as active until those rows are applied.
+            self.ctx._sync(None)
+            still_in = set(self.game.active_seats())
             outcome = self.game.forfeit_end_outcome(forfeiter_seat, reason)
+            if still_in == {forfeiter_seat}:
+                end_status = "completed"
         elif reason == "restart":
             await self._notify_thread(self.text.get("match.session_restarted"))
             outcome = GameOutcome(
@@ -49,7 +56,7 @@ class SessionLifecycleMixin:
                 },
             )
 
-        await self._finalize(outcome, status="abandoned")
+        await self._finalize(outcome, status=end_status)
         return True
 
     async def pause(self) -> bool:

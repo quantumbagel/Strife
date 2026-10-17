@@ -64,8 +64,9 @@ class Game(ABC):
     ) -> GameOutcome:
         """Outcome when the host ends the match because ``forfeiter_seat`` quit.
 
-        Default: the forfeiter and anyone already out of play lose; remaining
-        active seats win. Faction games should override this.
+        Default: that seat loses and everyone still active wins. If they were
+        the only one left, they win and anyone already out loses. Faction
+        games should override this.
         """
         outcome = forfeit_outcome(
             self.players,

@@ -18,6 +18,9 @@ def forfeit_outcome(
     unless ``must_end`` is true.
     """
     alive = set(alive_seats) if alive_seats is not None else {p.seat for p in players}
+    # The forfeiter is the only one still seated. Closing the match is their win;
+    # everyone who already left does not get that win.
+    last_standing = alive == {forfeiter_seat}
     alive.discard(forfeiter_seat)
 
     if not must_end and alive:
@@ -32,6 +35,26 @@ def forfeit_outcome(
 
     results: dict[int, Result] = {}
     player_descriptions: dict[int, str] = {}
+    if last_standing:
+        for player in players:
+            if player.seat == forfeiter_seat:
+                results[player.seat] = Result.WIN
+                player_descriptions[player.seat] = "Won"
+            else:
+                results[player.seat] = Result.LOSS
+                player_descriptions[player.seat] = "Forfeited"
+        forfeiter_mention = str(players[forfeiter_seat])
+        return GameOutcome(
+            results=results,
+            summary={
+                "reason": reason,
+                "forfeiter": forfeiter_seat,
+                "winner": forfeiter_seat,
+            },
+            description=f"{forfeiter_mention} won",
+            player_descriptions=player_descriptions,
+        )
+
     for player in players:
         if player.seat == forfeiter_seat:
             results[player.seat] = Result.LOSS

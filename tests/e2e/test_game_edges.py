@@ -406,6 +406,64 @@ async def test_coup_last_opponent_forfeits_during_actor_request(
     await _assert_replay_steps(harness.alice, finished["code"])
 
 
+async def test_coup_second_forfeit_does_not_award_the_first_quitter(
+    harness: BotHarness,
+) -> None:
+    users = [harness.alice, harness.bob]
+    thread = await start_match(
+        harness, "coup", creator=harness.alice, joiners=[harness.bob]
+    )
+    await wait_source(harness, thread.id, "submit_action")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    match_id = int(row["id"])
+    actor = _actor_from_mentions(harness, thread.id, users)
+    quitter = next(user for user in users if user.id != actor.id)
+
+    blob = await forfeit(quitter, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    live = await harness.match_row(match_id=match_id)
+    assert live is not None and live["status"] == "live"
+
+    await forfeit(actor, thread.id)
+    finished = await wait_finished(harness, match_id)
+    results = await harness.player_results(match_id)
+    assert finished["status"] == "completed", (finished["status"], results)
+    assert results[quitter.id] == "loss", results
+    assert results[actor.id] == "win", results
+
+
+async def test_coup_earlier_quitters_lose_when_the_last_player_forfeits(
+    harness: BotHarness,
+) -> None:
+    users = [harness.alice, harness.bob, harness.carol]
+    thread = await start_match(
+        harness,
+        "coup",
+        creator=harness.alice,
+        joiners=[harness.bob, harness.carol],
+    )
+    await wait_source(harness, thread.id, "submit_action")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    actor = _actor_from_mentions(harness, thread.id, users)
+    others = [user for user in users if user.id != actor.id]
+    for user in others:
+        blob = await forfeit(user, thread.id)
+        assert harness.shows(blob, "match.forfeited"), blob
+        live = await harness.match_row(match_id=match_id)
+        assert live is not None and live["status"] == "live"
+
+    await forfeit(actor, thread.id)
+    finished = await wait_finished(harness, match_id)
+    results = await harness.player_results(match_id)
+    assert finished["status"] == "completed", (finished["status"], results)
+    for user in others:
+        assert results[user.id] == "loss", results
+    assert results[actor.id] == "win", results
+
+
 async def test_coup_exchange_forfeit_and_stale_submit(harness: BotHarness) -> None:
     users = [harness.alice, harness.bob]
     thread = await start_match(
@@ -575,6 +633,48 @@ async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
     finished = await wait_finished(harness, match_id)
     assert finished["status"] == "abandoned"
     await _assert_replay_steps(remaining[0], finished["code"])
+
+
+async def test_liars_dice_quitter_loses_when_the_other_player_times_out(boot) -> None:
+    harness = await boot(
+        games={"liars_dice": {"turn_timeout_seconds": 2}},
+        defaults={"turn_timeout_seconds": 2, "play_hang_seconds": 20},
+    )
+    humans = [harness.alice, harness.bob]
+    thread = await start_match(
+        harness,
+        "liars_dice",
+        creator=harness.alice,
+        joiners=[harness.bob],
+        settings={"dice_count": 2, "wild_ones": False},
+    )
+    await harness.wait_for(
+        lambda: any(
+            button.source == "bid"
+            for message in harness.thread_messages(thread.id)
+            for button in buttons(message)
+        ),
+        message="liar's dice board never offered a bid",
+    )
+    bidder = _actor_from_mentions(harness, thread.id, humans)
+    await _ld_bid(bidder, thread.id, 1, 2)
+    await harness.wait_for(
+        lambda: _actor_from_mentions(harness, thread.id, humans).id != bidder.id,
+        message="turn never left the bidder",
+    )
+    waiter = _actor_from_mentions(harness, thread.id, humans)
+    reply = await forfeit(bidder, thread.id)
+    assert harness.shows(reply, "match.forfeited"), reply
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    finished = await harness.wait_status(
+        match_id, "completed", "abandoned", timeout=15
+    )
+    results = await harness.player_results(match_id)
+    assert finished["status"] == "completed", (finished["status"], finished["outcome"])
+    assert results.get(waiter.id) == "win", results
+    assert results.get(bidder.id) == "loss", results
 
 
 # ---------------------------------------------------------------------------
