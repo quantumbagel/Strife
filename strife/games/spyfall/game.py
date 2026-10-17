@@ -282,7 +282,11 @@ class Spyfall(Game):
                     guilty_count += 1
 
             voters = set(self.alive) - {target}
-            unanimous = guilty_count == len(voters) and len(self.votes) == len(voters)
+            # A player who voted and then left is no longer in `voters`, but
+            # that ballot still stands. Unanimous means every remaining voter
+            # voted guilty and nobody, including someone who then left, voted
+            # innocent.
+            unanimous = voters <= set(self.votes) and guilty_count == len(self.votes)
             if unanimous:
                 if target == self.spy:
                     winner_faction = "villagers"

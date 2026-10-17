@@ -1,0 +1,151 @@
+"""Spyfall ballots: a vote cast before leaving still counts."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.harness.bot import BotHarness
+from tests.harness.driver import (
+    forfeit,
+    select_source,
+    start_match,
+    wait_finished,
+    wait_source,
+    wait_spyfall_secrets,
+)
+from tests.harness.users import FakeUser
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
+
+
+def _others(users: list[FakeUser], user: FakeUser) -> list[FakeUser]:
+    return [candidate for candidate in users if candidate.id != user.id]
+
+
+async def _accuse(
+    harness: BotHarness, accuser: FakeUser, thread_id: int, board: dict, target_seat: int
+) -> dict:
+    await select_source(accuser, board, "target", [str(target_seat)])
+    board = harness.discord.get_message(int(board["id"])) or board
+    await accuser.click(board, source="accuse")
+    return await wait_source(harness, thread_id, "vote_guilty")
+
+
+async def _vote_then_leave(
+    harness: BotHarness,
+    *,
+    match_id: int,
+    thread_id: int,
+    board: dict,
+    quitter: FakeUser,
+    quitter_seat: int,
+    last_voter: FakeUser,
+) -> None:
+    """Guilty vote, then forfeit, then the last seated voter also votes guilty."""
+    await quitter.click(board, source="vote_guilty")
+
+    async def _voted() -> bool:
+        return any(
+            move["source"] == "vote_guilty" and int(move["actor_seat"]) == quitter_seat
+            for move in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(_voted, timeout=5, message="guilty vote was not logged")
+    notice = await forfeit(quitter, thread_id)
+    assert harness.shows(notice, "match.forfeited")
+    board = harness.discord.get_message(int(board["id"])) or board
+    await last_voter.click(board, source="vote_guilty")
+
+
+async def test_unanimous_guilty_stands_when_voter_leaves_after_voting(
+    harness: BotHarness,
+) -> None:
+    users = [harness.alice, harness.bob, harness.carol]
+    thread = await start_match(
+        harness, "spyfall", creator=harness.alice, joiners=[harness.bob, harness.carol]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    spy, _location = await wait_spyfall_secrets(harness, users)
+    accuser, quitter = _others(users, spy)
+    board = await wait_source(harness, thread.id, "accuse")
+    board = await _accuse(harness, accuser, thread.id, board, seats[spy.id])
+    await _vote_then_leave(
+        harness,
+        match_id=match_id,
+        thread_id=thread.id,
+        board=board,
+        quitter=quitter,
+        quitter_seat=seats[quitter.id],
+        last_voter=accuser,
+    )
+    finished = await wait_finished(harness, match_id)
+    assert finished["status"] == "completed"
+    results = await harness.player_results(match_id)
+    assert results[spy.id] == "loss"
+    assert results[accuser.id] == "win"
+    assert results[quitter.id] == "loss"
+    moves = await harness.moves(match_id)
+    vote_at = next(
+        index
+        for index, move in enumerate(moves)
+        if move["source"] == "vote_guilty" and int(move["actor_seat"]) == seats[quitter.id]
+    )
+    forfeit_row = next(
+        (index, move)
+        for index, move in enumerate(moves)
+        if move["source"] == "forfeit" and int(move["actor_seat"]) == seats[quitter.id]
+    )
+    assert forfeit_row[0] > vote_at
+    assert (forfeit_row[1]["arguments"] or {}).get("removed") is True
+    resolved = next(move for move in moves if move["source"] == "accusation_resolve")
+    args = resolved["arguments"] or {}
+    assert args.get("unanimous") is True
+    ballots = {str(seat): value for seat, value in (args.get("votes") or {}).items()}
+    assert ballots.get(str(seats[quitter.id])) == "guilty"
+    assert ballots.get(str(seats[accuser.id])) == "guilty"
+
+
+async def test_false_unanimous_accusation_stands_when_voter_leaves(
+    harness: BotHarness,
+) -> None:
+    users = [harness.alice, harness.bob, harness.carol, harness.dave]
+    thread = await start_match(
+        harness,
+        "spyfall",
+        creator=harness.alice,
+        joiners=[harness.bob, harness.carol, harness.dave],
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    spy, _location = await wait_spyfall_secrets(harness, users)
+    accused, accuser, quitter = _others(users, spy)
+    board = await wait_source(harness, thread.id, "accuse")
+    board = await _accuse(harness, accuser, thread.id, board, seats[accused.id])
+    await spy.click(board, source="vote_guilty")
+    await _vote_then_leave(
+        harness,
+        match_id=match_id,
+        thread_id=thread.id,
+        board=board,
+        quitter=quitter,
+        quitter_seat=seats[quitter.id],
+        last_voter=accuser,
+    )
+    finished = await wait_finished(harness, match_id)
+    assert finished["status"] == "completed"
+    results = await harness.player_results(match_id)
+    assert results[spy.id] == "win"
+    assert results[accused.id] == "loss"
+    assert results[accuser.id] == "loss"
+    assert results[quitter.id] == "loss"
+    resolved = next(
+        move
+        for move in await harness.moves(match_id)
+        if move["source"] == "accusation_resolve"
+    )
+    assert (resolved["arguments"] or {}).get("unanimous") is True
