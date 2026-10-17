@@ -641,8 +641,55 @@ async def test_liars_dice_last_bidder_forfeit_max_bid_stale_and_replay(
     assert live is not None and live["status"] == "live"
     remaining = [u for u in users if u.id != actor.id]
     nxt = _actor_from_mentions(harness, thread.id, remaining)
-    # Two players with two dice each left: four sixes is the maximum bid.
+    # The bidder has left, so this raise is void and the round is re-rolled.
     await _ld_bid(nxt, thread.id, 4, 6)
+
+    async def _reopened() -> bool:
+        moves = await harness.moves(match_id)
+        starts = [m for m in moves if m["source"] == "round_start"]
+        accepted = [m for m in moves if m["source"] == "bid" and m["actor_seat"] is None]
+        if len(starts) < 2 or len(accepted) != 1:
+            return False
+        try:
+            fresh = _ld_board(harness, thread.id)
+        except AssertionError:
+            return False
+        qty = next(
+            (
+                sel
+                for sel in selects(fresh)
+                if sel.source == "quantity" and not sel.disabled and sel.options
+            ),
+            None,
+        )
+        if qty is None:
+            return False
+        numbers = [int(value) for _label, value in qty.options if str(value).isdigit()]
+        return bool(numbers) and max(numbers) == 4
+
+    await harness.wait_for(
+        _reopened, message="leaving bidder's round was not re-rolled"
+    )
+    # Two players with two dice each: four sixes is the maximum bid.
+    await _ld_bid(nxt, thread.id, 4, 6)
+
+    async def _max_bid() -> bool:
+        try:
+            fresh = _ld_board(harness, thread.id)
+        except AssertionError:
+            return False
+        bid_btn = next((b for b in buttons(fresh) if b.source == "bid"), None)
+        challenge_btn = next(
+            (b for b in buttons(fresh) if b.source == "challenge"), None
+        )
+        return bool(
+            bid_btn
+            and bid_btn.disabled
+            and challenge_btn
+            and not challenge_btn.disabled
+        )
+
+    await harness.wait_for(_max_bid, message="max bid never locked Submit Bid")
     board = _ld_board(harness, thread.id)
     bid_btn = next(b for b in buttons(board) if b.source == "bid")
     challenge = next(b for b in buttons(board) if b.source == "challenge")

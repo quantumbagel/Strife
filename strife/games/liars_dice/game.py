@@ -92,12 +92,15 @@ class LiarsDice(Game):
         return True, None
 
     def _count_matching_dice(self, bid_v: int) -> int:
+        """Dice rolled this round, including a player who has since left.
+
+        The bid was about the table as rolled. Leaving removes someone from
+        later rounds; it does not take their dice out of this one.
+        """
         wilds = self.settings.get("wild_ones", True)
         return sum(
-            self.hands[seat].count(bid_v)
-            + (self.hands[seat].count(1) if wilds and bid_v != 1 else 0)
-            for seat in self.alive
-            if seat in self.hands
+            hand.count(bid_v) + (hand.count(1) if wilds and bid_v != 1 else 0)
+            for hand in self.hands.values()
         )
 
     def _next_player(self, current: int) -> int:
@@ -116,6 +119,14 @@ class LiarsDice(Game):
             and self.last_bidder in self.alive
         )
 
+    def _bidder_has_left(self) -> bool:
+        return self.last_bidder is not None and self.last_bidder not in self.alive
+
+    def _void_bid_round(self) -> None:
+        """The bidder left, so this bid is not resolved and the dice are re-rolled."""
+        if self.last_bidder is not None and self.alive:
+            self.current = self._next_player(self.last_bidder)
+
     def _minimum_opening_bid(self) -> tuple[int, int]:
         return (1, self._legal_face_values()[0])
 
@@ -123,7 +134,7 @@ class LiarsDice(Game):
         if seat not in self.alive:
             return
         self.alive.discard(seat)
-        self.hands.pop(seat, None)
+        # This round's roll stays. Leaving drops the player from later rounds.
         self.history.append(f"{self.players[seat].mention} left the game.")
 
     def _reveal_text(
@@ -190,9 +201,7 @@ class LiarsDice(Game):
         bidder = self.last_bidder
         bid_q, bid_v = self.current_bid
         captured_hands = {
-            reveal_seat: list(self.hands[reveal_seat])
-            for reveal_seat in sorted(self.alive)
-            if reveal_seat in self.hands
+            reveal_seat: list(hand) for reveal_seat, hand in sorted(self.hands.items())
         }
         actual_count = self._count_matching_dice(bid_v)
         is_liar = actual_count < bid_q
@@ -388,12 +397,22 @@ class LiarsDice(Game):
 
                         if move.source == "challenge":
                             if not self._can_challenge():
+                                # Re-asking leaves Call Liar enabled and a bot
+                                # in this seat challenges on every prompt.
+                                if self._bidder_has_left():
+                                    self._void_bid_round()
+                                    round_over = True
+                                    break
                                 continue
                             await self._resolve_challenge(ctx, challenger=seat)
                             round_over = True
                             break
 
                         elif move.source == "bid":
+                            if self._bidder_has_left():
+                                self._void_bid_round()
+                                round_over = True
+                                break
                             if self._is_max_bid():
                                 self._notice = (
                                     "The bid is already at the maximum. Call Liar!"
@@ -502,9 +521,32 @@ class LiarsDice(Game):
         view.add_container(container)
         return view
 
+    def _finished_view(
+        self, ctx: GameContext, winner_seat: int | None
+    ) -> LayoutView:
+        view = LayoutView()
+        container = Container()
+        winner_name = (
+            self.players[winner_seat].mention if winner_seat is not None else "Unknown"
+        )
+        message_lead(
+            container,
+            f"{winner_name} wins the match!",
+            emoji=ctx.emoji,
+            prefix_emoji="success",
+        )
+        self._add_last_round(container, ctx)
+        block = history_block(self.history, ctx.emoji, limit=10)
+        if block:
+            add_body(container, block)
+        view.add_container(container)
+        return view
+
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
+        if len(self.alive) <= 1:
+            return self._finished_view(ctx, next(iter(self.alive), None))
         if self.current in self.alive:
             lead = self._action_status(ctx, self.current)
         else:
@@ -587,7 +629,7 @@ class LiarsDice(Game):
                 source="challenge",
                 label="Call Liar!",
                 style=ButtonStyle.DANGER,
-                disabled=self.last_bidder is None,
+                disabled=not self._can_challenge(),
             )
         )
         row3.add_button(
@@ -606,26 +648,8 @@ class LiarsDice(Game):
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         summary = outcome.summary or {}
-        winner_seat = summary.get("winner")
-        view = LayoutView()
-        container = Container()
-        winner_name = (
-            self.players[winner_seat].mention if winner_seat is not None else "Unknown"
-        )
-        message_lead(
-            container,
-            f"{winner_name} wins the match!",
-            emoji=ctx.emoji,
-            prefix_emoji="success",
-        )
-
-        self._add_last_round(container, ctx)
-
-        block = history_block(self.history, ctx.emoji, limit=10)
-        if block:
-            add_body(container, block)
-        view.add_container(container)
-        return view
+        winner = summary.get("winner")
+        return self._finished_view(ctx, winner if isinstance(winner, int) else None)
 
     async def bot_move(self, request: BotRequest) -> Move:
         return await run_cpu(choose_move, self, request.difficulty, request.seat)
