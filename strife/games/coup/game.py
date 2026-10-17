@@ -65,6 +65,9 @@ class Coup(Game):
         self.current_loser: int | None = None
         self.exchange_options: dict[int, list[str]] = {}
         self._notice: str | None = None
+        # Seats knocked out by revealing their last card. A steal still pays
+        # them. A forfeit returns coins to the treasury and must not.
+        self._out_by_influence: set[int] = set()
 
     def active_seats(self) -> set[int]:
         return set(self.alive)
@@ -661,8 +664,11 @@ class Coup(Game):
                     if target in self.alive:
                         stolen = min(2, self.coins[target])
                         self.coins[target] -= stolen
-                    else:
+                    elif target in self._out_by_influence:
+                        # Failed block (or challenge) already zeroed their coins.
                         stolen = min(2, steal_snapshot or 0)
+                    else:
+                        stolen = 0
                     self.coins[actor] += stolen
                     target_ref = self.players[target].mention
                     self.history.append(
@@ -799,6 +805,7 @@ class Coup(Game):
             )
             self.alive.discard(seat)
             self.coins[seat] = 0
+            self._out_by_influence.add(seat)
             await ctx.record_event(
                 "lose_influence_resolve",
                 {
@@ -852,6 +859,7 @@ class Coup(Game):
         if not self.hands[seat]:
             self.alive.discard(seat)
             self.coins[seat] = 0
+            self._out_by_influence.add(seat)
 
         await ctx.record_event(
             "lose_influence_resolve",

@@ -317,3 +317,53 @@ async def test_truthful_duke_block_stands_if_the_blocker_forfeits(
     assert _by_seat(resolved["coins"])[actor_seat] == before
     assert "duke" in _by_seat(resolved["revealed"])[blocker_seat]
     assert len(_by_seat(resolved["hands"])[seats[third.id]]) == 1
+
+
+async def test_steal_does_not_pay_a_target_who_forfeits(harness: BotHarness) -> None:
+    """Coins a player takes with them when they leave are not paid to the thief."""
+    users = _users(harness, 3)
+    thread = await start_match(
+        harness, "coup", creator=harness.alice, joiners=[harness.bob, harness.carol]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    board = await wait_source(harness, thread.id, "submit_action")
+    actor = _actor(harness, thread.id, users)
+    others = [user for user in users if user.id != actor.id]
+    target, third = others
+    before = live_game(harness, thread.id).coins[seats[actor.id]]
+    resolves_before = sum(
+        1
+        for item in await harness.moves(match_id)
+        if item["source"] == "action_resolve"
+    )
+    await submit_coup_action(actor, board, "steal", target_seat=seats[target.id])
+    await wait_source(harness, thread.id, "challenge")
+    await forfeit(target, thread.id)
+    board = await wait_source(
+        harness, thread.id, "pass", "block_captain", "submit_action", timeout=10
+    )
+    if has_source(board, "pass"):
+        await third.click(board, source="pass")
+        board = await wait_source(
+            harness, thread.id, "submit_action", "block_captain", "block_ambassador"
+        )
+    if has_source(board, "block_captain") or has_source(board, "block_ambassador"):
+        await third.click(board, source="pass")
+
+    async def _resolved() -> bool:
+        rows = await harness.moves(match_id)
+        return (
+            sum(1 for item in rows if item["source"] == "action_resolve")
+            > resolves_before
+        )
+
+    await harness.wait_for(_resolved, message="steal did not resolve")
+    resolved = _log_args(await _move(harness, match_id, "action_resolve"))
+    coins = _by_seat(resolved["coins"])
+    alive = {int(seat) for seat in resolved["alive"]}
+    assert seats[target.id] not in alive
+    assert coins[seats[actor.id]] == before
+    assert coins[seats[target.id]] == 0
