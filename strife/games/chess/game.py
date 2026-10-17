@@ -87,6 +87,9 @@ _VARIANT_WIN_LABELS = {
 
 _UPPER_PIECES = frozenset("NBRQK")
 _LOWER_PIECES = frozenset("nbrqk")
+# The refusal is quoted on the board. Discord text displays die at 4000
+# characters, and a slash string can be far longer than a legal move.
+_MOVE_ECHO_LIMIT = 80
 
 
 def _without_ep_suffix(text: str) -> str:
@@ -130,6 +133,13 @@ def _legal_uci(board: chess.Board, text: str) -> chess.Move | None:
     if move in board.legal_moves:
         return move
     return None
+
+
+def _quoted_move(text: str) -> str:
+    flat = " ".join(text.split())
+    if len(flat) <= _MOVE_ECHO_LIMIT:
+        return flat
+    return flat[:_MOVE_ECHO_LIMIT] + "..."
 
 
 def parse_user_move(board: chess.Board, text: str) -> chess.Move | None:
@@ -527,7 +537,10 @@ class Chess(TurnBasedGame):
                         await ctx.record_event(move.source, dict(move.args))
                         error_msg = None
                         break
-                    error_msg = f"Invalid or illegal move: '{move_text}'. Try again."
+                    error_msg = (
+                        f"Invalid or illegal move: '{_quoted_move(move_text)}'. "
+                        "Try again."
+                    )
                     if self.time_control_active:
                         self._consume_thinking_time(move)
                         if self.clocks[seat] <= 0:

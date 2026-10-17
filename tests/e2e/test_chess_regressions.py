@@ -110,6 +110,23 @@ async def test_lowercase_queenside_castling(harness: BotHarness) -> None:
     assert row is not None and row["status"] == "live"
 
 
+async def test_huge_illegal_move_does_not_abandon_the_match(
+    harness: BotHarness,
+) -> None:
+    thread = await _open(harness)
+    submitted = await _move(harness.alice, thread.id, "A" * 4500)
+    assert not harness.shows(submitted.text(), "match.session_crashed"), (
+        submitted.text()
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    await _move(harness.alice, thread.id, "e4")
+    reply = await _move(harness.bob, thread.id, "e5")
+    assert not harness.shows(reply.text(), "common.cannot_act"), reply.text()
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+
+
 async def test_threefold_waits_for_the_repeating_move(harness: BotHarness) -> None:
     thread = await _open(harness)
     await _play(
