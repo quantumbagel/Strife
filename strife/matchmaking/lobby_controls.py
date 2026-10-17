@@ -134,6 +134,9 @@ class LobbyControlsMixin:
                 return
             raw = values[0]
             if opt_type == OptionType.BOOL.value:
+                if raw not in {"true", "false"}:
+                    await self._error(interaction, "common.error", lobby=lobby)
+                    return
                 lobby.settings[key] = raw == "true"
             elif opt_type == OptionType.INT.value:
                 try:
