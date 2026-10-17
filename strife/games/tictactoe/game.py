@@ -99,8 +99,20 @@ class TicTacToe(TurnBasedGame):
         mark = ctx.emoji.get(self.marks[seat])
         return f"{mark} {player.mention} to act"
 
-    def _final_status(self, winner_seat: int | None) -> tuple[str, str]:
-        if winner_seat is not None:
+    def _final_status(self, outcome: GameOutcome) -> tuple[str, str]:
+        summary = outcome.summary or {}
+        reason = summary.get("reason")
+        if reason in {"forfeit", "timeout"}:
+            description = str(outcome.description or "").strip()
+            if description:
+                if description[-1] not in ".!?":
+                    description += "."
+                return description, "error"
+            if reason == "timeout":
+                return "Timed out.", "error"
+            return "Forfeited.", "error"
+        winner_seat = summary.get("winner")
+        if isinstance(winner_seat, int):
             winner_label = self.players[winner_seat].mention
             return f"{winner_label} won!", "success"
         if all(v is not None for v in self.board):
@@ -150,11 +162,8 @@ class TicTacToe(TurnBasedGame):
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         summary = outcome.summary or {}
-        winner_seat = summary.get("winner")
         line = summary.get("line")
-        status, status_emoji = self._final_status(
-            winner_seat if isinstance(winner_seat, int) else None
-        )
+        status, status_emoji = self._final_status(outcome)
         highlight = line if isinstance(line, list) else None
         return self._board_view(
             ctx,
