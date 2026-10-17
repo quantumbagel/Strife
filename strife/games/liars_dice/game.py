@@ -116,6 +116,14 @@ class LiarsDice(Game):
             and self.last_bidder in self.alive
         )
 
+    def _bidder_has_left(self) -> bool:
+        return self.last_bidder is not None and self.last_bidder not in self.alive
+
+    def _void_bid_round(self) -> None:
+        """The bidder left, so this bid is not resolved and the dice are re-rolled."""
+        if self.last_bidder is not None and self.alive:
+            self.current = self._next_player(self.last_bidder)
+
     def _minimum_opening_bid(self) -> tuple[int, int]:
         return (1, self._legal_face_values()[0])
 
@@ -388,6 +396,12 @@ class LiarsDice(Game):
 
                         if move.source == "challenge":
                             if not self._can_challenge():
+                                # Re-asking leaves Call Liar enabled and a bot
+                                # in this seat challenges on every prompt.
+                                if self._bidder_has_left():
+                                    self._void_bid_round()
+                                    round_over = True
+                                    break
                                 continue
                             await self._resolve_challenge(ctx, challenger=seat)
                             round_over = True
@@ -587,7 +601,7 @@ class LiarsDice(Game):
                 source="challenge",
                 label="Call Liar!",
                 style=ButtonStyle.DANGER,
-                disabled=self.last_bidder is None,
+                disabled=not self._can_challenge(),
             )
         )
         row3.add_button(
