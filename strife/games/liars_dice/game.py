@@ -409,6 +409,10 @@ class LiarsDice(Game):
                             break
 
                         elif move.source == "bid":
+                            if self._bidder_has_left():
+                                self._void_bid_round()
+                                round_over = True
+                                break
                             if self._is_max_bid():
                                 self._notice = (
                                     "The bid is already at the maximum. Call Liar!"

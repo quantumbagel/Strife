@@ -238,6 +238,63 @@ async def test_liars_dice_forfeit_on_your_turn_keeps_your_dice_in_the_bid(
     assert seats[quitter.id] in shown, shown
 
 
+def _dice_counts(arguments: dict | None) -> dict[int, int]:
+    raw = (arguments or {}).get("dice_counts") or {}
+    return {int(seat): int(count) for seat, count in raw.items()}
+
+
+async def test_liars_dice_replacement_bid_after_the_bidder_leaves_rerolls(
+    harness: BotHarness,
+) -> None:
+    """A higher bid after the bidder leaves does not replace the bid or drop a die."""
+    humans = [harness.alice, harness.bob, harness.carol]
+    thread_id, match_id = await _start(
+        harness, humans, settings={"dice_count": 2, "wild_ones": False}
+    )
+    bidder = _to_act(harness, thread_id, humans)
+    await _ld_bid(bidder, thread_id, 1, 6)
+    caller = _to_act(harness, thread_id, humans)
+    assert caller.id != bidder.id
+    reply = await forfeit(bidder, thread_id)
+    assert harness.shows(reply, "match.forfeited"), reply
+    await _ld_bid(caller, thread_id, 2, 2)
+
+    async def _rerolled() -> bool:
+        moves = await _sources(harness, match_id)
+        starts = [move for move in moves if move["source"] == "round_start"]
+        if len(starts) < 2:
+            return False
+        accepted = [
+            move for move in moves if move["source"] == "bid" and move["actor_seat"] is None
+        ]
+        return not any(
+            (move["arguments"] or {}).get("quantity") == 2
+            and (move["arguments"] or {}).get("value") == 2
+            for move in accepted
+        )
+
+    await harness.wait_for(
+        _rerolled, message="a bid after the bidder left was not thrown out"
+    )
+    moves = await _sources(harness, match_id)
+    accepted = [
+        move for move in moves if move["source"] == "bid" and move["actor_seat"] is None
+    ]
+    assert [
+        ((move["arguments"] or {}).get("quantity"), (move["arguments"] or {}).get("value"))
+        for move in accepted
+    ] == [(1, 6)]
+    starts = [move for move in moves if move["source"] == "round_start"]
+    before = _dice_counts(starts[0]["arguments"])
+    after = _dice_counts(starts[1]["arguments"])
+    seats = await harness.player_seats(match_id)
+    assert set(after) == set(before) - {seats[bidder.id]}
+    assert all(after[seat] == before[seat] for seat in after)
+    assert _resolves(moves) == 0
+    live = await harness.match_row(match_id=match_id)
+    assert live is not None and live["status"] == "live"
+
+
 async def test_liars_dice_takeover_bot_stops_calling_liar_after_the_bidder_leaves(
     boot,
 ) -> None:
