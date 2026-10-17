@@ -14,6 +14,7 @@ from strife.engine import (
     BotSpec,
     GameContext,
     GameOutcome,
+    Interrupt,
     Move,
     MoveParam,
     OptionType,
@@ -85,44 +86,105 @@ _VARIANT_WIN_LABELS = {
 }
 
 
+_UPPER_PIECES = frozenset("NBRQK")
+_LOWER_PIECES = frozenset("nbrqk")
+# The refusal is quoted on the board. Discord text displays die at 4000
+# characters, and a slash string can be far longer than a legal move.
+_MOVE_ECHO_LIMIT = 80
+# A submit this far past zero still loses on time. A larger gap is not
+# thinking time: resume rewinds the previous timestamp, and the host
+# re-arms the deadline from the moment the match goes live again.
+_LATE_FLAG_GRACE = 30.0
+
+
+def _without_ep_suffix(text: str) -> str:
+    """Drop a trailing en-passant note (``e.p.`` / ``ep``) python-chess rejects."""
+    lowered = text.lower()
+    for suffix in (" e.p.", " e.p", " ep", "e.p.", "e.p"):
+        if lowered.endswith(suffix):
+            return text[: -len(suffix)].strip()
+    return text
+
+
+def _canonical_castling(text: str) -> str | None:
+    """``o-o`` / ``0-0`` (and queenside, with check marks) as python-chess SAN."""
+    body = text.lower().replace("0", "o")
+    suffix = ""
+    if body.endswith(("+", "#")):
+        suffix = body[-1]
+        body = body[:-1]
+    if body == "o-o":
+        return "O-O" + suffix
+    if body == "o-o-o":
+        return "O-O-O" + suffix
+    return None
+
+
+def _legal_san(board: chess.Board, text: str) -> chess.Move | None:
+    try:
+        move = board.parse_san(text)
+    except ValueError:
+        return None
+    if move in board.legal_moves:
+        return move
+    return None
+
+
+def _legal_uci(board: chess.Board, text: str) -> chess.Move | None:
+    try:
+        move = board.parse_uci(text)
+    except ValueError:
+        return None
+    if move in board.legal_moves:
+        return move
+    return None
+
+
+def _quoted_move(text: str) -> str:
+    flat = " ".join(text.split())
+    if len(flat) <= _MOVE_ECHO_LIMIT:
+        return flat
+    return flat[:_MOVE_ECHO_LIMIT] + "..."
+
+
 def parse_user_move(board: chess.Board, text: str) -> chess.Move | None:
-    text = text.strip()
+    text = _without_ep_suffix(text.strip())
     if not text:
         return None
-    # 1. Try UCI directly (case insensitive)
-    try:
-        m = board.parse_uci(text.lower())
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
 
-    # 2. Try SAN directly as is
-    try:
-        m = board.parse_san(text)
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
+    # Castling is case-insensitive. ``o-o`` is not a UCI move and not a pawn.
+    castling = _canonical_castling(text)
+    if castling is not None:
+        return _legal_san(board, castling)
 
-    # 3. Try SAN with capitalized first letter (e.g. nf3 -> Nf3, qe2 -> Qe2)
-    if len(text) > 1 and text[0].lower() in ("n", "b", "r", "q", "k"):
-        capitalized = text[0].upper() + text[1:]
-        try:
-            m = board.parse_san(capitalized)
-            if m in board.legal_moves:
-                return m
-        except ValueError:
-            pass
+    uci = _legal_uci(board, text.lower())
+    if uci is not None:
+        return uci
 
-    # 4. Try lowercase SAN (e.g., e4, d5)
-    try:
-        m = board.parse_san(text.lower())
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
+    # An explicit uppercase piece is that piece. Lowercasing it would turn an
+    # illegal bishop capture (``Bxc5``) into the b-pawn capture.
+    if text[0] in _UPPER_PIECES:
+        exact = _legal_san(board, text)
+        if exact is not None:
+            return exact
+        folded = text[0] + text[1:].lower()
+        if folded != text:
+            return _legal_san(board, folded)
+        return None
 
+    # Lowercase piece letters are a convenience (``nf3``, ``bb3``). Prefer the
+    # piece when it is legal so ``bb3`` is the bishop, not the b-pawn.
+    if text[0] in _LOWER_PIECES:
+        piece = _legal_san(board, text[0].upper() + text[1:])
+        if piece is not None:
+            return piece
+
+    pawn = _legal_san(board, text)
+    if pawn is not None:
+        return pawn
+    lowered = text.lower()
+    if lowered != text:
+        return _legal_san(board, lowered)
     return None
 
 
@@ -313,26 +375,52 @@ class Chess(TurnBasedGame):
             return f"Chess960{pos}"
         return variant.capitalize()
 
+    def _naive_utc(self, moment):
+        if moment.tzinfo is not None:
+            return moment.astimezone(UTC).replace(tzinfo=None)
+        return moment
+
+    def _elapsed_seconds(self, move: Move) -> float | None:
+        if (
+            not self.time_control_active
+            or move.actor_seat is None
+            or self.last_move_time is None
+            or move.created_at is None
+        ):
+            return None
+        return (
+            self._naive_utc(move.created_at) - self._naive_utc(self.last_move_time)
+        ).total_seconds()
+
+    def _is_past_flag(self, move: Move) -> bool:
+        """True when this move arrived after the mover's clock hit zero.
+
+        A gap longer than the remaining time plus ``_LATE_FLAG_GRACE`` is
+        downtime from a restart, not a late move. The host re-arms the
+        deadline, so that gap is not charged and the move still counts.
+        """
+        elapsed = self._elapsed_seconds(move)
+        if elapsed is None or move.actor_seat is None:
+            return False
+        remaining = self.clocks[move.actor_seat]
+        if remaining <= 0 < elapsed:
+            return True
+        if elapsed <= remaining:
+            return False
+        return elapsed <= remaining + _LATE_FLAG_GRACE
+
     def _consume_thinking_time(self, move: Move) -> None:
         """Subtract elapsed clock time without applying increment."""
         if not self.time_control_active or move.actor_seat is None:
             return
-        if self.last_move_time is not None and move.created_at is not None:
-            t1 = self.last_move_time
-            t2 = move.created_at
-            if t1.tzinfo is not None:
-                t1 = t1.astimezone(UTC).replace(tzinfo=None)
-            if t2.tzinfo is not None:
-                t2 = t2.astimezone(UTC).replace(tzinfo=None)
-            elapsed = (t2 - t1).total_seconds()
-            self.clocks[move.actor_seat] = max(
-                0.0, self.clocks[move.actor_seat] - elapsed
-            )
+        elapsed = self._elapsed_seconds(move)
+        if elapsed is not None:
+            remaining = self.clocks[move.actor_seat]
+            if elapsed < 0 or elapsed > remaining + _LATE_FLAG_GRACE:
+                elapsed = 0.0
+            self.clocks[move.actor_seat] = max(0.0, remaining - elapsed)
         if move.created_at is not None:
-            stamped = move.created_at
-            if stamped.tzinfo is not None:
-                stamped = stamped.astimezone(UTC).replace(tzinfo=None)
-            self.last_move_time = stamped
+            self.last_move_time = self._naive_utc(move.created_at)
 
     def _tick_clock(self, move: Move) -> None:
         self._consume_thinking_time(move)
@@ -346,6 +434,9 @@ class Chess(TurnBasedGame):
             move_text = move.source
         m = parse_user_move(self.board, move_text)
         if m is None:
+            return
+        if self._is_past_flag(move):
+            self._consume_thinking_time(move)
             return
         self._tick_clock(move)
         self.board.push(m)
@@ -379,7 +470,17 @@ class Chess(TurnBasedGame):
         return super().forfeit_end_outcome(forfeiter_seat, reason=reason)
 
     def _outcome(self) -> GameOutcome | None:
-        result = self.board.outcome(claim_draw=True)
+        # claim_draw treats a draw as already available when the next legal
+        # move would create it, which takes a mate and ends a repetition one
+        # ply early. Automatic draws are the ones that already hold: checkmate
+        # and the library's other endings, then fifty moves and threefold once
+        # the position itself has reached them. Seventy-five and fivefold stay
+        # ahead of those, since outcome() reports them first.
+        result = self.board.outcome(claim_draw=False)
+        if result is None and self.board.is_fifty_moves():
+            result = chess.Outcome(chess.Termination.FIFTY_MOVES, None)
+        elif result is None and self.board.is_repetition(3):
+            result = chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
         if result is None:
             return None
 
@@ -404,6 +505,32 @@ class Chess(TurnBasedGame):
             player_descriptions={winner: f"Won by {reason}", loser: "Lost"},
         )
 
+    def _outcome_emoji(self, outcome: GameOutcome) -> str:
+        summary = outcome.summary or {}
+        if summary.get("winner") is None:
+            return "hmm"
+        if summary.get("reason") == "timeout":
+            return "timer"
+        return "success"
+
+    async def _show_outcome(
+        self, ctx: GameContext, outcome: GameOutcome
+    ) -> GameOutcome:
+        view = await self.final_view(ctx, outcome)
+        if view is not None:
+            await ctx.update(view)
+        return outcome
+
+    async def final_view(
+        self, ctx: GameContext, outcome: GameOutcome
+    ) -> LayoutView | None:
+        return await run_cpu(
+            self.render,
+            ctx,
+            lead=outcome.description,
+            status_emoji=self._outcome_emoji(outcome),
+        )
+
     async def play(self, ctx: GameContext) -> GameOutcome:
         error_msg = None
         if (
@@ -411,19 +538,16 @@ class Chess(TurnBasedGame):
             and self.last_move_time is None
             and ctx.started_at is not None
         ):
-            stamped = ctx.started_at
-            if stamped.tzinfo is not None:
-                stamped = stamped.astimezone(UTC).replace(tzinfo=None)
-            self.last_move_time = stamped
+            self.last_move_time = self._naive_utc(ctx.started_at)
 
         while True:
             outcome = self._outcome()
             if outcome is not None:
-                return outcome
+                return await self._show_outcome(ctx, outcome)
 
             seat = self.current
             if self.time_control_active and self.clocks[seat] <= 0:
-                return self._clock_loss_outcome(seat)
+                return await self._show_outcome(ctx, self._clock_loss_outcome(seat))
 
             timeout_consequence = (
                 TimeoutConsequence.GAME_ENDS if self.time_control_active else None
@@ -456,6 +580,18 @@ class Chess(TurnBasedGame):
                         timeout_consequence=timeout_consequence,
                     )
 
+                    if move.interrupt is Interrupt.TIMEOUT:
+                        # A crashed bot arrives as a system timeout. The host's
+                        # GAME_ENDS consequence never runs for that path, so a
+                        # clock still has to lose here. Untimed, the turn passes.
+                        if self.time_control_active:
+                            self.clocks[seat] = 0.0
+                            return await self._show_outcome(
+                                ctx, self._clock_loss_outcome(seat)
+                            )
+                        self.advance()
+                        error_msg = None
+                        break
                     if move.is_system:
                         break
 
@@ -466,15 +602,31 @@ class Chess(TurnBasedGame):
 
                     m = parse_user_move(self.board, move_text)
                     if m is not None:
+                        before = len(self.board.move_stack)
                         self.apply_move(move)
+                        if len(self.board.move_stack) == before:
+                            if self.time_control_active and self.clocks[seat] <= 0:
+                                return await self._show_outcome(
+                                    ctx, self._clock_loss_outcome(seat)
+                                )
+                            error_msg = (
+                                "Invalid or illegal move: "
+                                f"'{_quoted_move(move_text)}'. Try again."
+                            )
+                            continue
                         await ctx.record_event(move.source, dict(move.args))
                         error_msg = None
                         break
-                    error_msg = f"Invalid or illegal move: '{move_text}'. Try again."
+                    error_msg = (
+                        f"Invalid or illegal move: '{_quoted_move(move_text)}'. "
+                        "Try again."
+                    )
                     if self.time_control_active:
                         self._consume_thinking_time(move)
                         if self.clocks[seat] <= 0:
-                            return self._clock_loss_outcome(seat)
+                            return await self._show_outcome(
+                                ctx, self._clock_loss_outcome(seat)
+                            )
 
     def _render_base(
         self,
