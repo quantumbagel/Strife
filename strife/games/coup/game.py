@@ -125,38 +125,24 @@ class Coup(Game):
         return "Anyone except the actor can Challenge or Pass."
 
     def _pick_challenge(self, moves: dict[int, Move]) -> tuple[int | None, Move | None]:
-        human = None
-        bot = None
-        # Lowest seat wins a tie, independent of the order the answers arrived in.
+        # Lowest seat wins a tie, whether or not that seat is a bot.
         for seat, move in sorted(moves.items()):
             if move.interrupt is not None:
                 continue
-            if move.source != "challenge":
-                continue
-            if self.players[seat].is_bot:
-                if bot is None:
-                    bot = (seat, move)
-            elif human is None:
-                human = (seat, move)
-        return human or bot or (None, None)
+            if move.source == "challenge":
+                return seat, move
+        return None, None
 
     def _pick_block(
         self, moves: dict[int, Move], action_type: str
     ) -> tuple[int | None, Move | None]:
         valid = self._valid_block_sources(action_type)
-        human = None
-        bot = None
         for seat, move in sorted(moves.items()):
             if move.interrupt is not None:
                 continue
-            if move.source not in valid:
-                continue
-            if self.players[seat].is_bot:
-                if bot is None:
-                    bot = (seat, move)
-            elif human is None:
-                human = (seat, move)
-        return human or bot or (None, None)
+            if move.source in valid:
+                return seat, move
+        return None, None
 
     def _valid_block_sources(self, action_type: str) -> set[str]:
         return {

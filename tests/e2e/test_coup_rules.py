@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 import pytest
 
+from strife.config.emoji import load_emoji_config
 from strife.engine.players import Player
 from strife.engine.requests import BotRequest
+from strife.engine.testing import MockContext, ScriptExhausted
 from strife.games.coup.game import Coup
+from strife.presentation.emoji import EmojiResolver
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     forfeit,
@@ -367,3 +371,81 @@ async def test_steal_does_not_pay_a_target_who_forfeits(harness: BotHarness) -> 
     assert seats[target.id] not in alive
     assert coins[seats[actor.id]] == before
     assert coins[seats[target.id]] == 0
+
+
+def _tiebreak_game(bots: tuple[bool, bool, bool]) -> Coup:
+    players = [
+        Player(
+            seat,
+            None if bots[seat] else 1000 + seat,
+            f"P{seat}",
+            is_bot=bots[seat],
+            bot_difficulty="hard" if bots[seat] else None,
+        )
+        for seat in range(3)
+    ]
+    game = Coup(players, {}, random.Random(0))
+    game.hands = {
+        0: ["duke", "captain"],
+        1: ["duke", "assassin"],
+        2: ["ambassador", "captain"],
+    }
+    game.revealed = {0: [], 1: [], 2: []}
+    game.deck = [
+        "duke",
+        "duke",
+        "assassin",
+        "assassin",
+        "captain",
+        "ambassador",
+        "ambassador",
+        "contessa",
+        "contessa",
+    ]
+    game.coins = {0: 2, 1: 2, 2: 2}
+    game.alive = {0, 1, 2}
+    game.current = 1
+    return game
+
+
+async def _until_script_ends(game: Coup, script: list) -> None:
+    emoji = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game(
+        "coup"
+    )
+    ctx = MockContext(game, emoji=emoji, script=script)
+    # Keep Player.is_bot as dealt. MockContext must not keep playing as a bot
+    # after the script, or the loser would finish the match.
+    ctx.is_bot = lambda _seat: False
+    with pytest.raises(ScriptExhausted):
+        await game.play(ctx)
+
+
+async def test_lowest_seat_wins_a_challenge_tie_against_a_bot() -> None:
+    """A lower-seat bot challenges at the same time as a human. The bot is the challenger.
+
+    Bot challenge rates are random, so a live table cannot force this tie.
+    """
+    game = _tiebreak_game((True, False, False))
+    await _until_script_ends(
+        game,
+        [
+            (1, "submit_action", {"action": "tax"}),
+            (0, "challenge", {}),
+            (2, "challenge", {}),
+        ],
+    )
+    assert game.current_loser == 0
+
+
+async def test_lowest_seat_wins_a_block_tie_against_a_bot() -> None:
+    """A lower-seat bot blocks at the same time as a human. The bot's block is the one that resolves."""
+    game = _tiebreak_game((True, False, False))
+    await _until_script_ends(
+        game,
+        [
+            (1, "submit_action", {"action": "foreign_aid"}),
+            (0, "block_duke", {}),
+            (2, "block_duke", {}),
+        ],
+    )
+    assert game.current_blocker == 0
