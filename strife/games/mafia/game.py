@@ -209,7 +209,7 @@ class Mafia(Game):
             move.args["target"] = target
         return target
 
-    def _parse_alive_target(self, raw: str | int | None) -> int | None:
+    def _parse_seat(self, raw: str | int | None) -> int | None:
         if raw is None or raw == "skip":
             return None
         if isinstance(raw, int):
@@ -218,7 +218,13 @@ class Mafia(Game):
             seat = int(raw)
         else:
             return None
-        if seat not in self.alive:
+        if seat not in self.role:
+            return None
+        return seat
+
+    def _parse_alive_target(self, raw: str | int | None) -> int | None:
+        seat = self._parse_seat(raw)
+        if seat is None or seat not in self.alive:
             return None
         return seat
 
@@ -308,6 +314,9 @@ class Mafia(Game):
             per_seat[seat] = SeatPrompt(sources={source})
 
         self._night_views = private_views
+        # Night actions are simultaneous. Someone alive when the night opened
+        # can still be investigated after they are killed or leave.
+        eligible = set(self.alive)
         await asyncio.gather(
             *(ctx.send_private(seat, private_views[seat]) for seat in acting)
         )
@@ -380,8 +389,12 @@ class Mafia(Game):
         for seat, move in moves.items():
             if move.interrupt is not None:
                 continue
-            target = self._parse_alive_target(self._normalize_target(move))
-            if self.role[seat] == "detective" and target is not None:
+            target = self._parse_seat(self._normalize_target(move))
+            if (
+                self.role.get(seat) == "detective"
+                and target is not None
+                and target in eligible
+            ):
                 alignment = "mafia" if self.role.get(target) == "mafia" else "town"
                 reveal = LayoutView()
                 container = Container()

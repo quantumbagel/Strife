@@ -195,3 +195,52 @@ async def test_save_locked_before_leaving_does_not_block_the_kill(
     night = await _outcome(harness, int(row["id"]), "night_outcome")
     assert night.get("victim") == seats[victim.id], night
     assert "left the game" in " ".join(night.get("history") or []).lower()
+
+
+@pytest.mark.timeout(120)
+async def test_detective_learns_the_player_killed_that_night(
+    harness: BotHarness,
+) -> None:
+    """The kill and the investigation are the same night, so the result stands."""
+    humans = [
+        harness.alice,
+        harness.bob,
+        harness.carol,
+        harness.dave,
+        harness.eve,
+        harness.owner,
+    ]
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=harness.alice,
+        joiners=humans[1:],
+        settings={
+            "mafia_count": 1,
+            "enable_doctor": True,
+            "enable_detective": True,
+        },
+    )
+    roles = await _roles(harness, humans)
+    grouped = _by_role(roles, humans)
+    mafia = grouped["mafia"][0]
+    doctor = grouped["doctor"][0]
+    detective = grouped["detective"][0]
+    villagers = grouped["villager"]
+    victim = villagers[0]
+    other = villagers[1] if len(villagers) > 1 else doctor
+    await _night_act(mafia, thread.id, "kill", victim)
+    await _night_act(doctor, thread.id, "protect", other)
+    await _night_act(detective, thread.id, "investigate", victim)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    night = await _outcome(harness, match_id, "night_outcome")
+    reveal = await _outcome(harness, match_id, "detective_reveal")
+    assert night.get("victim") == seats[victim.id]
+    assert int(reveal["target"]) == seats[victim.id]
+    assert reveal["alignment"] == "town"
+    public = all_public_text(harness, thread.id)
+    assert reveal["alignment"].upper() not in public
+    assert reveal["alignment"].upper() in private_blob(detective)
