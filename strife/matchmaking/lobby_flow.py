@@ -16,7 +16,7 @@ from strife.matchmaking.lobby import (
     lobby_action,
 )
 from strife.matchmaking.registries import UserLocation
-from strife.matchmaking.seating import order_players
+from strife.matchmaking.seating import order_players, seating_rng
 from strife.persistence.repositories import (
     LiveMatchStart,
     LiveThreadConflict,
@@ -802,7 +802,7 @@ class LobbyFlowMixin:
         session = None
         try:
             seed = secrets.randbits(63)
-            rng = random.Random(seed)
+            rng = seating_rng(seed)
             players: list[Player] = []
             for member in snapshot_members:
                 players.append(
