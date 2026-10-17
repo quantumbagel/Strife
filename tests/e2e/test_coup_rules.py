@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from strife.config.emoji import load_emoji_config
-from strife.engine.players import Player
+from strife.engine.players import Player, Result
 from strife.engine.requests import BotRequest
 from strife.engine.testing import MockContext, ScriptExhausted
 from strife.games.coup.game import Coup
@@ -20,6 +20,7 @@ from tests.harness.driver import (
     pass_window,
     start_match,
     submit_coup_action,
+    wait_finished,
     wait_source,
 )
 from tests.harness.render import enabled_select, has_source
@@ -514,3 +515,71 @@ async def test_treasury_payments_stop_at_fifty_coins(harness: BotHarness) -> Non
             break
     assert reached_cap
     assert paid_nothing
+
+
+@pytest.mark.timeout(180)
+async def test_forced_coup_with_nobody_left_is_not_a_timeout(
+    harness: BotHarness,
+) -> None:
+    """Once the last opponent leaves, a 10-coin turn is not skipped or fined."""
+    users = _users(harness, 2)
+    thread = await start_match(
+        harness, "coup", creator=harness.alice, joiners=[harness.bob]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    actor: FakeUser | None = None
+    for _turn in range(12):
+        board = await wait_source(harness, thread.id, "submit_action")
+        actor = _actor(harness, thread.id, users)
+        if live_game(harness, thread.id).coins[seats[actor.id]] >= 10:
+            break
+        await submit_coup_action(actor, board, "tax")
+        board = await wait_source(harness, thread.id, "challenge", "submit_action")
+        if has_source(board, "challenge"):
+            await pass_window(users, board, actor)
+    assert actor is not None
+    assert live_game(harness, thread.id).coins[seats[actor.id]] >= 10
+    opponent = next(user for user in users if user.id != actor.id)
+    await forfeit(opponent, thread.id)
+    finished = await wait_finished(harness, match_id, timeout=25)
+    assert finished["status"] == "completed"
+    results = await harness.player_results(match_id)
+    assert results[actor.id] == "win"
+    assert results[opponent.id] == "loss"
+    skips = [
+        item
+        for item in await harness.moves(match_id)
+        if item["source"] == "turn_skip"
+        and _log_args(item).get("player") == seats[actor.id]
+    ]
+    assert skips == []
+
+
+async def test_forfeit_of_the_last_player_returns_an_outcome() -> None:
+    """Both removals inside play() end the match instead of raising StopIteration.
+
+    The live host ends the match on the last forfeit before play() sees both
+    removals, so Discord cannot reach this path.
+    """
+    game = Coup(
+        [Player(0, 1, "Ada"), Player(1, 2, "Bea")],
+        {},
+        random.Random(45),
+    )
+    emoji = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game(
+        "coup"
+    )
+    ctx = MockContext(
+        game,
+        emoji=emoji,
+        script=[
+            (1, "forfeit", {"removed": True}),
+            (0, "forfeit", {"removed": True}),
+        ],
+    )
+    outcome = await game.play(ctx)
+    assert set(outcome.results) == {0, 1}
+    assert set(outcome.results.values()) <= {Result.WIN, Result.LOSS}

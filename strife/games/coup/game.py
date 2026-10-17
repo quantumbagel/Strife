@@ -431,6 +431,8 @@ class Coup(Game):
         while len(self.alive) > 1:
             actor = self.current
             if actor not in self.alive:
+                if not self.alive:
+                    break
                 self.current = self._next_player(actor)
                 continue
             if actor != last_actor:
@@ -460,6 +462,12 @@ class Coup(Game):
                         ),
                         timeout_consequence=TimeoutConsequence.SKIP,
                     )
+
+                    # The last opponent can leave while this prompt is open.
+                    # The match is already over: don't ask again or dock a coin.
+                    if len(self.alive) <= 1:
+                        action_type = "ended"
+                        break
 
                     if move.interrupt is Interrupt.FORFEIT:
                         action_type = "forfeited"
@@ -528,9 +536,10 @@ class Coup(Game):
                         continue
                     break
 
+            if len(self.alive) <= 1 or action_type == "ended":
+                break
+
             if action_type == "forfeited":
-                if len(self.alive) <= 1:
-                    break
                 self.current = self._next_player(actor)
                 continue
 
@@ -760,7 +769,16 @@ class Coup(Game):
                 break
             self.current = self._next_player(actor)
 
-        # Match over
+        # Match over. Both players can leave inside play(); nobody wins that.
+        if not self.alive:
+            return GameOutcome(
+                results={p.seat: Result.LOSS for p in self.players},
+                summary={"winner": None, "history": list(self.history)},
+                description="No one remains.",
+                player_descriptions={
+                    p.seat: "Influence eliminated." for p in self.players
+                },
+            )
         winner = next(iter(self.alive))
         winner_mention = self.players[winner].mention
         results = {
