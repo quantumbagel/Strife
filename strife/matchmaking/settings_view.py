@@ -27,6 +27,7 @@ from strife.presentation.components import (
 from strife.presentation.emoji import EmojiResolver, get_game_emoji
 from strife.presentation.roster import member_line
 from strife.presentation.settings import (
+    SELECT_OPTION_LIMIT,
     choice_emoji_for,
     int_setting_bounds,
     int_setting_fits_select,
@@ -250,6 +251,12 @@ def _add_general_tab(
     container.add_action_row(admin)
 
 
+def _select_user_ids(user_ids: list[int], name_of) -> list[int]:
+    """The users a string select can list. Discord rejects more than 25 options."""
+    ordered = sorted(user_ids, key=lambda uid: (name_of(uid).casefold(), uid))
+    return ordered[:SELECT_OPTION_LIMIT]
+
+
 def _add_access_tab(
     container: Container,
     *,
@@ -258,6 +265,7 @@ def _add_access_tab(
     text: TextConfig,
     interaction: discord.Interaction | None,
     owner_ids: frozenset[int] = frozenset(),
+    access_names: dict[int, str] | None = None,
 ) -> None:
     settings_tab_payload = {"settings_tab": "access"}
 
@@ -331,12 +339,21 @@ def _add_access_tab(
             for member in lobby.members
             if member.user_id is not None
         }
+        known_names = access_names or {}
 
         def get_member_name(uid: int) -> str:
             if uid in seated_names:
                 return seated_names[uid]
+            if uid in known_names:
+                return known_names[uid]
             member = guild.get_member(uid)
-            return member.display_name if member else f"User ID: {uid}"
+            if member is not None:
+                return member.display_name
+            client = getattr(interaction, "client", None)
+            user = client.get_user(uid) if client is not None else None
+            if user is not None:
+                return user.display_name
+            return text.get("autocomplete.unknown_user_label", user_id=uid)
 
         if lobby.private:
             summary = text.get(
@@ -398,7 +415,9 @@ def _add_access_tab(
                                     ),
                                     emoji="error",
                                 )
-                                for uid in preapproved
+                                for uid in _select_user_ids(
+                                    preapproved, get_member_name
+                                )
                             ],
                             route_prefix=P.LOBBY_REVOKE_APPROVAL,
                             resource_id=lobby.thread_id,
@@ -446,7 +465,7 @@ def _add_access_tab(
                                 description=text.get("lobby.allow_join_again_desc"),
                                 emoji="join",
                             )
-                            for uid in bl_ids
+                            for uid in _select_user_ids(bl_ids, get_member_name)
                         ],
                         route_prefix=P.LOBBY_REMOVE_BLACKLIST,
                         resource_id=lobby.thread_id,
@@ -684,6 +703,7 @@ def build_settings_view(
     tab: str = "general",
     readonly: bool = False,
     owner_ids: frozenset[int] = frozenset(),
+    access_names: dict[int, str] | None = None,
 ) -> LayoutView:
     active_tab = normalize_settings_tab(tab)
     if active_tab == "rules" and not meta.settings:
@@ -717,6 +737,7 @@ def build_settings_view(
             text=text,
             interaction=interaction,
             owner_ids=owner_ids,
+            access_names=access_names,
         )
     else:
         _add_rules_tab(container, lobby=lobby, meta=meta, emoji=emoji, text=text)

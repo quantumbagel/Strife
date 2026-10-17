@@ -1420,6 +1420,99 @@ async def test_private_lobby_autocomplete_requests_preapprovals_and_blacklist(
     assert str(harness.carol.id) in _choice_values(blocked)
 
 
+def _extra_members(harness: BotHarness, names: list[str]) -> list[FakeUser]:
+    users: list[FakeUser] = []
+    for name in names:
+        user_id = harness.discord.ids.next()
+        harness.discord.add_user(user_id, name)
+        harness.discord.add_member(harness.guild_id, user_id)
+        users.append(FakeUser(harness, user_id, name, harness.guild_id))
+    return users
+
+
+@pytest.mark.timeout(120)
+async def test_access_menus_stay_within_discord_option_limit(
+    harness: BotHarness,
+) -> None:
+    blocked = _extra_members(
+        harness, [f"bl{i:02d}" for i in range(25)] + ["ZzBlacklistTarget"]
+    )
+    approved = _extra_members(
+        harness, [f"pa{i:02d}" for i in range(25)] + ["ZzPreapproveTarget"]
+    )
+    lobby = await create_lobby(harness, harness.alice, private=True)
+    for user in blocked:
+        await harness.alice.slash(
+            "strife",
+            subcommand="lobby blacklist-add",
+            user=user,
+            channel=harness.games_channel_id,
+        )
+    for user in approved:
+        await harness.alice.slash(
+            "strife",
+            subcommand="lobby preapprove",
+            user=user,
+            channel=harness.games_channel_id,
+        )
+
+    first = await harness.alice.autocomplete(
+        "strife",
+        focused="user",
+        subcommand="lobby blacklist-remove",
+        user=blocked[0].name,
+    )
+    assert str(blocked[0].id) in _choice_values(first)
+    last = await harness.alice.autocomplete(
+        "strife",
+        focused="user",
+        subcommand="lobby blacklist-remove",
+        user="ZzBlacklistTarget",
+    )
+    assert str(blocked[-1].id) in _choice_values(last)
+    last_pre = await harness.alice.autocomplete(
+        "strife",
+        focused="user",
+        subcommand="lobby revoke-approval",
+        user="ZzPreapproveTarget",
+    )
+    assert str(approved[-1].id) in _choice_values(last_pre)
+
+    view = await open_settings(harness.alice, lobby)
+    access = await open_settings_tab(harness.alice, view, "access")
+    for source in ("remove_blacklist", "revoke_approval"):
+        menu = _select(access, source)
+        assert len(menu.options) <= 25
+
+
+async def test_access_tab_lists_display_names(harness: BotHarness) -> None:
+    blocked, approved = _extra_members(harness, ["BlockedBea", "PreapprovedPat"])
+    lobby = await create_lobby(harness, harness.alice, private=True)
+    await harness.alice.slash(
+        "strife",
+        subcommand="lobby blacklist-add",
+        user=blocked,
+        channel=harness.games_channel_id,
+    )
+    await harness.alice.slash(
+        "strife",
+        subcommand="lobby preapprove",
+        user=approved,
+        channel=harness.games_channel_id,
+    )
+    view = await open_settings(harness.alice, lobby)
+    access = await open_settings_tab(harness.alice, view, "access")
+    blob = text(access)
+    assert harness.shows(blob, "lobby.blacklisted_label", blacklist=blocked.name)
+    assert harness.shows(blob, "lobby.preapprove_summary", names=approved.name)
+    assert (blocked.name, str(blocked.id)) in _select(
+        access, "remove_blacklist"
+    ).options
+    assert (approved.name, str(approved.id)) in _select(
+        access, "revoke_approval"
+    ).options
+
+
 async def test_replay_autocomplete_after_completed_match(harness: BotHarness) -> None:
     lobby = await create_lobby(harness, harness.alice)
     lobby = await join_lobby(harness, lobby, harness.bob)

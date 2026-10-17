@@ -12,6 +12,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
+    assert_released,
     create_lobby,
     join_lobby,
     open_settings,
@@ -864,6 +865,27 @@ async def test_settings_option_change_syncs_public_card_for_other_viewer(
     assert default_value == "random"
 
 
+async def test_leaving_the_guild_releases_the_lobby_seat(harness: BotHarness) -> None:
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
+    other = await harness.add_guild("Elsewhere", users=[harness.alice])
+    harness.discord.member_leave(harness.guild_id, harness.alice.id)
+    await assert_released(harness, harness.alice)
+    lobby = refresh_message(harness, lobby)
+    assert not shows_user(lobby, harness.alice)
+    assert shows_user(lobby, harness.bob)
+    await harness.alice.slash(
+        "play", game="connect_four", channel=other.games_channel_id
+    )
+    elsewhere = find_lobby(harness, channel_id=other.games_channel_id)
+    assert shows_user(elsewhere, harness.alice)
+    closed = await harness.bob.slash(
+        "strife", subcommand="lobby end", channel=harness.games_channel_id
+    )
+    assert harness.shows(closed.text(), "lobby.closed")
+    await assert_released(harness, harness.bob)
+
+
 async def test_member_left_guild_cannot_join(harness: BotHarness) -> None:
     lobby = await create_lobby(harness, harness.alice)
     join_id = custom_id_for(lobby, "join")
@@ -1095,3 +1117,46 @@ async def test_message_deleted_while_starting_does_not_cancel_launch(
         "play", game="connect_four", channel=harness.games_channel_id
     )
     assert harness.shows(busy.text(), "errors.already_in_session")
+
+
+def _extra_members(harness: BotHarness, names: list[str]) -> list[FakeUser]:
+    users: list[FakeUser] = []
+    for name in names:
+        user_id = harness.discord.ids.next()
+        harness.discord.add_user(user_id, name)
+        harness.discord.add_member(harness.guild_id, user_id)
+        users.append(FakeUser(harness, user_id, name, harness.guild_id))
+    return users
+
+
+@pytest.mark.timeout(120)
+async def test_join_request_menus_list_every_requester(harness: BotHarness) -> None:
+    requesters = _extra_members(
+        harness, [f"rq{i:02d}" for i in range(25)] + ["ZzPendingTarget"]
+    )
+    lobby = await create_lobby(harness, harness.alice, private=True)
+    for user in requesters:
+        await user.click(refresh_message(harness, lobby), source="join")
+    lobby = refresh_message(harness, lobby)
+    assert harness.shows(text(lobby), "lobby.join_requests_title", count=26)
+    approve_menus = [sel for sel in selects(lobby) if sel.source == "approve"]
+    deny_menus = [sel for sel in selects(lobby) if sel.source == "deny"]
+    assert approve_menus and deny_menus
+    for menu in approve_menus + deny_menus:
+        assert len(menu.options) <= 25
+    wanted = {str(user.id) for user in requesters}
+    assert {value for menu in approve_menus for _, value in menu.options} == wanted
+    assert {value for menu in deny_menus for _, value in menu.options} == wanted
+    assert any(
+        value == str(requesters[-1].id) for _, value in approve_menus[0].options
+    )
+
+    oldest = requesters[0]
+    page = next(
+        menu
+        for menu in approve_menus
+        if any(value == str(oldest.id) for _, value in menu.options)
+    )
+    await harness.alice.select(lobby, [str(oldest.id)], custom_id=page.custom_id)
+    lobby = refresh_message(harness, lobby)
+    assert shows_user(lobby, oldest)

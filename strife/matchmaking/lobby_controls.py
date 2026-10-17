@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import discord
 
+from strife.commands.autocomplete import user_name_pairs
 from strife.engine.metadata import OptionType
 from strife.matchmaking.lobby import Lobby, LobbyGone
 from strife.matchmaking.settings_view import build_settings_view, normalize_settings_tab
@@ -26,6 +27,25 @@ class LobbyControlsMixin:
         if tab == "rules" and not meta.settings:
             tab = "general"
         readonly = interaction.user.id != lobby.creator_id
+        access_names: dict[int, str] | None = None
+        if tab == "access":
+            seated_ids = {
+                member.user_id
+                for member in lobby.members
+                if member.user_id is not None
+            }
+            wanted: list[int] = []
+            seen: set[int] = set()
+            for uid in (*lobby.blacklist, *lobby.approved):
+                if uid in seated_ids or uid in seen:
+                    continue
+                seen.add(uid)
+                wanted.append(uid)
+            if wanted:
+                pairs = await user_name_pairs(
+                    interaction, wanted, self.text, guild_id=lobby.guild_id
+                )
+                access_names = dict(pairs)
         try:
             view = build_settings_view(
                 lobby,
@@ -36,6 +56,7 @@ class LobbyControlsMixin:
                 tab=tab,
                 readonly=readonly,
                 owner_ids=self.owner_ids(),
+                access_names=access_names,
             )
             compiled = self.compiler.compile(
                 view, resource_id=lobby.thread_id, prefix=P.LOBBY_SETTINGS

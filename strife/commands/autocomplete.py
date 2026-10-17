@@ -231,8 +231,10 @@ async def user_name_pairs(
     Members aren't cached (``MemberCacheFlags.none()``), so fall back to the
     user cache, then a bounded fetch, then a generic label with the id.
     ``guild_id`` names the lobby's server when it differs from the interaction's.
+    Every id is resolved: callers already keep the shown choices to 25 after
+    the typed name is matched, so someone past the first page can still be found.
     """
-    ids = list(user_ids)[:25]
+    ids = list(user_ids)
     guild = interaction.guild
     if guild_id is not None and (guild is None or guild.id != guild_id):
         guild = interaction.client.get_guild(guild_id) or guild
