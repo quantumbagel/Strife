@@ -751,9 +751,11 @@ class Coup(Game):
                             self.hands[actor] = keep_cards
                             self.deck.extend(returned)
                             self.rng.shuffle(self.deck)
-                        self.history.append(
-                            f"{self._role_emoji(ctx, 'ambassador')} {self.players[actor].mention} exchanged cards with the deck."
-                        )
+                        # The timeout line already says the original cards were kept.
+                        if keep_move.interrupt is not Interrupt.TIMEOUT:
+                            self.history.append(
+                                f"{self._role_emoji(ctx, 'ambassador')} {self.players[actor].mention} exchanged cards with the deck."
+                            )
 
                         await ctx.record_event(
                             "exchange_resolve",
@@ -855,7 +857,8 @@ class Coup(Game):
         if move.interrupt is Interrupt.FORFEIT:
             return
 
-        if move.interrupt is Interrupt.TIMEOUT:
+        timed_out = move.interrupt is Interrupt.TIMEOUT
+        if timed_out:
             # Timeout: auto-reveal the first card
             lost_card = cards[0]
             self.history.append(
@@ -879,9 +882,10 @@ class Coup(Game):
             lost_card = self.hands[seat].pop()
             self.revealed[seat].append(lost_card)
 
-        self.history.append(
-            f"{ctx.emoji.get('error', base=True)} {self.players[seat].mention} revealed **{lost_card.title()}**."
-        )
+        if not timed_out:
+            self.history.append(
+                f"{ctx.emoji.get('error', base=True)} {self.players[seat].mention} revealed **{lost_card.title()}**."
+            )
 
         if not self.hands[seat]:
             self.alive.discard(seat)

@@ -583,3 +583,107 @@ async def test_forfeit_of_the_last_player_returns_an_outcome() -> None:
     outcome = await game.play(ctx)
     assert set(outcome.results) == {0, 1}
     assert set(outcome.results.values()) <= {Result.WIN, Result.LOSS}
+
+
+def _fast_coup(boot):
+    return boot(
+        defaults={
+            "turn_timeout_seconds": 2,
+            "turn_warning_seconds": 1,
+            "play_hang_seconds": 30,
+        },
+        games={"coup": {"turn_timeout_seconds": 2}},
+    )
+
+
+def _history(move: dict) -> list:
+    return list(_log_args(move).get("history") or [])
+
+
+@pytest.mark.timeout(60)
+async def test_exchange_timeout_logs_a_single_line(boot) -> None:
+    """Timing out an exchange keeps the hand and does not also say it happened."""
+    harness = await _fast_coup(boot)
+    users = _users(harness, 2)
+    thread = await start_match(
+        harness, "coup", creator=harness.alice, joiners=[harness.bob]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    deal = _log_args(await _move(harness, match_id, "deal"))
+    board = await wait_source(harness, thread.id, "submit_action")
+    actor = _actor(harness, thread.id, users)
+    seats = await harness.player_seats(match_id)
+    actor_seat = seats[actor.id]
+    original = list(_by_seat(deal["hands"])[actor_seat])
+    deck_size = len(deal["deck"])
+    await submit_coup_action(actor, board, "exchange")
+    board = await wait_source(harness, thread.id, "challenge", "exchange_open")
+    if has_source(board, "challenge"):
+        await pass_window(users, board, actor)
+
+    async def _resolved() -> bool:
+        return any(
+            item["source"] == "exchange_resolve"
+            for item in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(_resolved, timeout=15, message="exchange did not time out")
+    kept = list(_log_args(await _move(harness, match_id, "exchange_resolve")).get("keep") or [])
+    assert kept == original
+    resolved = _log_args(await _move(harness, match_id, "action_resolve"))
+    assert len(resolved["deck"]) == deck_size
+    assert len(_history(await _move(harness, match_id, "action_resolve"))) == 1
+
+
+@pytest.mark.timeout(90)
+async def test_lose_influence_timeout_logs_a_single_reveal(boot) -> None:
+    """A timed-out reveal moves one card and records that once."""
+    harness = await _fast_coup(boot)
+    users = _users(harness, 2)
+    thread = await start_match(
+        harness, "coup", creator=harness.alice, joiners=[harness.bob]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    for _turn in range(12):
+        board = await wait_source(harness, thread.id, "submit_action")
+        actor = _actor(harness, thread.id, users)
+        if live_game(harness, thread.id).coins[seats[actor.id]] >= 7:
+            break
+        await submit_coup_action(actor, board, "tax")
+        board = await wait_source(harness, thread.id, "challenge", "submit_action")
+        if has_source(board, "challenge"):
+            await pass_window(users, board, actor)
+    else:
+        raise AssertionError("never reached 7 coins")
+    logged = [
+        item
+        for item in await harness.moves(match_id)
+        if item["source"] == "action_resolve"
+    ]
+    before = len(_history(logged[-1])) if logged else 0
+    resolves_before = len(logged)
+    board = await wait_source(harness, thread.id, "submit_action")
+    actor = _actor(harness, thread.id, users)
+    target = next(user for user in users if user.id != actor.id)
+    await submit_coup_action(actor, board, "coup", target_seat=seats[target.id])
+
+    async def _resolved() -> bool:
+        rows = await harness.moves(match_id)
+        return (
+            sum(1 for item in rows if item["source"] == "action_resolve")
+            > resolves_before
+            and any(item["source"] == "lose_influence_resolve" for item in rows)
+        )
+
+    await harness.wait_for(_resolved, timeout=15, message="reveal did not time out")
+    resolved = _log_args(await _move(harness, match_id, "action_resolve"))
+    assert len(_history(await _move(harness, match_id, "action_resolve"))) == before + 2
+    hands = _by_seat(resolved["hands"])
+    revealed = _by_seat(resolved["revealed"])
+    assert len(hands[seats[target.id]]) == 1
+    assert len(revealed[seats[target.id]]) == 1
