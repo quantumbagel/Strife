@@ -725,7 +725,7 @@ async def test_rematch_votes_blacklist_and_ineligible(fast: BotHarness) -> None:
     assert harness.shows(
         settings_blob,
         "lobby.blacklisted_label",
-        blacklist=f"User ID: {harness.carol.id}",
+        blacklist=harness.carol.name,
     ), settings_blob
 
 

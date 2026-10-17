@@ -1485,6 +1485,34 @@ async def test_access_menus_stay_within_discord_option_limit(
         assert len(menu.options) <= 25
 
 
+async def test_access_tab_lists_display_names(harness: BotHarness) -> None:
+    blocked, approved = _extra_members(harness, ["BlockedBea", "PreapprovedPat"])
+    lobby = await create_lobby(harness, harness.alice, private=True)
+    await harness.alice.slash(
+        "strife",
+        subcommand="lobby blacklist-add",
+        user=blocked,
+        channel=harness.games_channel_id,
+    )
+    await harness.alice.slash(
+        "strife",
+        subcommand="lobby preapprove",
+        user=approved,
+        channel=harness.games_channel_id,
+    )
+    view = await open_settings(harness.alice, lobby)
+    access = await open_settings_tab(harness.alice, view, "access")
+    blob = text(access)
+    assert harness.shows(blob, "lobby.blacklisted_label", blacklist=blocked.name)
+    assert harness.shows(blob, "lobby.preapprove_summary", names=approved.name)
+    assert (blocked.name, str(blocked.id)) in _select(
+        access, "remove_blacklist"
+    ).options
+    assert (approved.name, str(approved.id)) in _select(
+        access, "revoke_approval"
+    ).options
+
+
 async def test_replay_autocomplete_after_completed_match(harness: BotHarness) -> None:
     lobby = await create_lobby(harness, harness.alice)
     lobby = await join_lobby(harness, lobby, harness.bob)

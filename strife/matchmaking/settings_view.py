@@ -265,6 +265,7 @@ def _add_access_tab(
     text: TextConfig,
     interaction: discord.Interaction | None,
     owner_ids: frozenset[int] = frozenset(),
+    access_names: dict[int, str] | None = None,
 ) -> None:
     settings_tab_payload = {"settings_tab": "access"}
 
@@ -338,12 +339,21 @@ def _add_access_tab(
             for member in lobby.members
             if member.user_id is not None
         }
+        known_names = access_names or {}
 
         def get_member_name(uid: int) -> str:
             if uid in seated_names:
                 return seated_names[uid]
+            if uid in known_names:
+                return known_names[uid]
             member = guild.get_member(uid)
-            return member.display_name if member else f"User ID: {uid}"
+            if member is not None:
+                return member.display_name
+            client = getattr(interaction, "client", None)
+            user = client.get_user(uid) if client is not None else None
+            if user is not None:
+                return user.display_name
+            return text.get("autocomplete.unknown_user_label", user_id=uid)
 
         if lobby.private:
             summary = text.get(
@@ -693,6 +703,7 @@ def build_settings_view(
     tab: str = "general",
     readonly: bool = False,
     owner_ids: frozenset[int] = frozenset(),
+    access_names: dict[int, str] | None = None,
 ) -> LayoutView:
     active_tab = normalize_settings_tab(tab)
     if active_tab == "rules" and not meta.settings:
@@ -726,6 +737,7 @@ def build_settings_view(
             text=text,
             interaction=interaction,
             owner_ids=owner_ids,
+            access_names=access_names,
         )
     else:
         _add_rules_tab(container, lobby=lobby, meta=meta, emoji=emoji, text=text)
