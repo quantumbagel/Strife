@@ -426,7 +426,17 @@ class Chess(TurnBasedGame):
         return super().forfeit_end_outcome(forfeiter_seat, reason=reason)
 
     def _outcome(self) -> GameOutcome | None:
-        result = self.board.outcome(claim_draw=True)
+        # claim_draw treats a draw as already available when the next legal
+        # move would create it, which takes a mate and ends a repetition one
+        # ply early. Automatic draws are the ones that already hold: checkmate
+        # and the library's other endings, then fifty moves and threefold once
+        # the position itself has reached them. Seventy-five and fivefold stay
+        # ahead of those, since outcome() reports them first.
+        result = self.board.outcome(claim_draw=False)
+        if result is None and self.board.is_fifty_moves():
+            result = chess.Outcome(chess.Termination.FIFTY_MOVES, None)
+        elif result is None and self.board.is_repetition(3):
+            result = chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
         if result is None:
             return None
 
