@@ -211,7 +211,7 @@ Test with `python scripts/run_game.py <key> --replay`.
 
 ## Bots
 
-`async def bot_move(self, request: BotRequest) -> Move` — use `request.seat`, `request.difficulty`, `request.sources` (resolved allowed move sources, a frozenset that may be empty), `request.form` (field source → legal values), and `request.form_fields` (`FormSpec` with cardinality and default). Same `source` strings as your buttons. Form-select games: return one submit move with `args[field]`; the host fills omitted defaults like a human submit. Return a `kind` GAME move, never a system source. The host caps the call at 10s and validates the returned move against the request. A crash or invalid move is a system timeout for that turn, not a match end.
+`async def bot_move(self, request: BotRequest) -> Move` — use `request.seat`, `request.difficulty`, `request.sources` (resolved allowed move sources, a frozenset that may be empty), `request.form` (field source → legal values), and `request.form_fields` (`FormSpec` with cardinality and default). Same `source` strings as your buttons. Form-select games: return one submit move with `args[field]`; the host fills omitted defaults like a human submit. Return a `kind` GAME move, never a system source. The host caps the call at 10s and validates the returned move against the request. A crash or invalid move is a system timeout for that turn, not a match end. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
 
 `self.rng` is **rules-only** and seeded from the match seed (replays stay deterministic). Bot heuristics use `self.bot_rng` (unseeded). The live host uses its own RNG for “which bot acts” in `until="any"` windows — never `self.rng`.
 

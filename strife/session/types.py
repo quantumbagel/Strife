@@ -15,6 +15,10 @@ log = get_logger("session")
 
 BOT_MOVE_TIMEOUT_SECONDS = 10.0
 QUERY_TIMEOUT_SECONDS = 5.0
+# A full liar's dice table can spend about 70 host timeouts finishing when
+# every bot fails. Past this, nobody is making a move; stop before the log
+# outruns the writer. Slower runs still end through the hang watchdog.
+BOT_TIMEOUT_RUN_LIMIT = 128
 
 
 def guard_bot_move(game: Game) -> None:

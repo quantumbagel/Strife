@@ -59,7 +59,7 @@ A loaded game with no row is enabled with the `defaults` tuning (boot logs that 
 |-------|--------|
 | `enabled` | Catalog, `/play`, new lobbies |
 | `turn_timeout_*` | Copied onto the session |
-| `play_hang_seconds` | Cancel `play()` if it stops talking to the host (default 45) |
+| `play_hang_seconds` | Cancel `play()` if the host sees no real progress for this long (default 45). Silence and a run of failed bot moves both count |
 | `settings_overrides` | Operator defaults over metadata |
 
 ## What games can call
@@ -99,7 +99,7 @@ Replay builds a fresh game with the stored seed and re-runs `play()` against the
 
 Seat events (removals, bot takeovers) are applied by the engine at the position of their log row — when `play()` next calls `request_input` / `request_inputs` / `record_event`, or before the move that follows them is returned. `remove_player` is called by the engine exactly once; games must not call it. `ctx.is_bot(seat)` is the game’s view of that seat (updated at those sync points).
 
-Timeouts, forfeits, persist, rematch, and thread lock stay in the session. `timeout_consequence=AUTO_PASS` is valid if at least one seat’s resolved sources include `"pass"`; seats without it get a system `timeout`. A bot that crashes or returns an invalid move gets a system timeout for that turn.
+Timeouts, forfeits, persist, rematch, and thread lock stay in the session. `timeout_consequence=AUTO_PASS` is valid if at least one seat’s resolved sources include `"pass"`; seats without it get a system `timeout`. A bot that crashes or returns an invalid move gets a system timeout for that turn. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
 
 ## Restarts
 
@@ -122,7 +122,7 @@ Cards come from `GameMetadata` only. The class is constructed when a lobby start
 
 Stale sessions disable the components and report `common.game_ended`.
 
-Lobby start: `registry.create` → public thread `{Game} (#{code})` → header + board → `game.play(ctx)`. Exceptions in `play` abandon that match. Caps: `bot_move` 10s, `handle_query` 5s, `final_view` 5s, `run_replay` 15s. If `play()` yields but never touches `GameContext` for `play_hang_seconds`, the session is cancelled.
+Lobby start: `registry.create` → public thread `{Game} (#{code})` → header + board → `game.play(ctx)`. Exceptions in `play` abandon that match. Caps: `bot_move` 10s, `handle_query` 5s, `final_view` 5s, `run_replay` 15s. If `play()` yields but never touches `GameContext` for `play_hang_seconds`, the session is cancelled. A run of failed bot moves does not refresh that clock.
 
 A tight CPU loop (no await) still freezes the process. `run_cpu` offloads to a thread pool so the event loop can breathe; pure Python still holds the GIL unless the work releases it (native libs, rendering, I/O). A native crash kills the process; Docker restarts it and live matches resume from the stored log.
 
