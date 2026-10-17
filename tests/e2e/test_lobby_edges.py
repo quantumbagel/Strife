@@ -12,6 +12,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
+    assert_released,
     create_lobby,
     join_lobby,
     open_settings,
@@ -862,6 +863,27 @@ async def test_settings_option_change_syncs_public_card_for_other_viewer(
                 default_value = str(option.get("value") or "")
                 break
     assert default_value == "random"
+
+
+async def test_leaving_the_guild_releases_the_lobby_seat(harness: BotHarness) -> None:
+    lobby = await create_lobby(harness, harness.alice)
+    lobby = await join_lobby(harness, lobby, harness.bob)
+    other = await harness.add_guild("Elsewhere", users=[harness.alice])
+    harness.discord.member_leave(harness.guild_id, harness.alice.id)
+    await assert_released(harness, harness.alice)
+    lobby = refresh_message(harness, lobby)
+    assert not shows_user(lobby, harness.alice)
+    assert shows_user(lobby, harness.bob)
+    await harness.alice.slash(
+        "play", game="connect_four", channel=other.games_channel_id
+    )
+    elsewhere = find_lobby(harness, channel_id=other.games_channel_id)
+    assert shows_user(elsewhere, harness.alice)
+    closed = await harness.bob.slash(
+        "strife", subcommand="lobby end", channel=harness.games_channel_id
+    )
+    assert harness.shows(closed.text(), "lobby.closed")
+    await assert_released(harness, harness.bob)
 
 
 async def test_member_left_guild_cannot_join(harness: BotHarness) -> None:

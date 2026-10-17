@@ -43,6 +43,7 @@ from strife.replay.service import ReplayService
 from strife.routing.cache import InMemoryPayloadCache
 from strife.routing.custom_id import CustomIdEncoder
 from strife.routing.router import InteractionRouter
+from strife.session.errors import SessionError
 from strife.session.resume import resume_live_matches
 from strife.settings import Settings
 
@@ -403,6 +404,30 @@ class StrifeBot(commands.AutoShardedBot):
         await self._cancel_live_sessions_for_deleted_channel(payload.thread_id)
         if self.lobby:
             await self.lobby.handle_channel_deleted(payload.thread_id)
+
+    async def on_raw_member_remove(self, payload: discord.RawMemberRemoveEvent) -> None:
+        # MemberCacheFlags.none() means the member is not cached, so
+        # on_member_remove never fires. The raw event still does.
+        await self._release_departed_member(payload.guild_id, payload.user.id)
+
+    async def _release_departed_member(self, guild_id: int, user_id: int) -> None:
+        """Free a player who left the guild: leave their lobby, or forfeit a live seat."""
+        sessions = self.sessions
+        if sessions is None:
+            return
+        loc = sessions.location_of(user_id)
+        if loc is None or loc.guild_id != guild_id:
+            return
+        if loc.kind == "game":
+            if self.lifecycle is None:
+                return
+            try:
+                await self.lifecycle.forfeit(loc.thread_id, user_id)
+            except (SessionError, PermissionError):
+                return
+            return
+        if self.lobby is not None:
+            await self.lobby.release_departed_member(user_id)
 
     async def _cancel_live_sessions_for_deleted_channel(self, channel_id: int) -> None:
         sessions = self.sessions

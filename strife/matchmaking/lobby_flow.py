@@ -1223,6 +1223,33 @@ class LobbyFlowMixin:
             if lobby.surface:
                 await lobby.surface.delete()
 
+    async def release_departed_member(self, user_id: int) -> None:
+        """Unseat someone who left the guild, the same way Leave does.
+
+        A launch already snapshotted the roster; that match forfeits them
+        once they are seated in the game. A pending join request is left
+        alone so the creator's approve still sees that they are gone.
+        """
+        lobby = self.lobby_of_user(user_id)
+        if lobby is None:
+            return
+        async with lobby.lock:
+            if (
+                self.registries.get_lobby(lobby.thread_id) is not lobby
+                or lobby.launching
+            ):
+                return
+            if not await self._eject_member(lobby, user_id):
+                return
+            if user_id == lobby.creator_id and lobby.members:
+                lobby.creator_id = lobby.members[0].user_id
+            if not lobby.members:
+                await self._discard_lobby(lobby)
+                if lobby.surface:
+                    await lobby.surface.delete()
+                return
+        await self._refresh_card_quietly(lobby)
+
     async def handle_channel_deleted(self, channel_id: int) -> None:
         """Close lobbies whose channel (or thread) was deleted so members aren't stuck."""
         lobbies = [

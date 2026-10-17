@@ -11,6 +11,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
+    assert_released,
     click_tile,
     is_finished_status,
     play_until_finished,
@@ -544,6 +545,28 @@ async def test_timeout_removal_leaves_match_running(boot) -> None:
         "play", game="tictactoe", channel=harness.games_channel_id
     )
     _find_source(harness.discord.messages_in(harness.games_channel_id), "join")
+
+
+async def test_leaving_the_guild_forfeits_the_live_seat(harness: BotHarness) -> None:
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.carol, joiners=[harness.dave]
+    )
+
+    async def _live() -> bool:
+        row = await harness.match_row(thread_id=thread.id)
+        return bool(row and row["status"] == "live" and row["board_message_id"])
+
+    await harness.wait_for(_live, timeout=20.0, message="match did not go live")
+    harness.discord.member_leave(harness.guild_id, harness.dave.id)
+    await assert_released(harness, harness.dave)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    finished = await harness.wait_status(row, "abandoned")
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.dave.id] == "loss"
+    assert results[harness.carol.id] == "win"
+    await assert_released(harness, harness.carol)
+    assert harness.shows(all_public_text(harness, thread.id), "lobby.game_finished")
 
 
 async def test_forfeit_two_player_opponent_wins_and_stats(fast: BotHarness) -> None:
