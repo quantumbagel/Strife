@@ -32,6 +32,7 @@ from strife.presentation.style import (
 
 class Coup(Game):
     ROLES: ClassVar[list[str]] = ["duke", "assassin", "captain", "ambassador", "contessa"]
+    TREASURY: ClassVar[int] = 50
 
     def __init__(self, players: list[Player], settings: Mapping[str, Any], rng):
         super().__init__(players, settings, rng)
@@ -65,6 +66,9 @@ class Coup(Game):
         self.current_loser: int | None = None
         self.exchange_options: dict[int, list[str]] = {}
         self._notice: str | None = None
+        # Seats knocked out by revealing their last card. A steal still pays
+        # them. A forfeit returns coins to the treasury and must not.
+        self._out_by_influence: set[int] = set()
 
     def active_seats(self) -> set[int]:
         return set(self.alive)
@@ -162,38 +166,24 @@ class Coup(Game):
         return "Anyone except the actor can Challenge or Pass."
 
     def _pick_challenge(self, moves: dict[int, Move]) -> tuple[int | None, Move | None]:
-        human = None
-        bot = None
-        # Lowest seat wins a tie, independent of the order the answers arrived in.
+        # Lowest seat wins a tie, whether or not that seat is a bot.
         for seat, move in sorted(moves.items()):
             if move.interrupt is not None:
                 continue
-            if move.source != "challenge":
-                continue
-            if self.players[seat].is_bot:
-                if bot is None:
-                    bot = (seat, move)
-            elif human is None:
-                human = (seat, move)
-        return human or bot or (None, None)
+            if move.source == "challenge":
+                return seat, move
+        return None, None
 
     def _pick_block(
         self, moves: dict[int, Move], action_type: str
     ) -> tuple[int | None, Move | None]:
         valid = self._valid_block_sources(action_type)
-        human = None
-        bot = None
         for seat, move in sorted(moves.items()):
             if move.interrupt is not None:
                 continue
-            if move.source not in valid:
-                continue
-            if self.players[seat].is_bot:
-                if bot is None:
-                    bot = (seat, move)
-            elif human is None:
-                human = (seat, move)
-        return human or bot or (None, None)
+            if move.source in valid:
+                return seat, move
+        return None, None
 
     def _valid_block_sources(self, action_type: str) -> set[str]:
         return {
@@ -202,12 +192,25 @@ class Coup(Game):
             "steal": {"block_captain", "block_ambassador"},
         }.get(action_type, set())
 
+    def _held_claim(self, seat: int, card: str) -> bool:
+        return card in self.hands.get(seat, [])
+
+    def _coins_in_treasury(self) -> int:
+        return max(0, self.TREASURY - sum(self.coins.values()))
+
+    def _draw_coins(self, actor: int, amount: int) -> int:
+        paid = min(amount, self._coins_in_treasury())
+        self.coins[actor] += paid
+        return paid
+
     async def _resolve_action_challenge(
         self,
         ctx: GameContext,
         actor: int,
         challenger_seat: int,
         challenge_card: str,
+        *,
+        held: bool,
     ) -> bool:
         """Resolve a challenge to an action claim. Returns True if the action failed."""
         await ctx.record_event(
@@ -219,15 +222,19 @@ class Coup(Game):
             },
         )
 
-        if challenge_card in self.hands[actor]:
+        if held:
             self.history.append(
                 f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} proved **{challenge_card.title()}**."
             )
-            self.hands[actor].remove(challenge_card)
-            self.deck.append(challenge_card)
-            self.rng.shuffle(self.deck)
-            replacement = self.deck.pop()
-            self.hands[actor].append(replacement)
+            replacement = None
+            # Leaving during the window already moved the card into revealed.
+            # That face-up card is the proof; it is not swapped for a new one.
+            if challenge_card in self.hands.get(actor, []):
+                self.hands[actor].remove(challenge_card)
+                self.deck.append(challenge_card)
+                self.rng.shuffle(self.deck)
+                replacement = self.deck.pop()
+                self.hands[actor].append(replacement)
             await ctx.record_event(
                 "challenge_resolve",
                 {
@@ -261,6 +268,8 @@ class Coup(Game):
         blocker_seat: int,
         claim: str,
         challenger_seat: int,
+        *,
+        held: bool,
     ) -> tuple[bool, bool]:
         """Resolve a block challenge. Returns (block_succeeded, challenger_lost_influence)."""
         await ctx.record_event(
@@ -272,15 +281,17 @@ class Coup(Game):
             },
         )
 
-        if claim in self.hands[blocker_seat]:
+        if held:
             self.history.append(
                 f"{ctx.emoji.get('success', base=True)} {self.players[blocker_seat].mention} proved **{claim.title()}**."
             )
-            self.hands[blocker_seat].remove(claim)
-            self.deck.append(claim)
-            self.rng.shuffle(self.deck)
-            replacement = self.deck.pop()
-            self.hands[blocker_seat].append(replacement)
+            replacement = None
+            if claim in self.hands.get(blocker_seat, []):
+                self.hands[blocker_seat].remove(claim)
+                self.deck.append(claim)
+                self.rng.shuffle(self.deck)
+                replacement = self.deck.pop()
+                self.hands[blocker_seat].append(replacement)
             await ctx.record_event(
                 "challenge_resolve",
                 {
@@ -319,6 +330,8 @@ class Coup(Game):
         actor: int,
         challenge_card: str,
         action_type: str,
+        *,
+        held: bool,
     ) -> bool:
         """Anyone except the actor may challenge. Returns True if the action failed."""
         self.state_phase = "challenge_window"
@@ -341,7 +354,7 @@ class Coup(Game):
         challenger_seat, react_move = self._pick_challenge(react_moves)
         if react_move is not None and challenger_seat is not None:
             return await self._resolve_action_challenge(
-                ctx, actor, challenger_seat, challenge_card
+                ctx, actor, challenger_seat, challenge_card, held=held
             )
         return False
 
@@ -381,6 +394,9 @@ class Coup(Game):
         claim = block_move.source.split("block_")[1]
         self.current_blocker = blocker_seat
         self.current_block_claim = claim
+        # Taken before block_declare: that event can apply a forfeit, which
+        # has already moved this hand into revealed by the time we look again.
+        held = self._held_claim(blocker_seat, claim)
         await ctx.record_event(
             "block_declare",
             {
@@ -408,7 +424,7 @@ class Coup(Game):
         block_challenger, block_challenge_move = self._pick_challenge(challenge_moves)
         if block_challenge_move is not None and block_challenger is not None:
             blocked, _ = await self._resolve_block_challenge(
-                ctx, actor, blocker_seat, claim, block_challenger
+                ctx, actor, blocker_seat, claim, block_challenger, held=held
             )
             return blocked
         return True
@@ -455,6 +471,8 @@ class Coup(Game):
         while len(self.alive) > 1:
             actor = self.current
             if actor not in self.alive:
+                if not self.alive:
+                    break
                 self.current = self._next_player(actor)
                 continue
             if actor != last_actor:
@@ -484,6 +502,12 @@ class Coup(Game):
                         ),
                         timeout_consequence=TimeoutConsequence.SKIP,
                     )
+
+                    # The last opponent can leave while this prompt is open.
+                    # The match is already over: don't ask again or dock a coin.
+                    if len(self.alive) <= 1:
+                        action_type = "ended"
+                        break
 
                     if move.interrupt is Interrupt.FORFEIT:
                         action_type = "forfeited"
@@ -552,9 +576,10 @@ class Coup(Game):
                         continue
                     break
 
+            if len(self.alive) <= 1 or action_type == "ended":
+                break
+
             if action_type == "forfeited":
-                if len(self.alive) <= 1:
-                    break
                 self.current = self._next_player(actor)
                 continue
 
@@ -571,6 +596,19 @@ class Coup(Game):
             steal_snapshot = None
             if action_type == "steal" and target is not None:
                 steal_snapshot = self.coins[target]
+
+            challenge_card = {
+                "tax": "duke",
+                "assassinate": "assassin",
+                "steal": "captain",
+                "exchange": "ambassador",
+            }.get(action_type)
+            # Same moment as the claim. action_declare can apply a forfeit
+            # that empties the hand before the challenge window opens.
+            claim_held = (
+                challenge_card is not None
+                and self._held_claim(actor, challenge_card)
+            )
 
             await ctx.record_event(
                 "action_declare",
@@ -589,19 +627,12 @@ class Coup(Game):
                 self.coins[actor] -= 3
 
             # Challenge, then (if the action is still live) a separate block window.
-            challenge_card = {
-                "tax": "duke",
-                "assassinate": "assassin",
-                "steal": "captain",
-                "exchange": "ambassador",
-            }.get(action_type)
-
             action_blocked = False
             action_failed = False
 
             if challenge_card is not None:
                 action_failed = await self._run_challenge_window(
-                    ctx, actor, challenge_card, action_type
+                    ctx, actor, challenge_card, action_type, held=claim_held
                 )
 
             if action_failed and action_type == "assassinate" and actor in self.alive:
@@ -633,19 +664,33 @@ class Coup(Game):
             # Resolve Action Effects
             if not action_failed and not action_blocked:
                 if action_type == "income":
-                    self.coins[actor] += 1
-                    self.history.append(
-                        f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} took income."
-                    )
+                    paid = self._draw_coins(actor, 1)
+                    if paid:
+                        self.history.append(
+                            f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} took income."
+                        )
+                    else:
+                        self.history.append(
+                            f"{ctx.emoji.get('error', base=True)} {self.players[actor].mention} could not take income; the treasury is empty."
+                        )
                 elif action_type == "foreign_aid":
-                    self.coins[actor] += 2
-                    self.history.append(
-                        f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid."
-                    )
+                    paid = self._draw_coins(actor, 2)
+                    if paid == 2:
+                        self.history.append(
+                            f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid."
+                        )
+                    elif paid:
+                        self.history.append(
+                            f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid (+{paid} coins)."
+                        )
+                    else:
+                        self.history.append(
+                            f"{ctx.emoji.get('error', base=True)} {self.players[actor].mention} could not take foreign aid; the treasury is empty."
+                        )
                 elif action_type == "tax":
-                    self.coins[actor] += 3
+                    paid = self._draw_coins(actor, 3)
                     self.history.append(
-                        f"{self._role_emoji(ctx, 'duke')} {self.players[actor].mention} taxed the treasury (+3 coins)."
+                        f"{self._role_emoji(ctx, 'duke')} {self.players[actor].mention} taxed the treasury (+{paid} coins)."
                     )
                 elif (
                     action_type == "coup"
@@ -677,8 +722,11 @@ class Coup(Game):
                     if target in self.alive:
                         stolen = min(2, self.coins[target])
                         self.coins[target] -= stolen
-                    else:
+                    elif target in self._out_by_influence:
+                        # Failed block (or challenge) already zeroed their coins.
                         stolen = min(2, steal_snapshot or 0)
+                    else:
+                        stolen = 0
                     self.coins[actor] += stolen
                     target_ref = self.players[target].mention
                     self.history.append(
@@ -743,9 +791,11 @@ class Coup(Game):
                             self.hands[actor] = keep_cards
                             self.deck.extend(returned)
                             self.rng.shuffle(self.deck)
-                        self.history.append(
-                            f"{self._role_emoji(ctx, 'ambassador')} {self.players[actor].mention} exchanged cards with the deck."
-                        )
+                        # The timeout line already says the original cards were kept.
+                        if keep_move.interrupt is not Interrupt.TIMEOUT:
+                            self.history.append(
+                                f"{self._role_emoji(ctx, 'ambassador')} {self.players[actor].mention} exchanged cards with the deck."
+                            )
 
                         await ctx.record_event(
                             "exchange_resolve",
@@ -761,7 +811,16 @@ class Coup(Game):
                 break
             self.current = self._next_player(actor)
 
-        # Match over
+        # Match over. Both players can leave inside play(); nobody wins that.
+        if not self.alive:
+            return GameOutcome(
+                results={p.seat: Result.LOSS for p in self.players},
+                summary={"winner": None, "history": list(self.history)},
+                description="No one remains.",
+                player_descriptions={
+                    p.seat: "Influence eliminated." for p in self.players
+                },
+            )
         winner = next(iter(self.alive))
         winner_mention = self.players[winner].mention
         results = {
@@ -815,6 +874,7 @@ class Coup(Game):
             )
             self.alive.discard(seat)
             self.coins[seat] = 0
+            self._out_by_influence.add(seat)
             await ctx.record_event(
                 "lose_influence_resolve",
                 {
@@ -837,7 +897,8 @@ class Coup(Game):
         if move.interrupt is Interrupt.FORFEIT:
             return
 
-        if move.interrupt is Interrupt.TIMEOUT:
+        timed_out = move.interrupt is Interrupt.TIMEOUT
+        if timed_out:
             # Timeout: auto-reveal the first card
             lost_card = cards[0]
             self.history.append(
@@ -861,13 +922,15 @@ class Coup(Game):
             lost_card = self.hands[seat].pop()
             self.revealed[seat].append(lost_card)
 
-        self.history.append(
-            f"{ctx.emoji.get('error', base=True)} {self.players[seat].mention} revealed **{lost_card.title()}**."
-        )
+        if not timed_out:
+            self.history.append(
+                f"{ctx.emoji.get('error', base=True)} {self.players[seat].mention} revealed **{lost_card.title()}**."
+            )
 
         if not self.hands[seat]:
             self.alive.discard(seat)
             self.coins[seat] = 0
+            self._out_by_influence.add(seat)
 
         await ctx.record_event(
             "lose_influence_resolve",
@@ -1017,7 +1080,7 @@ class Coup(Game):
             roster_lines.append(f"-# {marker} {name} · {hand_str} · **{coins_str}**")
         add_section(container, "Players", "\n".join(roster_lines))
 
-        treasury_coins = max(0, 50 - sum(self.coins.values()))
+        treasury_coins = self._coins_in_treasury()
         add_meta(
             container,
             f"**Treasury:** {treasury_coins} coins · **Court deck:** {len(self.deck)} cards",
@@ -1328,9 +1391,16 @@ class Coup(Game):
             keep = move.args.get("keep", [])
             indices = []
             options = self.exchange_options.get(seat, [])
+            used: set[int] = set()
+            # Each copy of a role is its own index. options.index would
+            # collapse two Dukes onto the first one and drop the keep.
             for card in keep:
-                if card in options:
-                    indices.append(str(options.index(card)))
+                for idx, option in enumerate(options):
+                    if idx in used or option != card:
+                        continue
+                    indices.append(str(idx))
+                    used.add(idx)
+                    break
             return Move(
                 actor_seat=seat, source="exchange_select", args={"keep": indices}
             )

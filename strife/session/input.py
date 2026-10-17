@@ -206,6 +206,32 @@ class SessionInputMixin:
             await self.refresh_header()
         return waiting_on_others
 
+    async def attach_query_form(self, user_id: int, view: LayoutView) -> None:
+        """Register form selects from a query panel on that seat's pending submit.
+
+        The panel is not the view ``request_input`` is waiting on, but its form
+        fields still ride on the next real move (Coup exchange ``keep``).
+        """
+        fields = form_fields(view)
+        if not fields:
+            return
+        async with self.lock:
+            seat = self._seat_for_user(user_id)
+            if seat is None:
+                return
+            pending = self.pending.get(seat)
+            if (
+                pending is None
+                or pending.future.done()
+                or seat not in pending.allowed_actors
+            ):
+                return
+            allowed = pending.allowed_sources
+            for name, field in fields.items():
+                if allowed is not None and name in allowed:
+                    continue
+                pending.form[name] = field
+
     async def handle_slash_command(
         self, user_id: int, command_name: str, args: dict[str, Any]
     ) -> None:

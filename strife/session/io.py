@@ -24,6 +24,7 @@ class SessionIOMixin:
         seat = self._seat_for_user(interaction.user.id)
         if seat is not None:
             self._remember_selects(seat, view)
+        await self.attach_query_form(interaction.user.id, view)
         compiled = self.surface.compiler.compile(
             view,
             resource_id=self.surface.resource_id,
