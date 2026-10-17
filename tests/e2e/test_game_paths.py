@@ -521,7 +521,30 @@ async def test_spyfall_stale_accuse_of_forfeited_seat_is_rejected(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.timeout(90)
+_MAFIA_NIGHT = frozenset({"kill", "protect", "investigate"})
+
+
+async def _dealt_role(harness: BotHarness, match_id: int, user_id: int) -> str:
+    async def _ready() -> bool:
+        return any(
+            move["source"] == "roles_assigned" for move in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(_ready, timeout=8.0, message="roles_assigned was not logged")
+    move = next(
+        item
+        for item in await harness.moves(match_id)
+        if item["source"] == "roles_assigned"
+    )
+    raw = (move["arguments"] or {}).get("roles") or {}
+    by_seat = {int(seat): str(role) for seat, role in raw.items()}
+    seats = await harness.player_seats(match_id)
+    role = by_seat.get(seats[user_id])
+    assert role, raw
+    return role
+
+
+@pytest.mark.timeout(150)
 async def test_mafia_hard_bots_night_roles_and_skip_vote(boot) -> None:
     harness = await boot(
         defaults={
@@ -531,97 +554,113 @@ async def test_mafia_hard_bots_night_roles_and_skip_vote(boot) -> None:
         },
         games={"mafia": {"turn_timeout_seconds": 25}},
     )
-    thread = await _start_with_bots(
-        harness,
-        "mafia",
-        difficulty="hard",
-        n_bots=5,
-        settings={
-            "mafia_count": 1,
-            "enable_doctor": True,
-            "enable_detective": True,
-        },
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    bot_seats = {
-        int(p["seat_index"])
-        for p in await _player_rows(harness, match_id)
-        if p["is_bot"]
+    settings = {
+        "mafia_count": 1,
+        "enable_doctor": True,
+        "enable_detective": True,
     }
-    assert len(bot_seats) == 5
-    seats = await harness.player_seats(match_id)
-    alice_seat = seats[harness.alice.id]
-    peek_board = await wait_source(harness, thread.id, "peek", "night_act", "vote")
-    peek = await harness.alice.click(peek_board, source="peek")
-    peek_blob = peek.text().lower()
-    assert "role" in peek_blob or any(
-        token in peek_blob for token in ("mafia", "villager", "doctor", "detective")
-    )
-    if has_source(peek_board, "night_act"):
-        before = len(harness.alice.ephemerals())
-        await harness.alice.click(peek_board, source="night_act")
-        await harness.wait_for(
-            lambda: len(harness.alice.ephemerals()) > before,
-            message="night panel never opened",
+    # Hard mafia kills the detective, and the hard doctor saves themselves, so
+    # the detective is dead before the day vote. Restart until Alice can vote.
+    for _attempt in range(8):
+        thread = await _start_with_bots(
+            harness,
+            "mafia",
+            difficulty="hard",
+            n_bots=5,
+            settings=settings,
         )
-        panel = harness.alice.ephemerals()[-1]
-        for sel in selects(panel):
-            if sel.disabled or not sel.options:
-                continue
-            await harness.alice.select(
-                panel, [sel.options[0][1]], custom_id=sel.custom_id
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None
+        match_id = int(row["id"])
+        if await _dealt_role(harness, match_id, harness.alice.id) == "detective":
+            await forfeit(harness.alice, thread.id)
+            await harness.wait_status(match_id, "completed", "abandoned")
+            continue
+        bot_seats = {
+            int(p["seat_index"])
+            for p in await _player_rows(harness, match_id)
+            if p["is_bot"]
+        }
+        assert len(bot_seats) == 5
+        seats = await harness.player_seats(match_id)
+        alice_seat = seats[harness.alice.id]
+        peek_board = await wait_source(harness, thread.id, "peek", "night_act", "vote")
+        peek = await harness.alice.click(peek_board, source="peek")
+        peek_blob = peek.text().lower()
+        assert "role" in peek_blob or any(
+            token in peek_blob for token in ("mafia", "villager", "doctor", "detective")
+        )
+        if has_source(peek_board, "night_act"):
+            before = len(harness.alice.ephemerals())
+            await harness.alice.click(peek_board, source="night_act")
+            await harness.wait_for(
+                lambda before=before: len(harness.alice.ephemerals()) > before,
+                message="night panel never opened",
             )
-            break
+            panel = harness.alice.ephemerals()[-1]
+            for sel in selects(panel):
+                if sel.disabled or not sel.options:
+                    continue
+                await harness.alice.select(
+                    panel, [sel.options[0][1]], custom_id=sel.custom_id
+                )
+                break
 
-    async def _day() -> bool:
-        live = await harness.match_row(match_id=match_id)
-        if live is None or live["status"] != "live":
-            return True
-        return any(
-            s.source == "vote" and not s.disabled
-            for m in harness.thread_messages(thread.id)
-            for s in selects(m)
+        thread_id = thread.id
+
+        async def _day(thread_id: int = thread_id) -> bool:
+            return any(
+                s.source == "vote" and not s.disabled
+                for m in harness.thread_messages(thread_id)
+                for s in selects(m)
+            )
+
+        await harness.wait_for(
+            _day, timeout=20.0, message="mafia day vote never opened"
         )
-
-    await harness.wait_for(_day, timeout=20.0, message="mafia day vote never opened")
-    live = await harness.match_row(match_id=match_id)
-    if live is not None and live["status"] == "live":
         board = await wait_source(harness, thread.id, "vote")
         sel = enabled_select(board, "vote")
         assert sel is not None
         skip = next((v for _lab, v in sel.options if v == "skip"), sel.options[0][1])
         await harness.alice.select(board, [skip], source="vote")
 
-    async def _bots_acted() -> bool:
+        night_bots = frozenset(bot_seats)
+
+        async def _bots_acted(
+            match_id: int = match_id, bot_seats: frozenset[int] = night_bots
+        ) -> bool:
+            moves = await harness.moves(match_id)
+            return any(
+                m["source"] in _MAFIA_NIGHT
+                and m["kind"] == "game"
+                and m["actor_seat"] in bot_seats
+                for m in moves
+            )
+
+        await harness.wait_for(
+            _bots_acted,
+            timeout=16.0,
+            message="mafia hard bots never took a night role action",
+        )
         moves = await harness.moves(match_id)
-        return any(
-            m["source"] in {"kill", "protect", "investigate"}
+        bot_night = [
+            m
+            for m in moves
+            if m["source"] in _MAFIA_NIGHT
             and m["kind"] == "game"
             and m["actor_seat"] in bot_seats
-            for m in moves
-        )
-
-    await harness.wait_for(
-        _bots_acted,
-        timeout=16.0,
-        message="mafia hard bots never took a night role action",
-    )
-    moves = await harness.moves(match_id)
-    bot_night = [
-        m
-        for m in moves
-        if m["source"] in {"kill", "protect", "investigate"}
-        and m["kind"] == "game"
-        and m["actor_seat"] in bot_seats
-    ]
-    assert bot_night
-    assert {m["source"] for m in bot_night} & {"kill", "protect", "investigate"}
-    day_outcomes = [m for m in moves if m["source"] == "day_outcome"]
-    assert day_outcomes
-    votes = (day_outcomes[-1]["arguments"] or {}).get("votes") or {}
-    assert votes.get(str(alice_seat)) == "skip"
+        ]
+        assert bot_night
+        assert {m["source"] for m in bot_night} & _MAFIA_NIGHT
+        # Hard bots lynch the lowest alive seat. When that is Alice the rest of
+        # the table is bots, so later days finish before this read. Her ballot
+        # is on the first day, the one this test just cast.
+        day_outcomes = [m for m in moves if m["source"] == "day_outcome"]
+        assert day_outcomes
+        votes = (day_outcomes[0]["arguments"] or {}).get("votes") or {}
+        assert votes.get(str(alice_seat)) == "skip", votes
+        return
+    raise AssertionError("alice was the detective on every hard-bot deal")
 
 
 # ---------------------------------------------------------------------------
