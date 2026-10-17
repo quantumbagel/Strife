@@ -332,17 +332,27 @@ class Mafia(Game):
 
         victim = None
         if self._winner() is None:
+            # A seat that already left is gone before this phase resolves.
+            # Their locked kill or save does not happen.
             kills = [
                 seat_target
                 for seat, m in moves.items()
-                if m.interrupt is None and self.role[seat] == "mafia"
+                if (
+                    m.interrupt is None
+                    and seat in self.alive
+                    and self.role[seat] == "mafia"
+                )
                 for seat_target in [self._parse_alive_target(self._normalize_target(m))]
                 if seat_target is not None
             ]
             protects = [
                 seat_target
                 for seat, m in moves.items()
-                if m.interrupt is None and self.role[seat] == "doctor"
+                if (
+                    m.interrupt is None
+                    and seat in self.alive
+                    and self.role[seat] == "doctor"
+                )
                 for seat_target in [self._parse_alive_target(self._normalize_target(m))]
                 if seat_target is not None
             ]
@@ -399,6 +409,9 @@ class Mafia(Game):
             if move.interrupt is not None:
                 continue
             target = self._normalize_target(move)
+            # The ballot stays on the day result. It does not count once they have left.
+            if move.actor_seat not in self.alive:
+                continue
             if target == "skip":
                 continue
             seat_target = self._parse_alive_target(target)
