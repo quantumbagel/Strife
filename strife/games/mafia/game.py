@@ -13,7 +13,6 @@ from strife.engine import (
     Player,
     Result,
     SeatPrompt,
-    forfeit_outcome,
     run_cpu,
     select_value,
 )
@@ -618,20 +617,26 @@ class Mafia(Game):
     def forfeit_end_outcome(
         self, forfeiter_seat: int, reason: str = "forfeit"
     ) -> GameOutcome:
+        if len(self.alive) == 1 and forfeiter_seat in self.alive:
+            winner = "mafia" if self.role.get(forfeiter_seat) == "mafia" else "town"
+            outcome = self._finish(winner)
+            outcome.summary["reason"] = reason
+            return outcome
         self.alive.discard(forfeiter_seat)
         self.forfeited.add(forfeiter_seat)
         self.death_reason.setdefault(forfeiter_seat, "forfeit")
         winner = self._winner()
-        if winner:
-            return self._finish(winner)
-        outcome = forfeit_outcome(
-            self.players,
-            forfeiter_seat,
-            alive_seats=self.alive,
-            reason=reason,
-            must_end=True,
-        )
-        assert outcome is not None
+        undecided = winner is None
+        if undecided:
+            # Town still strictly outnumbers mafia. That side wins.
+            winner = "town"
+        outcome = self._finish(winner)
+        if undecided:
+            for player in self.players:
+                if player.seat not in self.alive:
+                    outcome.results[player.seat] = Result.LOSS
+            outcome.description = "Town won"
+        outcome.summary["reason"] = reason
         return outcome
 
     async def bot_move(self, request: BotRequest) -> Move:
