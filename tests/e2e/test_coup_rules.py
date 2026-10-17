@@ -449,3 +449,68 @@ async def test_lowest_seat_wins_a_block_tie_against_a_bot() -> None:
         ],
     )
     assert game.current_blocker == 0
+
+
+def _coin_sum(raw: dict) -> int:
+    return sum(int(value) for value in _by_seat(raw).values())
+
+
+@pytest.mark.timeout(180)
+async def test_treasury_payments_stop_at_fifty_coins(harness: BotHarness) -> None:
+    """Tax draws from the 50-coin treasury and stops once the table holds 50."""
+    users = _users(harness, 5)
+    thread = await start_match(
+        harness,
+        "coup",
+        creator=harness.alice,
+        joiners=[harness.bob, harness.carol, harness.dave, harness.eve],
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    reached_cap = False
+    paid_nothing = False
+    for _turn in range(16):
+        live = await harness.match_row(match_id=match_id)
+        if live is None or live["status"] != "live":
+            break
+        board = await wait_source(harness, thread.id, "submit_action")
+        actor = _actor(harness, thread.id, users)
+        if live_game(harness, thread.id).coins[seats[actor.id]] >= 10:
+            break
+        logged = [
+            item
+            for item in await harness.moves(match_id)
+            if item["source"] == "action_resolve"
+        ]
+        if logged:
+            before = _coin_sum(_log_args(logged[-1])["coins"])
+        else:
+            before = sum(live_game(harness, thread.id).coins.values())
+        resolves_before = len(logged)
+        await submit_coup_action(actor, board, "tax")
+        board = await wait_source(harness, thread.id, "challenge", "submit_action")
+        if has_source(board, "challenge"):
+            await pass_window(users, board, actor)
+
+        async def _resolved() -> bool:
+            rows = await harness.moves(match_id)
+            return (
+                sum(1 for item in rows if item["source"] == "action_resolve")
+                > resolves_before
+            )
+
+        await harness.wait_for(_resolved, message="tax did not resolve")
+        after = _coin_sum(
+            _log_args(await _move(harness, match_id, "action_resolve"))["coins"]
+        )
+        assert after <= 50
+        if after == 50:
+            reached_cap = True
+        if before >= 50:
+            assert after == before
+            paid_nothing = True
+            break
+    assert reached_cap
+    assert paid_nothing

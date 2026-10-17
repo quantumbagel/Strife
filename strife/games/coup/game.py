@@ -32,6 +32,7 @@ from strife.presentation.style import (
 
 class Coup(Game):
     ROLES: ClassVar[list[str]] = ["duke", "assassin", "captain", "ambassador", "contessa"]
+    TREASURY: ClassVar[int] = 50
 
     def __init__(self, players: list[Player], settings: Mapping[str, Any], rng):
         super().__init__(players, settings, rng)
@@ -153,6 +154,14 @@ class Coup(Game):
 
     def _held_claim(self, seat: int, card: str) -> bool:
         return card in self.hands.get(seat, [])
+
+    def _coins_in_treasury(self) -> int:
+        return max(0, self.TREASURY - sum(self.coins.values()))
+
+    def _draw_coins(self, actor: int, amount: int) -> int:
+        paid = min(amount, self._coins_in_treasury())
+        self.coins[actor] += paid
+        return paid
 
     async def _resolve_action_challenge(
         self,
@@ -606,19 +615,33 @@ class Coup(Game):
             # Resolve Action Effects
             if not action_failed and not action_blocked:
                 if action_type == "income":
-                    self.coins[actor] += 1
-                    self.history.append(
-                        f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} took income."
-                    )
+                    paid = self._draw_coins(actor, 1)
+                    if paid:
+                        self.history.append(
+                            f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} took income."
+                        )
+                    else:
+                        self.history.append(
+                            f"{ctx.emoji.get('error', base=True)} {self.players[actor].mention} could not take income; the treasury is empty."
+                        )
                 elif action_type == "foreign_aid":
-                    self.coins[actor] += 2
-                    self.history.append(
-                        f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid."
-                    )
+                    paid = self._draw_coins(actor, 2)
+                    if paid == 2:
+                        self.history.append(
+                            f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid."
+                        )
+                    elif paid:
+                        self.history.append(
+                            f"{ctx.emoji.get('public', base=True)} {self.players[actor].mention} took foreign aid (+{paid} coins)."
+                        )
+                    else:
+                        self.history.append(
+                            f"{ctx.emoji.get('error', base=True)} {self.players[actor].mention} could not take foreign aid; the treasury is empty."
+                        )
                 elif action_type == "tax":
-                    self.coins[actor] += 3
+                    paid = self._draw_coins(actor, 3)
                     self.history.append(
-                        f"{self._role_emoji(ctx, 'duke')} {self.players[actor].mention} taxed the treasury (+3 coins)."
+                        f"{self._role_emoji(ctx, 'duke')} {self.players[actor].mention} taxed the treasury (+{paid} coins)."
                     )
                 elif (
                     action_type == "coup"
@@ -995,7 +1018,7 @@ class Coup(Game):
             roster_lines.append(f"-# {marker} {name} · {hand_str} · **{coins_str}**")
         add_section(container, "Players", "\n".join(roster_lines))
 
-        treasury_coins = max(0, 50 - sum(self.coins.values()))
+        treasury_coins = self._coins_in_treasury()
         add_meta(
             container,
             f"**Treasury:** {treasury_coins} coins · **Court deck:** {len(self.deck)} cards",
