@@ -21,6 +21,8 @@ class SessionIOMixin:
     async def _respond_query(
         self, interaction: discord.Interaction, view: LayoutView
     ) -> None:
+        if interaction.user is not None:
+            await self.attach_query_form(interaction.user.id, view)
         compiled = self.surface.compiler.compile(
             view,
             resource_id=self.surface.resource_id,

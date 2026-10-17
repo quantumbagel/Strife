@@ -1288,9 +1288,16 @@ class Coup(Game):
             keep = move.args.get("keep", [])
             indices = []
             options = self.exchange_options.get(seat, [])
+            used: set[int] = set()
+            # Each copy of a role is its own index. options.index would
+            # collapse two Dukes onto the first one and drop the keep.
             for card in keep:
-                if card in options:
-                    indices.append(str(options.index(card)))
+                for idx, option in enumerate(options):
+                    if idx in used or option != card:
+                        continue
+                    indices.append(str(idx))
+                    used.add(idx)
+                    break
             return Move(
                 actor_seat=seat, source="exchange_select", args={"keep": indices}
             )
