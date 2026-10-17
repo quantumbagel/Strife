@@ -85,44 +85,91 @@ _VARIANT_WIN_LABELS = {
 }
 
 
+_UPPER_PIECES = frozenset("NBRQK")
+_LOWER_PIECES = frozenset("nbrqk")
+
+
+def _without_ep_suffix(text: str) -> str:
+    """Drop a trailing en-passant note (``e.p.`` / ``ep``) python-chess rejects."""
+    lowered = text.lower()
+    for suffix in (" e.p.", " e.p", " ep", "e.p.", "e.p"):
+        if lowered.endswith(suffix):
+            return text[: -len(suffix)].strip()
+    return text
+
+
+def _canonical_castling(text: str) -> str | None:
+    """``o-o`` / ``0-0`` (and queenside, with check marks) as python-chess SAN."""
+    body = text.lower().replace("0", "o")
+    suffix = ""
+    if body.endswith(("+", "#")):
+        suffix = body[-1]
+        body = body[:-1]
+    if body == "o-o":
+        return "O-O" + suffix
+    if body == "o-o-o":
+        return "O-O-O" + suffix
+    return None
+
+
+def _legal_san(board: chess.Board, text: str) -> chess.Move | None:
+    try:
+        move = board.parse_san(text)
+    except ValueError:
+        return None
+    if move in board.legal_moves:
+        return move
+    return None
+
+
+def _legal_uci(board: chess.Board, text: str) -> chess.Move | None:
+    try:
+        move = board.parse_uci(text)
+    except ValueError:
+        return None
+    if move in board.legal_moves:
+        return move
+    return None
+
+
 def parse_user_move(board: chess.Board, text: str) -> chess.Move | None:
-    text = text.strip()
+    text = _without_ep_suffix(text.strip())
     if not text:
         return None
-    # 1. Try UCI directly (case insensitive)
-    try:
-        m = board.parse_uci(text.lower())
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
 
-    # 2. Try SAN directly as is
-    try:
-        m = board.parse_san(text)
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
+    # Castling is case-insensitive. ``o-o`` is not a UCI move and not a pawn.
+    castling = _canonical_castling(text)
+    if castling is not None:
+        return _legal_san(board, castling)
 
-    # 3. Try SAN with capitalized first letter (e.g. nf3 -> Nf3, qe2 -> Qe2)
-    if len(text) > 1 and text[0].lower() in ("n", "b", "r", "q", "k"):
-        capitalized = text[0].upper() + text[1:]
-        try:
-            m = board.parse_san(capitalized)
-            if m in board.legal_moves:
-                return m
-        except ValueError:
-            pass
+    uci = _legal_uci(board, text.lower())
+    if uci is not None:
+        return uci
 
-    # 4. Try lowercase SAN (e.g., e4, d5)
-    try:
-        m = board.parse_san(text.lower())
-        if m in board.legal_moves:
-            return m
-    except ValueError:
-        pass
+    # An explicit uppercase piece is that piece. Lowercasing it would turn an
+    # illegal bishop capture (``Bxc5``) into the b-pawn capture.
+    if text[0] in _UPPER_PIECES:
+        exact = _legal_san(board, text)
+        if exact is not None:
+            return exact
+        folded = text[0] + text[1:].lower()
+        if folded != text:
+            return _legal_san(board, folded)
+        return None
 
+    # Lowercase piece letters are a convenience (``nf3``, ``bb3``). Prefer the
+    # piece when it is legal so ``bb3`` is the bishop, not the b-pawn.
+    if text[0] in _LOWER_PIECES:
+        piece = _legal_san(board, text[0].upper() + text[1:])
+        if piece is not None:
+            return piece
+
+    pawn = _legal_san(board, text)
+    if pawn is not None:
+        return pawn
+    lowered = text.lower()
+    if lowered != text:
+        return _legal_san(board, lowered)
     return None
 
 
