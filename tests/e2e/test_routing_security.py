@@ -289,3 +289,31 @@ async def test_replay_jump_modal_rechecks_owner(harness: BotHarness) -> None:
     await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "2"))
     moved = refresh_message(harness, alice_pager)
     assert _frame(harness, text(moved)) == (2, before[1])
+
+
+async def test_replay_owner_only_help(harness: BotHarness) -> None:
+    finished = await _finish_ttt(harness, harness.alice, harness.bob)
+
+    async def _button() -> bool:
+        try:
+            _replay_button(harness, int(finished["id"]))
+        except AssertionError:
+            return False
+        return True
+
+    await harness.wait_for(
+        _button, timeout=15.0, message="replay button never appeared"
+    )
+    results, opener = _replay_button(harness, int(finished["id"]))
+    assert opener.custom_id
+    opened = await harness.alice.click(results, custom_id=opener.custom_id)
+    pager = opened.view()
+    nxt = next(
+        button
+        for button in buttons(pager)
+        if button.source == "next" and button.custom_id and not button.disabled
+    )
+    denied = await harness.bob.click_custom_id(pager, nxt.custom_id)
+    blob = denied.text()
+    assert harness.shows(blob, "common.replay_owner_only"), blob
+    assert harness.shows(blob, "common_help.replay_owner_only"), blob
