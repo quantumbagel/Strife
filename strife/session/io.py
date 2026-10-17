@@ -234,7 +234,24 @@ class SessionIOMixin:
         except Exception:  # noqa: BLE001
             log.exception("Failed to update game thread header message")
 
-    async def _send_private(self, seat: int, view: LayoutView) -> None:
+    async def _followup_private(self, user_id: int, view: LayoutView) -> None:
+        """Hand a failed DM back on that player's latest interaction, privately."""
+        interaction = self._last_interaction.get(user_id)
+        if interaction is None:
+            return
+        compiled = self.surface.compiler.compile(
+            view,
+            resource_id=self.surface.resource_id,
+            prefix=self.surface.prefix,
+        )
+        try:
+            await interaction.followup.send(view=compiled, ephemeral=True)
+        except discord.HTTPException:
+            log.warning("Failed to follow up private info for user %s", user_id)
+
+    async def _send_private(
+        self, seat: int, view: LayoutView, *, announce_failure: bool = True
+    ) -> None:
         player = self.players[seat]
         # A taken-over seat keeps its user id, but that person has left the match.
         if player.user_id is None or player.is_bot or self._bot is None:
@@ -250,10 +267,14 @@ class SessionIOMixin:
                 player.user_id
             )
             dm = user.dm_channel or await user.create_dm()
-            await compiled_surface.send(dm, view)
+            message = await compiled_surface.send(dm, view)
+            known = self._private_messages.setdefault(player.user_id, set())
+            known.add(int(message.id))
+            self._latest_private_message[player.user_id] = int(message.id)
         except discord.HTTPException:
             log.warning("Failed to DM player %s (seat %s)", player.display_name, seat)
-            if player.user_id in self._dm_failure_notified:
+            await self._followup_private(player.user_id, view)
+            if not announce_failure or player.user_id in self._dm_failure_notified:
                 return
             self._dm_failure_notified.add(player.user_id)
             thread = await self._game_thread()

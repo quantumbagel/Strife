@@ -191,7 +191,7 @@ Games type against the protocol. They never construct a host.
 | `await ctx.update(view)` | Refresh the board |
 | `await ctx.request_input(...)` | One actor |
 | `await ctx.request_inputs(...)` | Simultaneous / first-to-act. `until="any"` returns `{}` if its window times out with nobody acting (no seat is penalized) |
-| `await ctx.send_private(seat, view)` | DM; thread notice if DMs fail |
+| `await ctx.send_private(seat, view)` | DM; thread notice if DMs fail (`announce_failure=False` skips the notice) |
 | `await ctx.record_event(source, arguments)` | One `game` log row. Rejects system names. Args must be JSON-serializable (`TypeError` otherwise) |
 | `await ctx.respond_query(view)` | Only inside `handle_query` |
 

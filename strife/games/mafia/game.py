@@ -17,7 +17,7 @@ from strife.engine import (
     select_value,
 )
 from strife.games.mafia.bot import choose_mafia_move
-from strife.games.mafia.roles import compose_roles
+from strife.games.mafia.roles import compose_roles, describe_deal
 from strife.presentation.components import (
     ActionRow,
     Button,
@@ -44,6 +44,7 @@ class Mafia(Game):
     def __init__(self, players, settings, rng):
         super().__init__(players, settings, rng)
         role_list = compose_roles(self.metadata, len(players), settings, rng)
+        self._setup_note = describe_deal(settings, role_list)
         self.role: dict[int, str] = {
             p.seat: role_list[i] for i, p in enumerate(players)
         }
@@ -55,10 +56,24 @@ class Mafia(Game):
         self.history: list[str] = []
         self._phase = "night"
         self.death_reason: dict[int, str] = {}
+        self.investigations: dict[int, list[str]] = {}
         self._night_views: dict[int, LayoutView] = {}
 
     def _name(self, seat: int) -> str:
         return self.players[seat].mention
+
+    def _choice_label(self, seat: int, seats: list[int]) -> str:
+        """Select text. Shared names get a stable suffix so the rows stay distinct."""
+        name = self.players[seat].display_name
+        same = sum(1 for other in seats if self.players[other].display_name == name)
+        if same < 2 and name != "Skip":
+            return name
+        player = self.players[seat]
+        suffix = f" ({player.user_id})" if player.user_id is not None else f" ({seat + 1})"
+        room = 100 - len(suffix)
+        if room <= 0:
+            return suffix[:100]
+        return f"{name[:room]}{suffix}"
 
     def _role_emoji(self, ctx: GameContext, role: str) -> str:
         key = self._ROLE_EMOJI.get(role)
@@ -208,7 +223,7 @@ class Mafia(Game):
             move.args["target"] = target
         return target
 
-    def _parse_alive_target(self, raw: str | int | None) -> int | None:
+    def _parse_seat(self, raw: str | int | None) -> int | None:
         if raw is None or raw == "skip":
             return None
         if isinstance(raw, int):
@@ -217,7 +232,13 @@ class Mafia(Game):
             seat = int(raw)
         else:
             return None
-        if seat not in self.alive:
+        if seat not in self.role:
+            return None
+        return seat
+
+    def _parse_alive_target(self, raw: str | int | None) -> int | None:
+        seat = self._parse_seat(raw)
+        if seat is None or seat not in self.alive:
             return None
         return seat
 
@@ -273,10 +294,14 @@ class Mafia(Game):
         per_seat: dict[int, SeatPrompt] = {}
         for seat in acting:
             role = self.role[seat]
-            choices = [
-                SelectChoice(label=self.players[s].display_name, value=str(s))
+            shown = [
+                s
                 for s in sorted(self.alive)
                 if not (role == "mafia" and self.role[s] == "mafia")
+            ]
+            choices = [
+                SelectChoice(label=self._choice_label(s, shown), value=str(s))
+                for s in shown
             ]
             private = LayoutView()
             container = Container()
@@ -307,6 +332,9 @@ class Mafia(Game):
             per_seat[seat] = SeatPrompt(sources={source})
 
         self._night_views = private_views
+        # Night actions are simultaneous. Someone alive when the night opened
+        # can still be investigated after they are killed or leave.
+        eligible = set(self.alive)
         await asyncio.gather(
             *(ctx.send_private(seat, private_views[seat]) for seat in acting)
         )
@@ -331,17 +359,27 @@ class Mafia(Game):
 
         victim = None
         if self._winner() is None:
+            # A seat that already left is gone before this phase resolves.
+            # Their locked kill or save does not happen.
             kills = [
                 seat_target
                 for seat, m in moves.items()
-                if m.interrupt is None and self.role[seat] == "mafia"
+                if (
+                    m.interrupt is None
+                    and seat in self.alive
+                    and self.role[seat] == "mafia"
+                )
                 for seat_target in [self._parse_alive_target(self._normalize_target(m))]
                 if seat_target is not None
             ]
             protects = [
                 seat_target
                 for seat, m in moves.items()
-                if m.interrupt is None and self.role[seat] == "doctor"
+                if (
+                    m.interrupt is None
+                    and seat in self.alive
+                    and self.role[seat] == "doctor"
+                )
                 for seat_target in [self._parse_alive_target(self._normalize_target(m))]
                 if seat_target is not None
             ]
@@ -369,19 +407,27 @@ class Mafia(Game):
         for seat, move in moves.items():
             if move.interrupt is not None:
                 continue
-            target = self._parse_alive_target(self._normalize_target(move))
-            if self.role[seat] == "detective" and target is not None:
+            target = self._parse_seat(self._normalize_target(move))
+            if (
+                self.role.get(seat) == "detective"
+                and target is not None
+                and target in eligible
+            ):
                 alignment = "mafia" if self.role.get(target) == "mafia" else "town"
+                finding = f"{self._name(target)} is **{alignment.upper()}**"
+                self.investigations.setdefault(seat, []).append(finding)
                 reveal = LayoutView()
                 container = Container()
                 message_lead(
                     container,
-                    f"{self._name(target)} is **{alignment.upper()}**",
+                    finding,
                     emoji=ctx.emoji,
                     prefix_emoji="detective",
                 )
                 reveal.add_container(container)
-                await ctx.send_private(seat, reveal)
+                # A failed DM must not name the detective in the thread.
+                # Peek keeps the same result when the DM never arrives.
+                await ctx.send_private(seat, reveal, announce_failure=False)
                 await ctx.record_event(
                     "detective_reveal",
                     {"detective": seat, "target": target, "alignment": alignment},
@@ -398,6 +444,9 @@ class Mafia(Game):
             if move.interrupt is not None:
                 continue
             target = self._normalize_target(move)
+            # The ballot stays on the day result. It does not count once they have left.
+            if move.actor_seat not in self.alive:
+                continue
             if target == "skip":
                 continue
             seat_target = self._parse_alive_target(target)
@@ -434,6 +483,8 @@ class Mafia(Game):
         view = LayoutView()
         container = Container()
         message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
+        if self._setup_note:
+            container.add_text(TextDisplay(markdown_content=self._setup_note))
         container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx, alive)))
         history_block = self._history_block(ctx, history)
         if history_block:
@@ -488,6 +539,8 @@ class Mafia(Game):
             emoji=ctx.emoji,
             prefix_emoji="loading",
         )
+        if self._setup_note:
+            container.add_text(TextDisplay(markdown_content=self._setup_note))
         container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx)))
         history_block = self._history_block(ctx)
         if history_block:
@@ -501,9 +554,10 @@ class Mafia(Game):
         view = self._day_view_replay(ctx)
         container = view.containers[0]
         row = ActionRow()
+        shown = sorted(self.alive)
         choices = [
-            SelectChoice(label=self.players[s].display_name, value=str(s))
-            for s in sorted(self.alive)
+            SelectChoice(label=self._choice_label(s, shown), value=str(s))
+            for s in shown
         ]
         choices.append(SelectChoice(label="Skip", value="skip"))
         row.add_select(
@@ -660,6 +714,9 @@ class Mafia(Game):
                 ]
                 if teammates:
                     sections.append(("Mafia teammates", ", ".join(teammates)))
+            findings = self.investigations.get(seat) or []
+            if findings:
+                sections.append(("Investigations", "\n".join(findings)))
             view = query_panel(
                 ctx,
                 title=f"Your role: {role.title()}",

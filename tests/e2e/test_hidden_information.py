@@ -405,8 +405,9 @@ async def test_mafia_roles_stay_private_night_header_hides_actors(boot) -> None:
     public.capture(harness, thread.id)
     thread_now = "\n".join(text(m) for m in harness.thread_messages(thread.id))
     assert not harness.shows(thread_now, "match.turn_warning"), thread_now
+    still_acting = {user.id for user in remaining}
     for other in humans:
-        if other.id == warned.id:
+        if other.id in still_acting:
             continue
         assert not harness.shows(private_blob(other), "match.turn_warning"), (
             f"turn warning leaked to {other.name}"

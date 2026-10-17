@@ -93,7 +93,9 @@ class MockContext:
                 f"{len(view.children)} top-level node(s)"
             )
 
-    async def send_private(self, seat: int, view: LayoutView) -> None:
+    async def send_private(
+        self, seat: int, view: LayoutView, *, announce_failure: bool = True
+    ) -> None:
         self.private.append((seat, view))
         if self._verbose:
             print(

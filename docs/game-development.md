@@ -114,7 +114,7 @@ Capabilities:
 | `ctx.request_inputs(view, actors={...}, until="all"\|"any", per_seat=..., conceal_actors=False)` | Several players. `SeatPrompt` overrides `sources` / `description` per seat. `conceal_actors=True` hides who is acting (header, warnings, timeout) |
 | `ctx.turn_deadline(seconds=None)` | One clock across several requests (no-op on replay/CLI) |
 | `ctx.update(view)` | Refresh the board |
-| `ctx.send_private(seat, view)` | DM hidden info |
+| `ctx.send_private(seat, view)` | DM hidden info (`announce_failure=False` skips the thread notice) |
 | `ctx.record_event(source, arguments)` | Log a non-input event |
 | `ctx.respond_query(view)` | Reply to a peek / query button |
 
