@@ -11,6 +11,7 @@ def forfeit_outcome(
     min_players: int = 1,
     reason: str = "forfeit",
     must_end: bool = False,
+    last_standing: bool = False,
 ) -> GameOutcome | None:
     """Build a forfeit ``GameOutcome`` when the game should end after a forfeit move.
 
@@ -18,9 +19,6 @@ def forfeit_outcome(
     unless ``must_end`` is true.
     """
     alive = set(alive_seats) if alive_seats is not None else {p.seat for p in players}
-    # The forfeiter is the only one still seated. Closing the match is their win;
-    # everyone who already left does not get that win.
-    last_standing = alive == {forfeiter_seat}
     alive.discard(forfeiter_seat)
 
     if not must_end and alive:

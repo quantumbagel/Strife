@@ -42,14 +42,15 @@ def _input_consequence(session: object, seat: int) -> InputTimeoutConsequence:
 
 
 def _only_seat_still_in(session: object, seat: int) -> bool:
-    """True when ``seat`` is the only one not already removed.
+    """True when every other seat has already been removed.
 
-    ``active_seats()`` still lists quitters until ``play()`` applies the
-    removal row, so ``_removed_seats`` counts too.
+    ``active_seats()`` can mean "whose turn it is", so it is not the list of
+    people still in the match. ``_removed_seats`` is.
     """
-    game = session.game  # type: ignore[attr-defined]
+    players = getattr(session, "players", ())
     removed = set(getattr(session, "_removed_seats", ()))
-    return set(game.active_seats()) - removed == {seat}
+    others = {player.seat for player in players} - {seat}
+    return bool(others) and others <= removed
 
 
 def will_removal_end_game(session: object, seat: int) -> bool:

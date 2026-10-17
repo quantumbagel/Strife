@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import discord
 
 from strife.engine.log import LogEntryKind
+from strife.engine.outcomes import forfeit_outcome
 from strife.engine.players import GameOutcome, Result
 from strife.lifecycle.results import build_results_view
 from strife.persistence.repositories import FinishedMatch, MatchPlayer
@@ -32,9 +33,23 @@ class SessionLifecycleMixin:
             # Quitters are only in the log while play() is blocked, so the
             # game still counts them as active until those rows are applied.
             self.ctx._sync(None)
-            still_in = set(self.game.active_seats())
+            removed = set(self._removed_seats)
+            others = {player.seat for player in self.players} - {forfeiter_seat}
+            # active_seats() may be only the current turn. Someone is the last
+            # player when everyone else has already been removed.
+            last_standing = bool(others) and others <= removed
             outcome = self.game.forfeit_end_outcome(forfeiter_seat, reason)
-            if still_in == {forfeiter_seat}:
+            if last_standing and outcome.results.get(forfeiter_seat) != Result.WIN:
+                outcome = forfeit_outcome(
+                    self.players,
+                    forfeiter_seat,
+                    alive_seats={forfeiter_seat},
+                    reason=reason,
+                    must_end=True,
+                    last_standing=True,
+                )
+                assert outcome is not None
+            if last_standing:
                 end_status = "completed"
         elif reason == "restart":
             await self._notify_thread(self.text.get("match.session_restarted"))
