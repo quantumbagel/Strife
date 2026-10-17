@@ -1,0 +1,101 @@
+"""Signed replay and routing controls stay bound to their resource."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.harness.bot import BotHarness
+from tests.harness.driver import (
+    click_tile,
+    start_match,
+    wait_source,
+    wait_spyfall_secrets,
+)
+from tests.harness.render import buttons, enabled_select, find_board, refresh_message
+from tests.harness.users import FakeUser
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(180)]
+
+_WIN = ((0, 0), (1, 0), (1, 1), (2, 0), (2, 2))
+
+
+def _resource_id(custom_id: str) -> int | None:
+    _prefix, sep, rest = custom_id.partition(":")
+    if not sep:
+        return None
+    rid, slash, _body = rest.partition("/")
+    if not slash:
+        return None
+    try:
+        return int(rid)
+    except ValueError:
+        return None
+
+
+def _replay_button(harness: BotHarness, match_id: int) -> tuple[dict, object]:
+    for message in reversed(harness.discord.messages_in(harness.games_channel_id)):
+        for button in buttons(message):
+            if button.source != "open" or not button.custom_id or button.disabled:
+                continue
+            if _resource_id(button.custom_id) == int(match_id):
+                return message, button
+    raise AssertionError(f"no replay button for match {match_id}")
+
+
+async def _finish_spyfall(harness: BotHarness) -> tuple[dict, str, FakeUser]:
+    users = [harness.alice, harness.bob, harness.carol]
+    thread = await start_match(
+        harness, "spyfall", creator=harness.alice, joiners=[harness.bob, harness.carol]
+    )
+    spy, location = await wait_spyfall_secrets(harness, users)
+    board = await wait_source(harness, thread.id, "guess_location")
+    loc = enabled_select(board, "location")
+    assert loc is not None and loc.custom_id
+    await spy.select(board, [location], custom_id=loc.custom_id)
+    board = refresh_message(harness, board)
+    await spy.click(board, source="guess_location")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    return await harness.wait_status(row, "completed"), location, spy
+
+
+async def _finish_ttt(
+    harness: BotHarness, creator: FakeUser, joiner: FakeUser
+) -> dict:
+    thread = await start_match(
+        harness, "tictactoe", creator=creator, joiners=[joiner]
+    )
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    players = (creator, joiner)
+    for i, (col, row) in enumerate(_WIN):
+        board = await click_tile(players[i % 2], board, col, row)
+    match = await harness.match_row(thread_id=thread.id)
+    assert match is not None
+    return await harness.wait_status(match, "completed")
+
+
+async def test_view_replay_ignores_client_match_ids(harness: BotHarness) -> None:
+    spyfall, location, spy = await _finish_spyfall(harness)
+    tictactoe = await _finish_ttt(harness, harness.dave, harness.eve)
+
+    async def _button() -> bool:
+        try:
+            _replay_button(harness, int(tictactoe["id"]))
+        except AssertionError:
+            return False
+        return True
+
+    await harness.wait_for(_button, timeout=15.0, message="replay button never appeared")
+    results, opener = _replay_button(harness, int(tictactoe["id"]))
+    assert opener.custom_id
+
+    # A digit string is a code, not a primary key. An int used to be.
+    for values in ([str(int(spyfall["id"]))], [int(spyfall["id"])]):
+        opened = await harness.dave.click_custom_id(
+            results, opener.custom_id, values=values
+        )
+        blob = opened.text()
+        assert harness.shows(blob, "replay.title", code=tictactoe["code"]), blob
+        assert not harness.shows(blob, "replay.title", code=spyfall["code"]), blob
+        assert location not in blob, blob[:2000]
+        assert spy.mention not in blob, blob[:2000]

@@ -185,13 +185,36 @@ class InteractionRouter:
         if waiting_on_others and self.lobby is not None:
             await self.lobby.user_success.send(interaction, "game.action_received")
 
+    def _replay_open_target(
+        self, route, interaction: discord.Interaction
+    ) -> str | int | None:
+        """Signed match id, or a select's match code.
+
+        ``MatchRepository.get`` treats an int as a primary key. Those ids only
+        come from the signed custom_id (a ``fresh`` results button). A profile
+        select's values are match codes. A client integer is neither, and used
+        to open whatever match that id happened to be.
+        """
+        if route.payload.get("fresh"):
+            return route.resource_id
+        data = interaction.data if interaction.data else None
+        values = data.get("values") if data else None
+        if not values:
+            return route.resource_id
+        raw = values[0]
+        if isinstance(raw, str):
+            return raw
+        return None
+
     async def _handle_replay(self, route, interaction: discord.Interaction) -> None:
         if self.replay is None:
             await self._error(interaction, "common.error")
             return
         if route.source == "open" or route.payload.get("fresh"):
-            values = interaction.data.get("values") if interaction.data else None
-            target = values[0] if values else route.resource_id
+            target = self._replay_open_target(route, interaction)
+            if target is None:
+                await self._error(interaction, "common.match_not_found")
+                return
             await self.replay.open(interaction, target)
             return
         owner_id = int(route.payload.get("owner", interaction.user.id))
