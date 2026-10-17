@@ -418,3 +418,62 @@ async def test_small_table_states_the_dealt_setup(harness: BotHarness) -> None:
     assert roles.count("detective") == 1
     assert "no doctor" not in public
     assert "no detective" not in public
+
+
+def _kill_menu(user: FakeUser) -> dict[str, Any] | None:
+    for message in reversed(user.dms()):
+        for sel in selects(message):
+            if sel.source == "kill" and not sel.disabled and sel.options:
+                return message
+    return None
+
+
+@pytest.mark.timeout(90)
+async def test_stale_night_kill_menu_is_rejected(harness: BotHarness) -> None:
+    """Night 1's kill menu stays enabled and does not submit night 2."""
+    humans = [harness.alice, harness.bob, harness.carol, harness.dave]
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=harness.alice,
+        joiners=humans[1:],
+        settings={
+            "mafia_count": 1,
+            "enable_doctor": False,
+            "enable_detective": False,
+        },
+    )
+    roles = await _roles(harness, humans)
+    mafia = _by_role(roles, humans)["mafia"][0]
+    victim = next(human for human in humans if human is not mafia)
+
+    async def _kill_ready() -> bool:
+        return _kill_menu(mafia) is not None
+
+    await harness.wait_for(_kill_ready, timeout=8.0, message="night 1 kill menu missing")
+    first_menu = _kill_menu(mafia)
+    assert first_menu is not None
+    first_id = int(first_menu["id"])
+    await _night_act(mafia, thread.id, "kill", victim)
+    await wait_source(harness, thread.id, "vote")
+    for human in humans:
+        if human is victim:
+            continue
+        await _vote(human, thread.id, "skip")
+
+    async def _night_two() -> bool:
+        menu = _kill_menu(mafia)
+        return menu is not None and int(menu["id"]) != first_id
+
+    await harness.wait_for(_night_two, timeout=15.0, message="night 2 kill menu missing")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    seats = await harness.player_seats(int(row["id"]))
+    stale = harness.discord.get_message(first_id)
+    assert stale is not None
+    await mafia.select(stale, [str(seats[victim.id])], source="kill")
+    await harness.settle()
+    moves = await harness.moves(int(row["id"]))
+    kills = [move for move in moves if move["source"] == "kill"]
+    nights = [move for move in moves if move["source"] == "night_outcome"]
+    assert len(kills) < 2 and len(nights) < 2, (kills, nights)

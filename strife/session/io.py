@@ -263,7 +263,10 @@ class SessionIOMixin:
                 player.user_id
             )
             dm = user.dm_channel or await user.create_dm()
-            await compiled_surface.send(dm, view)
+            message = await compiled_surface.send(dm, view)
+            known = self._private_messages.setdefault(player.user_id, set())
+            known.add(int(message.id))
+            self._latest_private_message[player.user_id] = int(message.id)
         except discord.HTTPException:
             log.warning("Failed to DM player %s (seat %s)", player.display_name, seat)
             await self._followup_private(player.user_id, view)

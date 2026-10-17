@@ -35,6 +35,17 @@ def _system_timeout_move(seat: int) -> Move:
 
 
 class SessionInputMixin:
+    def _clicked_stale_private(self, inp: InteractionInput) -> bool:
+        """True when this click is an older DM than the latest one sent to the user."""
+        message = getattr(inp.interaction, "message", None)
+        message_id = getattr(message, "id", None)
+        if message_id is None:
+            return False
+        known = self._private_messages.get(inp.actor.id)
+        if not known or int(message_id) not in known:
+            return False
+        return int(message_id) != self._latest_private_message.get(inp.actor.id)
+
     def _select_values(self, inp: InteractionInput) -> list[str]:
         if inp.values:
             return [str(v) for v in inp.values]
@@ -118,6 +129,8 @@ class SessionInputMixin:
             seat = self._seat_for_user(inp.actor.id)
             if seat is None:
                 raise SessionError("not_a_player")
+            if self._clicked_stale_private(inp):
+                raise SessionError("invalid_action")
             pending = self.pending.get(seat)
             if pending is None or seat not in pending.allowed_actors:
                 raise SessionError("cannot_act")
