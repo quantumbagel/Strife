@@ -29,7 +29,6 @@ from tests.harness.render import (
     describe,
     find_board,
     find_message,
-    private_blob,
     selects,
     text,
     tile_button,
@@ -531,18 +530,64 @@ async def _ld_challenge(user: FakeUser, thread_id: int) -> None:
     await user.click(board, source="challenge")
 
 
-async def _mafia_roles(harness: BotHarness, humans: list[FakeUser]) -> dict[int, str]:
-    async def _ready() -> dict[int, str] | None:
-        found: dict[int, str] = {}
-        for human in humans:
-            role = _role_from_private(private_blob(human))
-            if role:
-                found[human.id] = role
-        return found if len(found) == len(humans) else None
+def _latest_private_role(user: FakeUser) -> str | None:
+    messages = [*user.dms(), *user.ephemerals()]
+    messages.sort(key=lambda message: int(message["id"]))
+    for message in reversed(messages):
+        role = _role_from_private(text(message))
+        if role:
+            return role
+    return None
 
-    await harness.wait_for(_ready, timeout=8.0, message="mafia role DMs missing")
-    roles = await _ready()
+
+async def _mafia_roles(
+    harness: BotHarness, humans: list[FakeUser], thread_id: int
+) -> dict[int, str]:
+    """Roles for this match, from its ``roles_assigned`` row.
+
+    Private history is not a source: a later match in the same test still has
+    the previous deal's role DMs, and the first marker in that blob used to
+    win.
+    """
+    row = await harness.match_row(thread_id=thread_id)
+    assert row is not None
+    match_id = int(row["id"])
+
+    async def _logged() -> dict[int, str] | None:
+        move = next(
+            (
+                item
+                for item in await harness.moves(match_id)
+                if item["source"] == "roles_assigned"
+            ),
+            None,
+        )
+        if move is None:
+            return None
+        raw = (move["arguments"] or {}).get("roles") or {}
+        by_seat = {int(seat): str(role) for seat, role in raw.items()}
+        seats = await harness.player_seats(match_id)
+        return {human.id: by_seat[seats[human.id]] for human in humans}
+
+    await harness.wait_for(_logged, timeout=8.0, message="roles_assigned was not logged")
+    roles = await _logged()
     assert roles is not None
+
+    async def _dms_match() -> bool:
+        return all(
+            _latest_private_role(human) == roles[human.id] for human in humans
+        )
+
+    await harness.wait_for(_dms_match, timeout=8.0, message="mafia role DMs missing")
+
+    async def _night_open() -> bool:
+        try:
+            _msg_with_source(harness.thread_messages(thread_id), "night_act")
+        except AssertionError:
+            return False
+        return True
+
+    await harness.wait_for(_night_open, timeout=8.0, message="mafia night never opened")
     return roles
 
 
@@ -1369,7 +1414,7 @@ async def test_mafia_doctor_save_detective_result_and_town_lynch(boot) -> None:
             "enable_detective": True,
         },
     )
-    roles = await _mafia_roles(harness, humans)
+    roles = await _mafia_roles(harness, humans, thread.id)
     by_role: dict[str, list[FakeUser]] = {}
     for human in humans:
         by_role.setdefault(roles[human.id], []).append(human)
@@ -1462,7 +1507,7 @@ async def test_mafia_kill_tie_skip_plurality_and_mafia_win(boot) -> None:
     thread = await start_match(
         harness, "mafia", creator=harness.alice, joiners=humans[1:], settings=settings
     )
-    roles = await _mafia_roles(harness, humans)
+    roles = await _mafia_roles(harness, humans, thread.id)
     mafia = next(h for h in humans if roles[h.id] == "mafia")
     town = [h for h in humans if roles[h.id] != "mafia"]
     victim = town[0]
@@ -1504,7 +1549,7 @@ async def test_mafia_kill_tie_skip_plurality_and_mafia_win(boot) -> None:
     thread = await start_match(
         harness, "mafia", creator=harness.alice, joiners=humans[1:], settings=settings
     )
-    roles = await _mafia_roles(harness, humans)
+    roles = await _mafia_roles(harness, humans, thread.id)
     mafia = next(h for h in humans if roles[h.id] == "mafia")
     town = [h for h in humans if roles[h.id] != "mafia"]
     victim = town[0]
@@ -1561,7 +1606,7 @@ async def test_mafia_count_setting_seats_two_mafia(harness: BotHarness) -> None:
         joiners=humans[1:],
         settings={"mafia_count": 2},
     )
-    roles = await _mafia_roles(harness, humans)
+    roles = await _mafia_roles(harness, humans, thread.id)
     mafia = [h for h in humans if roles[h.id] == "mafia"]
     assert len(mafia) == 2, roles
     row = await harness.match_row(thread_id=thread.id)
@@ -1581,25 +1626,46 @@ async def test_mafia_count_setting_seats_two_mafia(harness: BotHarness) -> None:
 
 
 async def test_mafia_last_human_forfeit_names_one_faction(harness: BotHarness) -> None:
-    thread = await start_match(
-        harness,
-        "mafia",
-        creator=harness.alice,
-        bots=5,
-        settings={
-            "mafia_count": 2,
-            "enable_doctor": True,
-            "enable_detective": True,
-        },
-    )
+    settings = {
+        "mafia_count": 2,
+        "enable_doctor": True,
+        "enable_detective": True,
+    }
+    # Easy bots kill at random. A villager creator can die on night 1 and the
+    # table finishes before this test can forfeit. Restart until she is still
+    # seated in a live match.
+    thread = None
+    row = None
+    for _attempt in range(8):
+        thread = await start_match(
+            harness,
+            "mafia",
+            creator=harness.alice,
+            bots=5,
+            settings=settings,
+        )
+        settled: dict[str, Any] | None = None
 
-    async def _live() -> bool:
-        current = await harness.match_row(thread_id=thread.id)
-        return current is not None and current["status"] == "live"
+        async def _settled(thread_id: int = thread.id) -> bool:
+            nonlocal settled
+            current = await harness.match_row(thread_id=thread_id)
+            if current is None or str(current["status"]) not in {
+                "live",
+                "completed",
+                "abandoned",
+            }:
+                return False
+            settled = current
+            return True
 
-    await harness.wait_for(_live, message="mafia never went live")
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
+        await harness.wait_for(_settled, message="mafia never went live")
+        assert settled is not None
+        if str(settled["status"]) == "live":
+            row = settled
+            break
+    else:
+        raise AssertionError("mafia ended before the last human could forfeit")
+    assert thread is not None and row is not None
     match_id = int(row["id"])
     blob = await forfeit(harness.alice, thread.id)
     assert harness.shows(blob, "match.forfeited"), blob
