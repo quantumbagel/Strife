@@ -587,11 +587,14 @@ class Spyfall(Game):
         summary = outcome.summary or {}
         winner = summary.get("winner_faction", "villagers")
         spy_name = self._name(summary.get("spy", 0))
+        # Discord already bolds bot names. Wrapping those again yields ****Name**.
+        if "**" not in spy_name:
+            spy_name = f"**{spy_name}**"
         view = LayoutView()
         container = Container()
         message_lead(
             container,
-            f"The {winner} won. The spy was **{spy_name}**. The location was **{self.location}**.",
+            f"The {winner} won. The spy was {spy_name}. The location was **{self.location}**.",
             emoji=ctx.emoji,
             prefix_emoji="success",
         )

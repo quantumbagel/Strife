@@ -1,4 +1,4 @@
-"""Spyfall votes: ballots after a player leaves, timeouts, and the vote list."""
+"""Spyfall votes and the final board: ballots, timeouts, and bot names."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pytest
 
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
+    assert_released,
     forfeit,
     live_game,
     select_source,
@@ -14,7 +15,7 @@ from tests.harness.driver import (
     wait_source,
     wait_spyfall_secrets,
 )
-from tests.harness.render import text
+from tests.harness.render import private_blob, text
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
@@ -242,3 +243,54 @@ async def test_vote_board_hides_player_who_already_left(harness: BotHarness) -> 
     blob = text(board)
     assert quitter.mention not in blob
     assert accuser.mention in blob
+
+
+@pytest.mark.timeout(150)
+async def test_bot_spy_name_is_bold_once_on_the_final_board(
+    harness: BotHarness,
+) -> None:
+    users = [harness.alice, harness.bob]
+    for _attempt in range(12):
+        thread = await start_match(
+            harness,
+            "spyfall",
+            creator=harness.alice,
+            joiners=[harness.bob],
+            bots=1,
+        )
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None and row["status"] == "live"
+        match_id = int(row["id"])
+
+        async def _roles_ready() -> bool:
+            return all(private_blob(user) for user in users)
+
+        await harness.wait_for(
+            _roles_ready, timeout=15, message="spyfall role DMs never arrived"
+        )
+        game = live_game(harness, thread.id)
+        seats = await harness.player_seats(match_id)
+        spy_seat = int(game.spy)
+        human_spy = next((user for user in users if seats[user.id] == spy_seat), None)
+        if human_spy is not None:
+            notice = await forfeit(human_spy, thread.id)
+            assert harness.shows(notice, "match.forfeited")
+            await wait_finished(harness, match_id)
+            await assert_released(harness, *users)
+            continue
+        spy = game.players[spy_seat]
+        assert spy.is_bot and spy.bot_difficulty
+        board = await wait_source(harness, thread.id, "accuse")
+        board = await _accuse(harness, users[0], thread.id, board, spy_seat)
+        for voter in users:
+            payload = harness.discord.get_message(int(board["id"])) or board
+            await voter.click(payload, source="vote_guilty")
+        await wait_finished(harness, match_id)
+        final = harness.discord.get_message(int(board["id"])) or board
+        blob = text(final)
+        marked = f"**{spy.display_name}** ({spy.bot_difficulty})"
+        assert marked in blob, blob
+        assert f"{marked}**" not in blob, blob
+        assert "****" not in blob, blob
+        return
+    pytest.fail("spy was a human on every attempt")
