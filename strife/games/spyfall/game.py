@@ -5,7 +5,6 @@ from typing import ClassVar
 from strife.engine import BotRequest, Interrupt
 from strife.engine.context import GameContext
 from strife.engine.game import Game
-from strife.engine.outcomes import forfeit_outcome
 from strife.engine.players import GameOutcome, Move, Result
 from strife.engine.workers import run_cpu
 from strife.games.spyfall.bot import choose_move
@@ -371,20 +370,16 @@ class Spyfall(Game):
     def forfeit_end_outcome(
         self, forfeiter_seat: int, reason: str = "forfeit"
     ) -> GameOutcome:
+        if len(self.alive) == 1 and forfeiter_seat in self.alive:
+            faction = "spy" if forfeiter_seat == self.spy else "villagers"
+            return self._faction_outcome(faction)
         self._drop_seat(forfeiter_seat)
-        if forfeiter_seat == self.spy:
-            return self._faction_outcome("villagers")
-        remaining_villagers = self.alive - {self.spy}
-        if not remaining_villagers:
-            return self._faction_outcome("spy")
-        outcome = forfeit_outcome(
-            self.players,
-            forfeiter_seat,
-            alive_seats=self.alive,
-            reason=reason,
-            must_end=True,
-        )
-        assert outcome is not None
+        winner = self._winner_after_removal()
+        if winner is None:
+            # Both sides are still in. Same result as the round limit.
+            winner = "spy"
+        outcome = self._faction_outcome(winner)
+        outcome.summary["reason"] = reason
         return outcome
 
     def render_replay(

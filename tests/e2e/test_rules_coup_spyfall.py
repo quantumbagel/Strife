@@ -1334,6 +1334,53 @@ async def test_spyfall_last_villager_forfeit_spy_wins(harness: BotHarness) -> No
     assert results[villagers[1].id] == "loss"
 
 
+async def test_spyfall_last_human_villager_forfeit_names_one_side(
+    harness: BotHarness,
+) -> None:
+    for _attempt in range(8):
+        thread = await start_match(harness, "spyfall", creator=harness.alice, bots=2)
+
+        async def _live() -> bool:
+            current = await harness.match_row(thread_id=thread.id)
+            return current is not None and current["status"] == "live"
+
+        await harness.wait_for(_live, message="spyfall never went live")
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None
+        match_id = int(row["id"])
+        game = live_game(harness, thread.id)
+        human_seat = (await harness.player_seats(match_id))[harness.alice.id]
+        if game.spy == human_seat:
+            await forfeit(harness.alice, thread.id)
+            await wait_finished(harness, match_id)
+            continue
+        spy_seat = int(game.spy)
+        spy_name = game._name(spy_seat)
+        seat0_name = game._name(0)
+        blob = await forfeit(harness.alice, thread.id)
+        assert harness.shows(blob, "match.forfeited"), blob
+        finished = await wait_finished(harness, match_id)
+        rows = await harness.db.fetch(
+            "SELECT seat_index, result FROM match_players "
+            "WHERE match_id = $1 ORDER BY seat_index",
+            match_id,
+        )
+        by_seat = {int(record["seat_index"]): record["result"] for record in rows}
+        other = next(seat for seat in by_seat if seat not in {spy_seat, human_seat})
+        summary = finished["outcome"]["summary"]
+        public = all_public_text(harness, thread.id)
+        assert by_seat[spy_seat] == "win", by_seat
+        assert by_seat[other] == "loss", by_seat
+        assert by_seat[human_seat] == "loss", by_seat
+        assert summary["winner_faction"] == "spy", summary
+        assert int(summary["spy"]) == spy_seat, summary
+        if spy_seat != 0:
+            assert spy_name in public, public
+            assert f"The spy was **{seat0_name}**" not in public, public
+        return
+    raise AssertionError("human was the spy on every attempt")
+
+
 async def test_spyfall_accused_forfeit_cancels_vote(harness: BotHarness) -> None:
     users = _humans(harness.alice, harness.bob, harness.carol)
     thread, board, row = await _start_spyfall(harness, [harness.bob, harness.carol])
