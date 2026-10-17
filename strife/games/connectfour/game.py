@@ -196,19 +196,17 @@ class ConnectFour(TurnBasedGame):
             for c in range(7):
                 idx = r * 7 + c
                 occupant = self.board[idx]
-                if highlight and idx in highlight:
-                    if occupant == 0:
-                        row_emojis.append(ctx.emoji.get("red"))
-                    elif occupant == 1:
-                        row_emojis.append(ctx.emoji.get("yellow"))
-                    else:
-                        row_emojis.append(ctx.emoji.get("empty"))
-                elif occupant == 0:
-                    row_emojis.append(ctx.emoji.get("red"))
+                if occupant == 0:
+                    disc = ctx.emoji.get("red")
                 elif occupant == 1:
-                    row_emojis.append(ctx.emoji.get("yellow"))
+                    disc = ctx.emoji.get("yellow")
                 else:
-                    row_emojis.append(ctx.emoji.get("empty"))
+                    disc = ctx.emoji.get("empty")
+                # No win-disc art exists. Mark the four with the platform
+                # success emoji, the same one the headline already uses.
+                if highlight and idx in highlight and occupant is not None:
+                    disc = f"{ctx.emoji.get('success')}{disc}"
+                row_emojis.append(disc)
             board_text += " ".join(row_emojis) + "\n"
 
         add_body(container, board_text)
