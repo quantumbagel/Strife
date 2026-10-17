@@ -135,28 +135,48 @@ class LifecycleService:
                 pending_snapshot = list(session.pending.items())
                 last_move_at = session.last_move_at
                 last_progress_at = session.last_progress_at
+                # A human can still act. Don't let their think time burn the
+                # stall clock; it measures only the stretch with no one pending.
+                if pending_snapshot and session._bot_stall_since is not None:
+                    session._bot_stall_since = now
+                stall_since = session._bot_stall_since
                 task_done = session.task is not None and session.task.done()
             if finalized or pausing:
                 continue
             game_cfg = self.config.games.for_game(session.game_key)
             if not pending_snapshot:
                 hang = game_cfg.play_hang_seconds
-                last = max(last_progress_at, last_move_at)
+                # Failed bot moves log a timeout and touch the context, so the
+                # ordinary clocks keep moving. The stall clock does not.
+                if stall_since is not None:
+                    last = stall_since
+                    stalled = True
+                else:
+                    last = max(last_progress_at, last_move_at)
+                    stalled = False
                 if hang and hang > 0 and now - last >= hang:
                     if task_done or session._finalized:
                         continue
-                    log.error(
-                        "Play hung for session %s (no GameContext progress for %ss)",
-                        session.id,
-                        hang,
-                    )
                     try:
-                        await session._notify_thread(
-                            self.text.get("match.session_crashed")
-                        )
-                        await self._cancel_session(session, "error")
+                        if stalled:
+                            log.error(
+                                "Play stalled for session %s (only bot timeouts for %ss)",
+                                session.id,
+                                hang,
+                            )
+                            await self._cancel_session(session, "stalled")
+                        else:
+                            log.error(
+                                "Play hung for session %s (no GameContext progress for %ss)",
+                                session.id,
+                                hang,
+                            )
+                            await session._notify_thread(
+                                self.text.get("match.session_crashed")
+                            )
+                            await self._cancel_session(session, "error")
                     except Exception:
-                        log.exception("Failed to cancel hung session %s", session.id)
+                        log.exception("Failed to cancel stuck session %s", session.id)
                 continue
             for seat, pending in pending_snapshot:
                 if session.players[seat].is_bot:

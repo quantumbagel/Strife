@@ -19,6 +19,7 @@ from strife.session.io import SessionIOMixin
 from strife.session.lifecycle import SessionLifecycleMixin
 from strife.session.types import (
     BOT_MOVE_TIMEOUT_SECONDS,
+    BOT_TIMEOUT_RUN_LIMIT,
     QUERY_TIMEOUT_SECONDS,
     PendingInput,
     guard_bot_move,
@@ -105,6 +106,11 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         now = time.monotonic()
         self.last_move_at = now
         self.last_progress_at = now
+        # A run of failed bot moves. A real move clears both. The count
+        # stops a tight loop; the stamp is what the hang watchdog measures
+        # when the run is slower than that.
+        self._bot_stall_since: float | None = None
+        self._bot_timeout_run = 0
         self.task: asyncio.Task | None = None
         self._started_at = datetime.now(UTC)
         self._match_id: int | None = None
@@ -146,8 +152,27 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
     def mark_progress(self) -> None:
         self.last_progress_at = time.monotonic()
 
+    def note_bot_timeout(self) -> bool:
+        """Count one failed bot move. Caller holds ``self.lock``.
+
+        Returns True when the run should end the match now. A real move
+        clears it from ``_on_log_append``. One timeout is still just that
+        turn. A human who can still act keeps the match going; the hang
+        watchdog abandons a slower run once it outlasts ``play_hang_seconds``.
+        """
+        if self._bot_stall_since is None:
+            self._bot_stall_since = time.monotonic()
+        self._bot_timeout_run += 1
+        if self._bot_timeout_run < BOT_TIMEOUT_RUN_LIMIT:
+            return False
+        return not any(not self.players[seat].is_bot for seat in self.pending)
+
     def _on_log_append(self, move: Move) -> None:
         self.last_move_at = time.monotonic()
+        # A seat actually acted. System timeouts must not look like progress.
+        if move.is_game and move.actor_seat is not None:
+            self._bot_stall_since = None
+            self._bot_timeout_run = 0
         if self._move_writer is not None:
             self._move_writer.submit(move)
 

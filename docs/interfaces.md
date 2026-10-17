@@ -199,7 +199,7 @@ Games type against the protocol. They never construct a host.
 
 Optional: `handle_query`, `final_view`, `active_seats()` (timeout/forfeit — override if seats can leave).
 
-Don’t call `bot_move` from `play()`. Call `request_input` so bots, humans, CLI, and the log share one path. Caps: `bot_move` 10s, `handle_query` 5s, `final_view` 5s, `run_replay` 15s. `play()` with no context progress for `play_hang_seconds` (default 45s) is cancelled. CPU-bound work: `run_cpu` (thread pool; softens event-loop stalls; true parallelism only when work releases the GIL).
+Don’t call `bot_move` from `play()`. Call `request_input` so bots, humans, CLI, and the log share one path. Caps: `bot_move` 10s, `handle_query` 5s, `final_view` 5s, `run_replay` 15s. `play()` with no real progress for `play_hang_seconds` (default 45s) is cancelled. Silence counts, and so does a run of failed bot moves. CPU-bound work: `run_cpu` (thread pool; softens event-loop stalls; true parallelism only when work releases the GIL).
 
 ### 5.4 Buttons and recording
 
@@ -215,7 +215,7 @@ Don’t call `bot_move` from `play()`. Call `request_input` so bots, humans, CLI
 
 `Move.args` holds payload fields. Slash **name** is the `source`.
 
-Replay re-runs `play()` with log-driven `ReplayContext`; every input is logged when accepted. `until="any"` keeps one winner. A bot that crashes or returns an invalid move gets a system timeout for that turn instead of ending the match.
+Replay re-runs `play()` with log-driven `ReplayContext`; every input is logged when accepted. `until="any"` keeps one winner. A bot that crashes or returns an invalid move gets a system timeout for that turn instead of ending the match. If that keeps happening and nobody makes a real move, the host abandons the match.
 
 ### 5.5 Three hosts
 

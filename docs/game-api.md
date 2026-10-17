@@ -175,7 +175,7 @@ Invalid submit (missing target, etc.): set a notice and `request_input` again. W
 | `form` | Field source → legal choice values (empty if the view has no form selects) |
 | `form_fields` | Field source → `FormSpec` (cardinality and default) |
 
-Bots must return `kind` GAME moves and never host/system sources. `validate_bot_move` rejects a form-field arg whose value is not in `form[source]`. `apply_bot_form` merges defaults first. A crash or invalid move is a system timeout for that turn, not a match end.
+Bots must return `kind` GAME moves and never host/system sources. `validate_bot_move` rejects a form-field arg whose value is not in `form[source]`. `apply_bot_form` merges defaults first. A crash or invalid move is a system timeout for that turn, not a match end. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
 
 ## GameContext
 

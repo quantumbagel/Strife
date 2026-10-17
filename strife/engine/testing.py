@@ -269,6 +269,8 @@ class MockContext:
             raise
         except Exception:
             # Same as the live host: the turn becomes a system timeout, but say why.
+            # The live host abandons a match that never gets a real move.
+            # This context has no session and keeps going.
             log.exception("Bot move failed for seat %s; logging a timeout", seat)
             return None
         return move

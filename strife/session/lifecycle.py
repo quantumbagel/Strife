@@ -61,6 +61,16 @@ class SessionLifecycleMixin:
                     player.seat: "Abandoned (bot restart)" for player in self.players
                 },
             )
+        elif reason == "stalled":
+            await self._notify_thread(self.text.get("match.session_stalled"))
+            outcome = GameOutcome(
+                results={},
+                summary={"reason": reason},
+                description=self.text.get("match.session_stalled_description"),
+                player_descriptions={
+                    player.seat: "Abandoned" for player in self.players
+                },
+            )
         else:
             outcome = GameOutcome(
                 results={},

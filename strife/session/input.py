@@ -254,10 +254,34 @@ class SessionInputMixin:
 
         return handled
 
+    async def _stop_if_bot_run_exhausted(self, stalled: bool) -> None:
+        """Abandon a match whose only progress is failed bot moves.
+
+        Called after the session lock is released. From the game task this
+        raises ``CancelledError`` so ``play()`` unwinds; ``cancel`` does not
+        cancel the task it is running on. From the scheduler it only cancels.
+        """
+        if not stalled:
+            return
+        log.error(
+            "Play stalled for session %s (bot timeouts with no real move)",
+            self.id,
+        )
+        await self.cancel("stalled")
+        task = self.task
+        if task is not None and task is asyncio.current_task():
+            raise asyncio.CancelledError
+
     async def force_move(self, seat: int, move: Move) -> None:
+        stalled = False
         async with self.lock:
-            self._accept_move(seat, move)
+            accepted = self._accept_move(seat, move)
+            # Takeover is the only caller that injects a timeout here, and
+            # that timeout is a failed bot move.
+            if accepted is not None and move.is_system and move.source == "timeout":
+                stalled = self.note_bot_timeout()
         await self.refresh_header()
+        await self._stop_if_bot_run_exhausted(stalled)
 
     async def force_forfeit(self, seat: int, reason: str) -> bool:
         """Hand a removed seat's pending input a ``forfeit`` and log the removal.
@@ -343,8 +367,13 @@ class SessionInputMixin:
                 log.exception("Bot move failed for seat %s", actor)
                 move = _system_timeout_move(actor)
             await self._update_surface(view)
+            stalled = False
             async with self.lock:
-                return self.log.record(move)
+                recorded = self.log.record(move)
+                if move.is_system and move.source == "timeout":
+                    stalled = self.note_bot_timeout()
+            await self._stop_if_bot_run_exhausted(stalled)
+            return recorded
 
         fields = form_fields(view)
         loop = asyncio.get_running_loop()
@@ -443,6 +472,8 @@ class SessionInputMixin:
                         },
                     )
                     self._phase_timeout_index = logged.turn_index
+                    stalled = self.note_bot_timeout()
+                await self._stop_if_bot_run_exhausted(stalled)
                 return {}
             async with self.lock:
                 return {bot_seat: self.log.record(move)}
@@ -536,6 +567,7 @@ class SessionInputMixin:
                     done, _pending = await asyncio.wait(
                         waiters, return_when=asyncio.FIRST_COMPLETED
                     )
+                    stalled = False
                     async with self.lock:
                         for seat, future in futures.items():
                             # Not just `done`: a submit can land between the deadline
@@ -569,6 +601,8 @@ class SessionInputMixin:
                                     as_timeout=True,
                                     seats=sorted(humans),
                                 )
+                                stalled = self.note_bot_timeout()
+                    await self._stop_if_bot_run_exhausted(stalled)
                 finally:
                     if phase_timeout is not None and not phase_timeout.done():
                         phase_timeout.cancel()
@@ -602,8 +636,12 @@ class SessionInputMixin:
                 except Exception:  # noqa: BLE001
                     log.exception("Bot move failed for seat %s", seat)
                     move = _system_timeout_move(seat)
+                stalled = False
                 async with self.lock:
                     results[seat] = self.log.record(move)
+                    if move.is_system and move.source == "timeout":
+                        stalled = self.note_bot_timeout()
+                await self._stop_if_bot_run_exhausted(stalled)
 
             for seat, future in futures.items():
                 results[seat] = await future
