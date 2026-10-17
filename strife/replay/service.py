@@ -413,7 +413,23 @@ class ReplayService:
                 owner_id=owner_id,
             )
 
-        modal = PageJumpModal(
+        service = self
+
+        class _OwnerJumpModal(PageJumpModal):
+            async def interaction_check(
+                self, modal_interaction: discord.Interaction, /
+            ) -> bool:
+                # Pager buttons require the opener. A finished submit closes the
+                # modal, so a stolen submit has to be refused here: the opener
+                # can still use it, and it cannot turn their pages.
+                if modal_interaction.user.id == owner_id:
+                    return True
+                await service.user_errors.send(
+                    modal_interaction, "common.replay_owner_only"
+                )
+                return False
+
+        modal = _OwnerJumpModal(
             title=self.text.get("replay.jump_modal_title"),
             label=self.text.get("replay.jump_modal_label"),
             placeholder=self.text.get("replay.jump_modal_placeholder"),

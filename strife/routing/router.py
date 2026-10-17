@@ -7,7 +7,10 @@ import discord
 
 from strife.config.text import TextConfig
 from strife.logging import get_logger
-from strife.presentation.feedback import disable_feedback_actions
+from strife.presentation.feedback import (
+    disable_feedback_actions,
+    view_belongs_to_clicked_resource,
+)
 from strife.presentation.user_error import ErrorContext, UserErrorPresenter
 from strife.routing import prefixes as P
 from strife.routing.custom_id import CustomIdEncoder, CustomIdError, PayloadExpired
@@ -185,13 +188,36 @@ class InteractionRouter:
         if waiting_on_others and self.lobby is not None:
             await self.lobby.user_success.send(interaction, "game.action_received")
 
+    def _replay_open_target(
+        self, route, interaction: discord.Interaction
+    ) -> str | int | None:
+        """Signed match id, or a select's match code.
+
+        ``MatchRepository.get`` treats an int as a primary key. Those ids only
+        come from the signed custom_id (a ``fresh`` results button). A profile
+        select's values are match codes. A client integer is neither, and used
+        to open whatever match that id happened to be.
+        """
+        if route.payload.get("fresh"):
+            return route.resource_id
+        data = interaction.data if interaction.data else None
+        values = data.get("values") if data else None
+        if not values:
+            return route.resource_id
+        raw = values[0]
+        if isinstance(raw, str):
+            return raw
+        return None
+
     async def _handle_replay(self, route, interaction: discord.Interaction) -> None:
         if self.replay is None:
             await self._error(interaction, "common.error")
             return
         if route.source == "open" or route.payload.get("fresh"):
-            values = interaction.data.get("values") if interaction.data else None
-            target = values[0] if values else route.resource_id
+            target = self._replay_open_target(route, interaction)
+            if target is None:
+                await self._error(interaction, "common.match_not_found")
+                return
             await self.replay.open(interaction, target)
             return
         owner_id = int(route.payload.get("owner", interaction.user.id))
@@ -316,17 +342,18 @@ class InteractionRouter:
         if interaction.message:
             try:
                 view = discord.ui.LayoutView.from_message(interaction.message)
-                for item in view.walk_children():
-                    if hasattr(item, "disabled"):
-                        item.disabled = True
+                if view_belongs_to_clicked_resource(view, interaction):
+                    for item in view.walk_children():
+                        if hasattr(item, "disabled"):
+                            item.disabled = True
 
-                if not interaction.response.is_done():
-                    await interaction.response.edit_message(view=view)
-                else:
-                    await interaction.message.edit(view=view)
+                    if not interaction.response.is_done():
+                        await interaction.response.edit_message(view=view)
+                    else:
+                        await interaction.message.edit(view=view)
 
-                await self._error(interaction, message_key)
-                return
+                    await self._error(interaction, message_key)
+                    return
             except Exception as exc:  # noqa: BLE001
                 log.warning("Failed to disable components on old message: %s", exc)
 

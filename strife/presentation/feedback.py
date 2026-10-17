@@ -115,11 +115,47 @@ async def send_ephemeral_feedback(
         await interaction.followup.send(view=compiled, ephemeral=True)
 
 
+def _resource_id_from_custom_id(custom_id: object) -> int | None:
+    if not isinstance(custom_id, str):
+        return None
+    _prefix, sep, rest = custom_id.partition(":")
+    if not sep:
+        return None
+    rid, slash, _body = rest.partition("/")
+    if not slash:
+        return None
+    try:
+        return int(rid)
+    except ValueError:
+        return None
+
+
+def view_belongs_to_clicked_resource(
+    view: discord.ui.LayoutView, interaction: discord.Interaction
+) -> bool:
+    """True when *view* already has a control for the resource in the click.
+
+    The resource id is the integer in the signed custom_id. Disabling
+    ``interaction.message`` unconditionally lets a dead game, lobby, or
+    forfeit id turn off whatever message it was attached to.
+    """
+    data = interaction.data
+    clicked = _resource_id_from_custom_id(data.get("custom_id") if data else None)
+    if clicked is None:
+        return False
+    for item in view.walk_children():
+        if _resource_id_from_custom_id(getattr(item, "custom_id", None)) == clicked:
+            return True
+    return False
+
+
 async def disable_feedback_actions(interaction: discord.Interaction) -> None:
     if not interaction.message:
         return
     try:
         view = discord.ui.LayoutView.from_message(interaction.message)
+        if not view_belongs_to_clicked_resource(view, interaction):
+            return
         for item in view.walk_children():
             if hasattr(item, "disabled"):
                 item.disabled = True

@@ -31,6 +31,7 @@ replay_still_live = "Wait until the match finishes, then open the replay with th
 replay_unavailable = "Updates to games and the bot can break old replays."
 replay_old_format = "Matches played before platform 3.0 can't be replayed."
 replay_load_failed = "The recorded moves could not be replayed. This can happen after game updates or if the match data is incomplete."
+replay_owner_only = "This replay belongs to the player who opened it. Run /strife replay to open your own."
 
 [lobby]
 title = "Queueing for {game_name}..."
