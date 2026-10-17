@@ -12,9 +12,10 @@ from strife.engine.log_cursor import (
     LogCursor,
     LogEnded,
     ReplayDivergence,
+    is_match_ending,
     log_ends_match,
 )
-from strife.engine.players import Move, Player
+from strife.engine.players import GameOutcome, Move, Player
 from strife.engine.requests import SeatPrompt, TimeoutConsequence
 from strife.logging import get_logger
 from strife.presentation.components import LayoutView, disable_all
@@ -100,6 +101,7 @@ class ReplayContext:
         self._pending_banner: dict | None = None
         self._last_answer_actor: int | None = None
         self._last_answer_time: datetime | None = None
+        self.ended_on_prompt = False
 
     @property
     def is_replay(self) -> bool:
@@ -157,7 +159,7 @@ class ReplayContext:
         self._last_frozen = frozen
         self._step += 1
 
-    async def _finish(self, outcome: Any) -> None:
+    async def _finish(self, outcome: Any, *, ended_on_prompt: bool = False) -> None:
         final_live = None
         if outcome is not None:
             final_live = await self._game.final_view(self, outcome)
@@ -165,6 +167,8 @@ class ReplayContext:
         if view is None:
             return
         rendered = self._game.render_replay(self, view)
+        if rendered is None and final_live is not None and self._last_view is not None:
+            rendered = self._game.render_replay(self, self._last_view)
         if rendered is None:
             return
         frozen = freeze_view(rendered)
@@ -172,8 +176,12 @@ class ReplayContext:
         actor = self._last_answer_actor
         takeover = self._pending_banner
         self._pending_banner = None
-        if self._frames and self._frames[-1].view == frozen:
-            last = self._frames[-1]
+        last = self._frames[-1] if self._frames else None
+        # A cancel arrives while the board is still asking for a move. Show the
+        # finished board in that frame instead of leaving "to act" up.
+        if last is not None and (last.view == frozen or ended_on_prompt):
+            if ended_on_prompt and ts is None:
+                ts = last.timestamp
             self._frames[-1] = ReplayFrame(
                 index=last.index,
                 turn_label="Final",
@@ -208,8 +216,14 @@ class ReplayContext:
         timeout_consequence: TimeoutConsequence | None = None,
         conceal_actors: bool = False,
     ) -> Move:
+        before = len(self._frames)
         self._maybe_frame(view)
-        move = self._log.take_input(actor)
+        try:
+            move = self._log.take_input(actor)
+        except LogEnded:
+            if len(self._frames) > before:
+                self.ended_on_prompt = True
+            raise
         self._note_answer(move)
         return move
 
@@ -226,11 +240,17 @@ class ReplayContext:
         timeout_consequence: TimeoutConsequence | None = None,
         conceal_actors: bool = False,
     ) -> dict[int, Move]:
+        before = len(self._frames)
         self._maybe_frame(view)
-        if until == "any":
-            results = self._log.take_inputs_any(actors)
-        else:
-            results = self._log.take_inputs_all(actors)
+        try:
+            if until == "any":
+                results = self._log.take_inputs_any(actors)
+            else:
+                results = self._log.take_inputs_all(actors)
+        except LogEnded:
+            if len(self._frames) > before:
+                self.ended_on_prompt = True
+            raise
         for move in results.values():
             self._note_answer(move)
         return results
@@ -265,6 +285,8 @@ async def run_replay(
     except LogEnded as ended:
         if not ended.match_ended and not log_ends_match(moves):
             raise ReplayDivergence("log ends before the match does") from ended
+        if outcome is None and ended.match_ended:
+            outcome = _outcome_for_match_end(game, moves)
     leftover = ctx._log._moves[ctx._log.position :]
     if play_returned:
         unconsumed_game = [row for row in leftover if row.is_game]
@@ -282,5 +304,55 @@ async def run_replay(
             type(game).__name__,
             len(leftover),
         )
-    await ctx._finish(outcome)
+    await ctx._finish(
+        outcome, ended_on_prompt=ctx.ended_on_prompt and outcome is not None
+    )
     return frames
+
+
+def _outcome_for_match_end(game: Game, moves: Sequence[Move]) -> GameOutcome:
+    """Outcome for a log that stops on game_end / forfeit before play() returns.
+
+    The stored row often has only a reason, so this does not call
+    ``forfeit_end_outcome`` (some games mutate seats there).
+    """
+    ending = next(move for move in moves if is_match_ending(move))
+    args = ending.args or {}
+    raw_reason = args.get("reason")
+    if isinstance(raw_reason, str) and raw_reason:
+        reason = raw_reason
+    elif ending.source == "forfeit":
+        reason = "forfeit"
+    else:
+        reason = "cancelled"
+    summary: dict[str, Any] = {"reason": reason}
+    seat = ending.actor_seat
+    if not isinstance(seat, int):
+        raw_seat = args.get("seat")
+        seat = raw_seat if isinstance(raw_seat, int) else None
+    return GameOutcome(
+        results={},
+        summary=summary,
+        description=_match_end_description(game, reason, seat, summary),
+        player_descriptions={},
+    )
+
+
+def _match_end_description(
+    game: Game, reason: str, seat: int | None, summary: dict[str, Any]
+) -> str:
+    player = None
+    if isinstance(seat, int):
+        player = next((p for p in game.players if p.seat == seat), None)
+    if player is not None:
+        summary["forfeiter"] = player.seat
+        if reason == "timeout":
+            return f"{player} timed out"
+        if reason == "forfeit":
+            return f"{player} forfeited"
+        return f"{player} {reason.replace('_', ' ')}"
+    if reason == "forfeit":
+        return "Forfeited"
+    if reason == "timeout":
+        return "Timed out"
+    return reason.replace("_", " ").capitalize()

@@ -60,47 +60,53 @@ class ConnectFour(TurnBasedGame):
             return "Draw — the board is full.", "hmm"
         return "Game over.", "error"
 
-    def get_valid_moves(self) -> list[int]:
-        return [c for c in range(7) if self.board[c] is None]
+    def get_valid_moves(self, board: list[int | None] | None = None) -> list[int]:
+        cells = self.board if board is None else board
+        return [c for c in range(7) if cells[c] is None]
 
-    def get_next_open_row(self, col: int) -> int | None:
+    def get_next_open_row(
+        self, col: int, board: list[int | None] | None = None
+    ) -> int | None:
+        cells = self.board if board is None else board
         for r in range(5, -1, -1):
-            if self.board[r * 7 + col] is None:
+            if cells[r * 7 + col] is None:
                 return r
         return None
 
-    def _winning_line(self, seat: int) -> list[int] | None:
+    def _winning_line(
+        self, seat: int, board: list[int | None] | None = None
+    ) -> list[int] | None:
+        cells = self.board if board is None else board
         for r in range(6):
             for c in range(4):
                 indices = [r * 7 + c + i for i in range(4)]
-                if all(self.board[idx] == seat for idx in indices):
+                if all(cells[idx] == seat for idx in indices):
                     return indices
 
         for c in range(7):
             for r in range(3):
                 indices = [(r + i) * 7 + c for i in range(4)]
-                if all(self.board[idx] == seat for idx in indices):
+                if all(cells[idx] == seat for idx in indices):
                     return indices
 
         for r in range(3):
             for c in range(4):
                 indices = [(r + i) * 7 + (c + i) for i in range(4)]
-                if all(self.board[idx] == seat for idx in indices):
+                if all(cells[idx] == seat for idx in indices):
                     return indices
 
         for r in range(3, 6):
             for c in range(4):
                 indices = [(r - i) * 7 + (c + i) for i in range(4)]
-                if all(self.board[idx] == seat for idx in indices):
+                if all(cells[idx] == seat for idx in indices):
                     return indices
 
         return None
 
     def _check_win_at(self, idx: int, seat: int) -> list[int] | None:
-        self.board[idx] = seat
-        line = self._winning_line(seat)
-        self.board[idx] = None
-        return line
+        board = list(self.board)
+        board[idx] = seat
+        return self._winning_line(seat, board)
 
     def _check_win_for_player(self, seat: int) -> list[int] | None:
         return self._winning_line(seat)
@@ -190,19 +196,17 @@ class ConnectFour(TurnBasedGame):
             for c in range(7):
                 idx = r * 7 + c
                 occupant = self.board[idx]
-                if highlight and idx in highlight:
-                    if occupant == 0:
-                        row_emojis.append(ctx.emoji.get("red"))
-                    elif occupant == 1:
-                        row_emojis.append(ctx.emoji.get("yellow"))
-                    else:
-                        row_emojis.append(ctx.emoji.get("empty"))
-                elif occupant == 0:
-                    row_emojis.append(ctx.emoji.get("red"))
+                if occupant == 0:
+                    disc = ctx.emoji.get("red")
                 elif occupant == 1:
-                    row_emojis.append(ctx.emoji.get("yellow"))
+                    disc = ctx.emoji.get("yellow")
                 else:
-                    row_emojis.append(ctx.emoji.get("empty"))
+                    disc = ctx.emoji.get("empty")
+                # No win-disc art exists. Mark the four with the platform
+                # success emoji, the same one the headline already uses.
+                if highlight and idx in highlight and occupant is not None:
+                    disc = f"{ctx.emoji.get('success')}{disc}"
+                row_emojis.append(disc)
             board_text += " ".join(row_emojis) + "\n"
 
         add_body(container, board_text)
