@@ -7,11 +7,18 @@ import pytest
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     click_tile,
+    create_lobby,
     start_match,
     wait_source,
     wait_spyfall_secrets,
 )
-from tests.harness.render import buttons, enabled_select, find_board, refresh_message
+from tests.harness.render import (
+    buttons,
+    custom_id_for,
+    enabled_select,
+    find_board,
+    refresh_message,
+)
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(180)]
@@ -99,3 +106,137 @@ async def test_view_replay_ignores_client_match_ids(harness: BotHarness) -> None
         assert not harness.shows(blob, "replay.title", code=spyfall["code"]), blob
         assert location not in blob, blob[:2000]
         assert spy.mention not in blob, blob[:2000]
+
+
+def _enabled_tiles(message: dict) -> list[str]:
+    return [
+        button.source
+        for button in buttons(message)
+        if button.source and button.source.startswith("tile_") and not button.disabled
+    ]
+
+
+async def _win_ttt(
+    harness: BotHarness,
+    thread_id: int,
+    board: dict,
+    players: tuple[FakeUser, FakeUser],
+) -> dict:
+    for i, (col, row) in enumerate(_WIN):
+        board = await click_tile(players[i % 2], board, col, row)
+    match = await harness.match_row(thread_id=thread_id)
+    assert match is not None
+    return await harness.wait_status(match, "completed")
+
+
+async def test_dead_game_custom_id_does_not_disable_a_live_board(
+    harness: BotHarness,
+) -> None:
+    old = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    opening = find_board(harness, old.id, source_prefix="tile_", count=9)
+    dead_id = custom_id_for(opening, "tile_22")
+    await _win_ttt(harness, old.id, opening, (harness.alice, harness.bob))
+    assert harness.bot.sessions is not None
+    await harness.wait_for(
+        lambda: harness.bot.sessions.get_game(old.id) is None,
+        timeout=10.0,
+        message="finished session was not unregistered",
+    )
+
+    own = await harness.alice.click_custom_id(opening, dead_id)
+    assert harness.shows(own.text(), "common.game_ended"), own.text()
+
+    live = await start_match(
+        harness, "tictactoe", creator=harness.carol, joiners=[harness.dave]
+    )
+    board = find_board(harness, live.id, source_prefix="tile_", count=9)
+    before = _enabled_tiles(board)
+    assert before
+    row = await harness.match_row(thread_id=live.id)
+    assert row is not None and row["status"] == "live"
+    match_id = int(row["id"])
+    moves_before = len(await harness.moves(match_id))
+
+    forged = await harness.eve.click_custom_id(board, dead_id)
+    assert harness.shows(forged.text(), "common.game_ended"), forged.text()
+    updated = refresh_message(harness, board)
+    after = _enabled_tiles(updated)
+    still = await harness.match_row(match_id=match_id)
+    assert still is not None and still["status"] == "live"
+    assert after == before, [(b.source, b.disabled) for b in buttons(updated)]
+    assert len(await harness.moves(match_id)) == moves_before
+
+    await click_tile(harness.carol, updated, 0, 0)
+    assert len(await harness.moves(match_id)) == moves_before + 1
+
+
+async def test_forfeit_custom_id_does_not_disable_another_match(
+    harness: BotHarness,
+) -> None:
+    alice_game = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    victim = await start_match(
+        harness, "tictactoe", creator=harness.carol, joiners=[harness.dave]
+    )
+    victim_board = find_board(harness, victim.id, source_prefix="tile_", count=9)
+    before = _enabled_tiles(victim_board)
+    assert before
+    victim_row = await harness.match_row(thread_id=victim.id)
+    assert victim_row is not None
+    victim_id = int(victim_row["id"])
+    moves_before = len(await harness.moves(victim_id))
+
+    blocked = await harness.alice.slash("play", game="tictactoe")
+    feedback = blocked.view()
+    forfeit_id = custom_id_for(feedback, "forfeit")
+
+    result = await harness.alice.click_custom_id(victim_board, forfeit_id)
+    assert harness.shows(result.text(), "match.forfeited"), result.text()
+    updated = refresh_message(harness, victim_board)
+    assert _enabled_tiles(updated) == before
+    still = await harness.match_row(match_id=victim_id)
+    assert still is not None and still["status"] == "live"
+    assert len(await harness.moves(victim_id)) == moves_before
+
+    alice_row = await harness.match_row(thread_id=alice_game.id)
+    assert alice_row is not None
+    await harness.wait_status(alice_row, "abandoned")
+
+
+async def test_dead_lobby_custom_id_does_not_disable_a_live_board(
+    harness: BotHarness,
+) -> None:
+    card = await create_lobby(harness, harness.alice)
+    join_id = custom_id_for(card, "join")
+    harness.discord.fail_next(
+        "DELETE", "/channels/{channel_id}/messages/{message_id}", status=404
+    )
+    ended = await harness.alice.slash("strife", subcommand="lobby end")
+    assert harness.shows(ended.text(), "lobby.closed"), ended.text()
+    surviving = refresh_message(harness, card)
+    assert any(
+        button.source == "join" and not button.disabled for button in buttons(surviving)
+    )
+
+    dead = await harness.bob.click_custom_id(surviving, join_id)
+    assert harness.shows(dead.text(), "lobby.already_dead"), dead.text()
+    closed = refresh_message(harness, surviving)
+    assert not any(
+        button.source == "join" and not button.disabled for button in buttons(closed)
+    )
+
+    live = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    board = find_board(harness, live.id, source_prefix="tile_", count=9)
+    before = _enabled_tiles(board)
+    assert before
+    forged = await harness.carol.click_custom_id(board, join_id)
+    assert harness.shows(forged.text(), "lobby.already_dead"), forged.text()
+    updated = refresh_message(harness, board)
+    assert _enabled_tiles(updated) == before
+    row = await harness.match_row(thread_id=live.id)
+    assert row is not None and row["status"] == "live"

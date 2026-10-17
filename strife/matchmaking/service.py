@@ -18,6 +18,7 @@ from strife.matchmaking.lobby_view import build_lobby_view
 from strife.matchmaking.registries import SessionRegistries
 from strife.presentation.compiler import Compiler
 from strife.presentation.emoji import EmojiResolver
+from strife.presentation.feedback import view_belongs_to_clicked_resource
 from strife.presentation.settings import int_setting_bounds
 from strife.presentation.user_error import ErrorContext, UserErrorPresenter
 from strife.presentation.user_success import UserSuccessPresenter
@@ -229,17 +230,18 @@ class LobbyService(
         if interaction.message:
             try:
                 view = discord.ui.LayoutView.from_message(interaction.message)
-                for item in view.walk_children():
-                    if hasattr(item, "disabled"):
-                        item.disabled = True
+                if view_belongs_to_clicked_resource(view, interaction):
+                    for item in view.walk_children():
+                        if hasattr(item, "disabled"):
+                            item.disabled = True
 
-                if not interaction.response.is_done():
-                    await interaction.response.edit_message(view=view)
-                else:
-                    await interaction.message.edit(view=view)
+                    if not interaction.response.is_done():
+                        await interaction.response.edit_message(view=view)
+                    else:
+                        await interaction.message.edit(view=view)
 
-                await self._error(interaction, message_key)
-                return
+                    await self._error(interaction, message_key)
+                    return
             except Exception as exc:  # noqa: BLE001
                 log.warning(
                     "Failed to disable components on closed lobby message: %s", exc

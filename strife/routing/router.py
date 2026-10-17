@@ -7,7 +7,10 @@ import discord
 
 from strife.config.text import TextConfig
 from strife.logging import get_logger
-from strife.presentation.feedback import disable_feedback_actions
+from strife.presentation.feedback import (
+    disable_feedback_actions,
+    view_belongs_to_clicked_resource,
+)
 from strife.presentation.user_error import ErrorContext, UserErrorPresenter
 from strife.routing import prefixes as P
 from strife.routing.custom_id import CustomIdEncoder, CustomIdError, PayloadExpired
@@ -339,17 +342,18 @@ class InteractionRouter:
         if interaction.message:
             try:
                 view = discord.ui.LayoutView.from_message(interaction.message)
-                for item in view.walk_children():
-                    if hasattr(item, "disabled"):
-                        item.disabled = True
+                if view_belongs_to_clicked_resource(view, interaction):
+                    for item in view.walk_children():
+                        if hasattr(item, "disabled"):
+                            item.disabled = True
 
-                if not interaction.response.is_done():
-                    await interaction.response.edit_message(view=view)
-                else:
-                    await interaction.message.edit(view=view)
+                    if not interaction.response.is_done():
+                        await interaction.response.edit_message(view=view)
+                    else:
+                        await interaction.message.edit(view=view)
 
-                await self._error(interaction, message_key)
-                return
+                    await self._error(interaction, message_key)
+                    return
             except Exception as exc:  # noqa: BLE001
                 log.warning("Failed to disable components on old message: %s", exc)
 
