@@ -18,8 +18,30 @@ from strife.presentation.components import (
 )
 from strife.presentation.emoji import EmojiResolver
 from strife.presentation.roster import member_line
-from strife.presentation.settings import format_settings_rules
+from strife.presentation.settings import SELECT_OPTION_LIMIT, format_settings_rules
 from strife.routing import prefixes as P
+
+# Two pages stay under the 40-component message budget. Further requests
+# stay on the approve and deny commands.
+_JOIN_REQUEST_MENU_PAGES = 2
+
+
+def _pending_request_pages(
+    pending: dict[int, str],
+) -> tuple[list[list[tuple[int, str]]], int]:
+    """Newest requests first, at most two menus of 25.
+
+    The leftover count is everyone who did not fit, so the title does not
+    count a person the menus cannot select.
+    """
+    newest_first = list(reversed(pending.items()))
+    cap = SELECT_OPTION_LIMIT * _JOIN_REQUEST_MENU_PAGES
+    listed = newest_first[:cap]
+    pages = [
+        listed[start : start + SELECT_OPTION_LIMIT]
+        for start in range(0, len(listed), SELECT_OPTION_LIMIT)
+    ]
+    return pages, len(newest_first) - len(listed)
 
 
 def build_lobby_view(
@@ -233,18 +255,19 @@ def build_lobby_view(
 
     # Public lobbies have no approval step; requesters can just press Join.
     if lobby.private and lobby.pending_requests:
+        pages, hidden = _pending_request_pages(lobby.pending_requests)
+        page_count = len(pages)
         container.add_separator()
         container.add_text(
             TextDisplay(
                 markdown_content=text.get(
                     "lobby.join_requests_title",
-                    count=len(lobby.pending_requests),
+                    count=sum(len(page) for page in pages),
                     user_emoji=emoji.get("user"),
                 ),
                 size_style=TextSize.SUBHEADER,
             )
         )
-        pending_items = list(lobby.pending_requests.items())[:25]
         container.add_text(
             TextDisplay(
                 markdown_content=text.get("lobby.join_requests_creator_hint"),
@@ -258,47 +281,71 @@ def build_lobby_view(
                     size_style=TextSize.BODY,
                 )
             )
-        if not lobby_full:
+        if hidden:
+            container.add_text(
+                TextDisplay(
+                    markdown_content=text.get("lobby.join_requests_more", count=hidden),
+                    size_style=TextSize.BODY,
+                )
+            )
+        for index, page in enumerate(pages):
+            page_kwargs = {"page": index + 1, "pages": page_count}
+            payload = {"page": index} if index else None
+            if not lobby_full:
+                approve_placeholder = (
+                    text.get("lobby.approve_request_placeholder")
+                    if page_count == 1
+                    else text.get(
+                        "lobby.approve_request_page_placeholder", **page_kwargs
+                    )
+                )
+                container.add_described_select(
+                    DescribedSelect(
+                        description=text.get("lobby.approve_request_select_desc"),
+                        select=Select(
+                            source="approve",
+                            placeholder=approve_placeholder,
+                            choices=[
+                                SelectChoice(
+                                    label=name,
+                                    value=str(uid),
+                                    description=text.get("lobby.approve_request_desc"),
+                                    emoji="success",
+                                )
+                                for uid, name in page
+                            ],
+                            route_prefix=P.LOBBY_APPROVE,
+                            resource_id=lobby.thread_id,
+                            payload=payload,
+                        ),
+                    )
+                )
+            deny_placeholder = (
+                text.get("lobby.deny_request_placeholder")
+                if page_count == 1
+                else text.get("lobby.deny_request_page_placeholder", **page_kwargs)
+            )
             container.add_described_select(
                 DescribedSelect(
-                    description=text.get("lobby.approve_request_select_desc"),
+                    description=text.get("lobby.deny_request_select_desc"),
                     select=Select(
-                        source="approve",
-                        placeholder=text.get("lobby.approve_request_placeholder"),
+                        source="deny",
+                        placeholder=deny_placeholder,
                         choices=[
                             SelectChoice(
                                 label=name,
                                 value=str(uid),
-                                description=text.get("lobby.approve_request_desc"),
-                                emoji="success",
+                                description=text.get("lobby.deny_request_desc"),
+                                emoji="error",
                             )
-                            for uid, name in pending_items
+                            for uid, name in page
                         ],
-                        route_prefix=P.LOBBY_APPROVE,
+                        route_prefix=P.LOBBY_DENY,
                         resource_id=lobby.thread_id,
+                        payload=payload,
                     ),
                 )
             )
-        container.add_described_select(
-            DescribedSelect(
-                description=text.get("lobby.deny_request_select_desc"),
-                select=Select(
-                    source="deny",
-                    placeholder=text.get("lobby.deny_request_placeholder"),
-                    choices=[
-                        SelectChoice(
-                            label=name,
-                            value=str(uid),
-                            description=text.get("lobby.deny_request_desc"),
-                            emoji="error",
-                        )
-                        for uid, name in pending_items
-                    ],
-                    route_prefix=P.LOBBY_DENY,
-                    resource_id=lobby.thread_id,
-                ),
-            )
-        )
 
     # Finally, add the fully populated container to the view
     view.add_container(container)
