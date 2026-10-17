@@ -90,6 +90,10 @@ _LOWER_PIECES = frozenset("nbrqk")
 # The refusal is quoted on the board. Discord text displays die at 4000
 # characters, and a slash string can be far longer than a legal move.
 _MOVE_ECHO_LIMIT = 80
+# A submit this far past zero still loses on time. A larger gap is not
+# thinking time: resume rewinds the previous timestamp, and the host
+# re-arms the deadline from the moment the match goes live again.
+_LATE_FLAG_GRACE = 30.0
 
 
 def _without_ep_suffix(text: str) -> str:
@@ -370,26 +374,52 @@ class Chess(TurnBasedGame):
             return f"Chess960{pos}"
         return variant.capitalize()
 
+    def _naive_utc(self, moment):
+        if moment.tzinfo is not None:
+            return moment.astimezone(UTC).replace(tzinfo=None)
+        return moment
+
+    def _elapsed_seconds(self, move: Move) -> float | None:
+        if (
+            not self.time_control_active
+            or move.actor_seat is None
+            or self.last_move_time is None
+            or move.created_at is None
+        ):
+            return None
+        return (
+            self._naive_utc(move.created_at) - self._naive_utc(self.last_move_time)
+        ).total_seconds()
+
+    def _is_past_flag(self, move: Move) -> bool:
+        """True when this move arrived after the mover's clock hit zero.
+
+        A gap longer than the remaining time plus ``_LATE_FLAG_GRACE`` is
+        downtime from a restart, not a late move. The host re-arms the
+        deadline, so that gap is not charged and the move still counts.
+        """
+        elapsed = self._elapsed_seconds(move)
+        if elapsed is None or move.actor_seat is None:
+            return False
+        remaining = self.clocks[move.actor_seat]
+        if remaining <= 0 < elapsed:
+            return True
+        if elapsed <= remaining:
+            return False
+        return elapsed <= remaining + _LATE_FLAG_GRACE
+
     def _consume_thinking_time(self, move: Move) -> None:
         """Subtract elapsed clock time without applying increment."""
         if not self.time_control_active or move.actor_seat is None:
             return
-        if self.last_move_time is not None and move.created_at is not None:
-            t1 = self.last_move_time
-            t2 = move.created_at
-            if t1.tzinfo is not None:
-                t1 = t1.astimezone(UTC).replace(tzinfo=None)
-            if t2.tzinfo is not None:
-                t2 = t2.astimezone(UTC).replace(tzinfo=None)
-            elapsed = (t2 - t1).total_seconds()
-            self.clocks[move.actor_seat] = max(
-                0.0, self.clocks[move.actor_seat] - elapsed
-            )
+        elapsed = self._elapsed_seconds(move)
+        if elapsed is not None:
+            remaining = self.clocks[move.actor_seat]
+            if elapsed < 0 or elapsed > remaining + _LATE_FLAG_GRACE:
+                elapsed = 0.0
+            self.clocks[move.actor_seat] = max(0.0, remaining - elapsed)
         if move.created_at is not None:
-            stamped = move.created_at
-            if stamped.tzinfo is not None:
-                stamped = stamped.astimezone(UTC).replace(tzinfo=None)
-            self.last_move_time = stamped
+            self.last_move_time = self._naive_utc(move.created_at)
 
     def _tick_clock(self, move: Move) -> None:
         self._consume_thinking_time(move)
@@ -403,6 +433,9 @@ class Chess(TurnBasedGame):
             move_text = move.source
         m = parse_user_move(self.board, move_text)
         if m is None:
+            return
+        if self._is_past_flag(move):
+            self._consume_thinking_time(move)
             return
         self._tick_clock(move)
         self.board.push(m)
@@ -478,10 +511,7 @@ class Chess(TurnBasedGame):
             and self.last_move_time is None
             and ctx.started_at is not None
         ):
-            stamped = ctx.started_at
-            if stamped.tzinfo is not None:
-                stamped = stamped.astimezone(UTC).replace(tzinfo=None)
-            self.last_move_time = stamped
+            self.last_move_time = self._naive_utc(ctx.started_at)
 
         while True:
             outcome = self._outcome()
@@ -533,7 +563,16 @@ class Chess(TurnBasedGame):
 
                     m = parse_user_move(self.board, move_text)
                     if m is not None:
+                        before = len(self.board.move_stack)
                         self.apply_move(move)
+                        if len(self.board.move_stack) == before:
+                            if self.time_control_active and self.clocks[seat] <= 0:
+                                return self._clock_loss_outcome(seat)
+                            error_msg = (
+                                "Invalid or illegal move: "
+                                f"'{_quoted_move(move_text)}'. Try again."
+                            )
+                            continue
                         await ctx.record_event(move.source, dict(move.args))
                         error_msg = None
                         break

@@ -9,18 +9,23 @@ A few cases set a position no short Discord game can reach; those call
 from __future__ import annotations
 
 import random
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import asyncpg
 import chess
 import pytest
 
 from strife.config.emoji import load_emoji_config
-from strife.engine.players import Player
+from strife.engine.context import noop_turn_deadline
+from strife.engine.players import Move, Player
 from strife.engine.testing import MockContext, ScriptExhausted
 from strife.games.chess.game import Chess
 from strife.presentation.emoji import EmojiResolver
 from tests.harness.bot import BotHarness
-from tests.harness.driver import start_match
+from tests.harness.driver import live_game, start_match
+from tests.harness.render import all_public_text
 from tests.harness.users import FakeUser
 
 _EMOJI = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game(
@@ -125,6 +130,167 @@ async def test_huge_illegal_move_does_not_abandon_the_match(
     assert not harness.shows(reply.text(), "common.cannot_act"), reply.text()
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
+
+
+def _clocked_game(*, increment: int) -> Chess:
+    players = [
+        Player(seat=0, user_id=1, display_name="White"),
+        Player(seat=1, user_id=2, display_name="Black"),
+    ]
+    return Chess(
+        players,
+        {
+            "clock_minutes": 1,
+            "increment_seconds": increment,
+            "color": "white",
+            "creator_id": 1,
+        },
+        random.Random(0),
+    )
+
+
+def test_flagged_move_is_not_played_and_gains_no_increment() -> None:
+    """A timestamp after the flag cannot be submitted through Discord.
+
+    The live deadline usually blocks it. This calls ``apply_move`` directly.
+    """
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for increment in (0, 10):
+        game = _clocked_game(increment=increment)
+        game.last_move_time = start
+        mover = game.current
+        game.apply_move(
+            Move(
+                actor_seat=mover,
+                source="e2e4",
+                created_at=start + timedelta(seconds=90),
+            )
+        )
+        assert game.board.move_stack == []
+        assert game.current == mover
+        assert game.clocks[mover] <= 0
+
+
+class _ClockFeed:
+    """Scripted moves with explicit timestamps. ``started_at`` is visible to play."""
+
+    def __init__(self, started_at: datetime, stamps: list[tuple[int, str, datetime]]):
+        self.started_at = started_at
+        self._stamps = list(stamps)
+        self.emoji = _EMOJI
+        self.is_replay = False
+        self.turn_timeout_seconds = None
+
+    def turn_deadline(self, seconds: float | None = None):
+        return noop_turn_deadline(seconds)
+
+    def is_bot(self, seat: int) -> bool:
+        return False
+
+    async def update(self, view) -> None:
+        return None
+
+    async def send_private(self, seat: int, view) -> None:
+        return None
+
+    async def respond_query(self, view) -> None:
+        return None
+
+    async def record_event(self, source: str, arguments: dict) -> None:
+        return None
+
+    async def request_input(self, view, *, actor: int, sources=None, **kwargs) -> Move:
+        if not self._stamps:
+            raise ScriptExhausted(f"no stamp for seat {actor}")
+        seat, text, when = self._stamps.pop(0)
+        assert seat == actor, (seat, actor, text)
+        return Move(
+            actor_seat=seat,
+            source="move",
+            args={"move": text},
+            created_at=when,
+        )
+
+
+async def test_resume_gap_is_not_charged_to_the_player_to_move() -> None:
+    """The two-hour gap stands in for a restarted match's rewound timestamps."""
+    start = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    game = _clocked_game(increment=0)
+    feed = _ClockFeed(
+        start,
+        [
+            (0, "e4", start + timedelta(seconds=10)),
+            (1, "e5", start + timedelta(hours=2)),
+            (0, "Nf3", start + timedelta(hours=2, seconds=2)),
+        ],
+    )
+    try:
+        outcome = await game.play(feed)
+    except ScriptExhausted:
+        outcome = None
+    assert 40 <= game.clocks[0] <= 55, game.clocks
+    assert game.clocks[1] > 30, game.clocks
+    assert outcome is None or outcome.summary.get("reason") != "timeout"
+
+
+async def _rewind_live_clocks(db_url: str, _config_dir, _plugins_dir) -> None:
+    conn = await asyncpg.connect(db_url)
+    try:
+        await conn.execute(
+            """
+            UPDATE matches
+            SET started_at = started_at - interval '2 hours'
+            WHERE status = 'live'
+            """
+        )
+        await conn.execute(
+            """
+            UPDATE moves
+            SET created_at = created_at - interval '2 hours'
+            WHERE match_id IN (SELECT id FROM matches WHERE status = 'live')
+            """
+        )
+    finally:
+        await conn.close()
+
+
+def _black_clock_seconds(blob: str) -> int | None:
+    match = re.search(r"Black: `(\d+):(\d+)`", blob)
+    if match is None:
+        return None
+    return int(match.group(1)) * 60 + int(match.group(2))
+
+
+async def test_clock_resume_does_not_charge_downtime(harness: BotHarness) -> None:
+    thread = await start_match(
+        harness,
+        "chess",
+        creator=harness.alice,
+        joiners=[harness.bob],
+        settings={"color": "white", "clock": 1},
+    )
+    await _move(harness.alice, thread.id, "e4")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    assert int(row["settings"]["clock_minutes"]) == 1
+
+    await harness.restart(before_boot=_rewind_live_clocks)
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, thread.id), "match.session_resumed"
+        ),
+        timeout=10.0,
+        message="clocked chess never resumed",
+    )
+    await _move(harness.bob, thread.id, "e5")
+    await _move(harness.alice, thread.id, "Nf3")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    shown = _black_clock_seconds(all_public_text(harness, thread.id))
+    game = live_game(harness, thread.id)
+    black = game.clocks[1 - game.white_seat]
+    assert shown is not None and shown > 30, (shown, black)
+    assert black > 30
 
 
 async def test_threefold_waits_for_the_repeating_move(harness: BotHarness) -> None:
