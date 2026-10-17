@@ -1,10 +1,15 @@
-"""Liar's Dice rounds when the bidder leaves mid-bid."""
+"""Liar's Dice rounds when a player leaves mid-bid."""
 
 from __future__ import annotations
 
 import pytest
 
-from tests.e2e.test_rules_board_games import _ld_bid, _ld_challenge, _to_act
+from tests.e2e.test_rules_board_games import (
+    _hands_from_log,
+    _ld_bid,
+    _ld_challenge,
+    _to_act,
+)
 from tests.harness.bot import BotHarness
 from tests.harness.driver import forfeit, start_match, wait_source
 from tests.harness.render import buttons
@@ -120,6 +125,117 @@ async def test_liars_dice_call_liar_after_the_bidder_leaves_awards_the_match(
         "strife", subcommand="replay", match=finished["code"]
     )
     assert harness.shows(replay.text(), "replay.action_label", current=1), replay.text()
+
+
+def _contribution(hand: list[int], face: int, *, wild: bool) -> int:
+    return hand.count(face) + (hand.count(1) if wild and face != 1 else 0)
+
+
+def _face_they_affect(hand: list[int], *, wild: bool) -> int:
+    faces = range(2, 7) if wild else range(1, 7)
+    for face in faces:
+        if _contribution(hand, face, wild=wild):
+            return face
+    raise AssertionError(f"hand {hand} affects no legal face")
+
+
+async def _rolled_hands(harness: BotHarness, match_id: int) -> dict[int, list[int]]:
+    async def _ready() -> bool:
+        try:
+            await _hands_from_log(harness, match_id)
+            return True
+        except AssertionError:
+            return False
+
+    await harness.wait_for(_ready, message="opening roll was not logged")
+    return await _hands_from_log(harness, match_id)
+
+
+async def _challenge_resolved(harness: BotHarness, match_id: int) -> dict:
+    async def _done() -> bool:
+        return _resolves(await _sources(harness, match_id)) > 0
+
+    await harness.wait_for(_done, message="challenge never resolved")
+    return next(
+        move
+        for move in await _sources(harness, match_id)
+        if move["source"] == "challenge_resolve"
+    )
+
+
+async def test_liars_dice_forfeit_keeps_rolled_dice_in_the_bid(
+    harness: BotHarness,
+) -> None:
+    """A player who leaves after the roll still counts toward the outstanding bid."""
+    humans = [harness.alice, harness.bob, harness.carol]
+    wild = True
+    thread_id, match_id = await _start(
+        harness, humans, settings={"dice_count": 2, "wild_ones": wild}
+    )
+    hands = await _rolled_hands(harness, match_id)
+    seats = await harness.player_seats(match_id)
+    by_seat = {seats[user.id]: user for user in humans}
+    bidder = _to_act(harness, thread_id, humans)
+    bidder_seat = seats[bidder.id]
+    caller = by_seat[(bidder_seat + 1) % 3]
+    leaver = by_seat[(bidder_seat + 2) % 3]
+    face = _face_they_affect(hands[seats[leaver.id]], wild=wild)
+    full = sum(_contribution(dice, face, wild=wild) for dice in hands.values())
+    without = full - _contribution(hands[seats[leaver.id]], face, wild=wild)
+    assert without < full
+    await _ld_bid(bidder, thread_id, full, face)
+    assert _to_act(harness, thread_id, humans).id == caller.id
+    reply = await forfeit(leaver, thread_id)
+    assert harness.shows(reply, "match.forfeited"), reply
+    await _ld_challenge(caller, thread_id)
+    event = await _challenge_resolved(harness, match_id)
+    args = event["arguments"] or {}
+    shown = {int(seat) for seat in (args.get("hands") or {})}
+    assert args.get("actual_count") == full, (args, hands, without)
+    assert args.get("is_liar") is False, args
+    assert int(args.get("loser")) == seats[caller.id], args
+    assert seats[leaver.id] in shown, (shown, hands)
+
+
+async def test_liars_dice_forfeit_on_your_turn_keeps_your_dice_in_the_bid(
+    harness: BotHarness,
+) -> None:
+    """Quitting on your own turn does not pull the dice you rolled out of the bid."""
+    humans = [harness.alice, harness.bob, harness.carol]
+    wild = False
+    thread_id, match_id = await _start(
+        harness, humans, settings={"dice_count": 2, "wild_ones": wild}
+    )
+    hands = await _rolled_hands(harness, match_id)
+    seats = await harness.player_seats(match_id)
+    by_seat = {seats[user.id]: user for user in humans}
+    bidder = _to_act(harness, thread_id, humans)
+    bidder_seat = seats[bidder.id]
+    quitter = by_seat[(bidder_seat + 1) % 3]
+    caller = by_seat[(bidder_seat + 2) % 3]
+    face = _face_they_affect(hands[seats[quitter.id]], wild=wild)
+    full = sum(_contribution(dice, face, wild=wild) for dice in hands.values())
+    assert _contribution(hands[seats[quitter.id]], face, wild=wild) > 0
+    await _ld_bid(bidder, thread_id, full, face)
+    assert _to_act(harness, thread_id, humans).id == quitter.id
+    reply = await forfeit(quitter, thread_id)
+    assert harness.shows(reply, "match.forfeited"), reply
+
+    async def _caller_to_act() -> bool:
+        try:
+            return _to_act(harness, thread_id, humans).id == caller.id
+        except AssertionError:
+            return False
+
+    await harness.wait_for(_caller_to_act, message="turn never passed the player who left")
+    await _ld_challenge(caller, thread_id)
+    event = await _challenge_resolved(harness, match_id)
+    args = event["arguments"] or {}
+    shown = {int(seat) for seat in (args.get("hands") or {})}
+    assert args.get("actual_count") == full, args
+    assert args.get("is_liar") is False, args
+    assert int(args.get("loser")) == seats[caller.id], args
+    assert seats[quitter.id] in shown, shown
 
 
 async def test_liars_dice_takeover_bot_stops_calling_liar_after_the_bidder_leaves(

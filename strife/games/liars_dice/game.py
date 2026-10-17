@@ -92,12 +92,15 @@ class LiarsDice(Game):
         return True, None
 
     def _count_matching_dice(self, bid_v: int) -> int:
+        """Dice rolled this round, including a player who has since left.
+
+        The bid was about the table as rolled. Leaving removes someone from
+        later rounds; it does not take their dice out of this one.
+        """
         wilds = self.settings.get("wild_ones", True)
         return sum(
-            self.hands[seat].count(bid_v)
-            + (self.hands[seat].count(1) if wilds and bid_v != 1 else 0)
-            for seat in self.alive
-            if seat in self.hands
+            hand.count(bid_v) + (hand.count(1) if wilds and bid_v != 1 else 0)
+            for hand in self.hands.values()
         )
 
     def _next_player(self, current: int) -> int:
@@ -131,7 +134,7 @@ class LiarsDice(Game):
         if seat not in self.alive:
             return
         self.alive.discard(seat)
-        self.hands.pop(seat, None)
+        # This round's roll stays. Leaving drops the player from later rounds.
         self.history.append(f"{self.players[seat].mention} left the game.")
 
     def _reveal_text(
@@ -198,9 +201,7 @@ class LiarsDice(Game):
         bidder = self.last_bidder
         bid_q, bid_v = self.current_bid
         captured_hands = {
-            reveal_seat: list(self.hands[reveal_seat])
-            for reveal_seat in sorted(self.alive)
-            if reveal_seat in self.hands
+            reveal_seat: list(hand) for reveal_seat, hand in sorted(self.hands.items())
         }
         actual_count = self._count_matching_dice(bid_v)
         is_liar = actual_count < bid_q
