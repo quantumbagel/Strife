@@ -273,7 +273,8 @@ class Spyfall(Game):
 
             guilty_count = 0
             for v_seat, v_move in vote_moves.items():
-                if v_move.interrupt is Interrupt.FORFEIT:
+                # A forfeit or a system timeout is not a ballot.
+                if v_move.interrupt is not None:
                     continue
                 val = "guilty" if v_move.source == "vote_guilty" else "innocent"
                 self.votes[v_seat] = val
@@ -281,7 +282,11 @@ class Spyfall(Game):
                     guilty_count += 1
 
             voters = set(self.alive) - {target}
-            unanimous = guilty_count == len(voters) and len(self.votes) == len(voters)
+            # A player who voted and then left is no longer in `voters`, but
+            # that ballot still stands. Unanimous means every remaining voter
+            # voted guilty and nobody, including someone who then left, voted
+            # innocent.
+            unanimous = voters <= set(self.votes) and guilty_count == len(self.votes)
             if unanimous:
                 if target == self.spy:
                     winner_faction = "villagers"
@@ -527,7 +532,8 @@ class Spyfall(Game):
 
         vote_lines = []
         for p in self.players:
-            if p.seat == self.accused_player:
+            # Someone who already left is not a voter.
+            if p.seat == self.accused_player or p.seat not in self.alive:
                 continue
             v_status = self.votes.get(p.seat, "Pending")
             vote_lines.append(f"{p.mention}: **{v_status.title()}**")
@@ -576,11 +582,14 @@ class Spyfall(Game):
         summary = outcome.summary or {}
         winner = summary.get("winner_faction", "villagers")
         spy_name = self._name(summary.get("spy", 0))
+        # Discord already bolds bot names. Wrapping those again yields ****Name**.
+        if "**" not in spy_name:
+            spy_name = f"**{spy_name}**"
         view = LayoutView()
         container = Container()
         message_lead(
             container,
-            f"The {winner} won. The spy was **{spy_name}**. The location was **{self.location}**.",
+            f"The {winner} won. The spy was {spy_name}. The location was **{self.location}**.",
             emoji=ctx.emoji,
             prefix_emoji="success",
         )
