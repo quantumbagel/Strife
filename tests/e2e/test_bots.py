@@ -619,15 +619,46 @@ async def test_one_human_plus_bots_each_declared_difficulty(
     difficulties = _declared_difficulties(harness, game_key)
     assert difficulties, f"{game_key} declares no bot difficulties"
     for difficulty in difficulties:
-        thread = await _start_bot_match(
-            harness,
-            game_key,
-            difficulty=difficulty,
-            n_bots=int(spec["bots"]),
-            settings=spec["settings"],
-        )
-        row = await harness.match_row(thread_id=thread.id)
-        assert row is not None and row["status"] == "live"
+        # Easy mafia kills at random. A villager creator can die on night 1,
+        # and the bots then finish the match before this check. Restart until
+        # the human still has a turn.
+        thread = None
+        row = None
+        for _attempt in range(8):
+            thread = await _start_bot_match(
+                harness,
+                game_key,
+                difficulty=difficulty,
+                n_bots=int(spec["bots"]),
+                settings=spec["settings"],
+            )
+            settled: dict[str, Any] | None = None
+
+            async def _settled(thread_id: int = thread.id) -> bool:
+                nonlocal settled
+                current = await harness.match_row(thread_id=thread_id)
+                if current is None or str(current["status"]) not in {
+                    "live",
+                    "completed",
+                    "abandoned",
+                }:
+                    return False
+                settled = current
+                return True
+
+            await harness.wait_for(
+                _settled,
+                message=f"{game_key} {difficulty} never left the lobby",
+            )
+            assert settled is not None
+            if str(settled["status"]) == "live":
+                row = settled
+                break
+        else:
+            raise AssertionError(
+                f"{game_key} {difficulty} ended before the human had a turn"
+            )
+        assert thread is not None and row is not None
         status = "completed"
         if game_key == "chess":
             match_id = await _play_chess_opening_then_forfeit(harness, thread.id)
