@@ -464,6 +464,37 @@ async def test_coup_earlier_quitters_lose_when_the_last_player_forfeits(
     assert results[actor.id] == "win", results
 
 
+async def test_coup_last_human_forfeit_with_two_bots_has_one_winner(
+    harness: BotHarness,
+) -> None:
+    thread = await start_match(harness, "coup", creator=harness.alice, bots=2)
+
+    async def _live() -> bool:
+        current = await harness.match_row(thread_id=thread.id)
+        return current is not None and current["status"] == "live"
+
+    await harness.wait_for(_live, message="coup never went live")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    match_id = int(row["id"])
+    blob = await forfeit(harness.alice, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    finished = await wait_finished(harness, match_id)
+    players = await harness.db.fetch(
+        "SELECT seat_index, is_bot, result FROM match_players "
+        "WHERE match_id = $1 ORDER BY seat_index",
+        match_id,
+    )
+    wins = [player for player in players if player["result"] == "win"]
+    assert finished["status"] == "abandoned", finished["status"]
+    assert len(wins) == 1, [
+        (player["seat_index"], player["is_bot"], player["result"]) for player in players
+    ]
+    assert wins[0]["is_bot"] is True
+    human = next(player for player in players if not player["is_bot"])
+    assert human["result"] == "loss"
+
+
 async def test_coup_exchange_forfeit_and_stale_submit(harness: BotHarness) -> None:
     users = [harness.alice, harness.bob]
     thread = await start_match(
