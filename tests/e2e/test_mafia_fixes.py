@@ -384,7 +384,7 @@ async def test_failed_result_dm_does_not_name_the_detective(
 
 @pytest.mark.timeout(90)
 async def test_small_table_states_the_dealt_setup(harness: BotHarness) -> None:
-    """Four players are dealt one mafia plus the specials the toggles turn on."""
+    """Four players are dealt one mafia and no specials, and the thread says so."""
     humans = [harness.alice, harness.bob, harness.carol, harness.dave]
     thread = await start_match(
         harness, "mafia", creator=harness.alice, joiners=humans[1:]
@@ -414,10 +414,10 @@ async def test_small_table_states_the_dealt_setup(harness: BotHarness) -> None:
     assert requested > 1
     assert "1 mafia" in public
     assert "capped" in public
-    assert roles.count("doctor") == 1
-    assert roles.count("detective") == 1
-    assert "no doctor" not in public
-    assert "no detective" not in public
+    assert "doctor" not in roles
+    assert "detective" not in roles
+    assert "no doctor" in public
+    assert "no detective" in public
 
 
 def _kill_menu(user: FakeUser) -> dict[str, Any] | None:
