@@ -221,7 +221,10 @@ class TicTacToe(TurnBasedGame):
         view.add_container(container)
         return view
 
-    def _winning_line(self, seat: int) -> list[int] | None:
+    def _winning_line(
+        self, seat: int, board: list[int | None] | None = None
+    ) -> list[int] | None:
+        cells = self.board if board is None else board
         lines = [
             [0, 1, 2],
             [3, 4, 5],
@@ -233,7 +236,7 @@ class TicTacToe(TurnBasedGame):
             [2, 4, 6],
         ]
         for line in lines:
-            if all(self.board[i] == seat for i in line):
+            if all(cells[i] == seat for i in line):
                 return line
         return None
 

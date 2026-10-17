@@ -12,42 +12,58 @@ def choose_move(game: ConnectFour, difficulty: str, seat: int) -> int:
     if difficulty == "easy":
         return game.bot_rng.choice(valid_moves)
 
+    # Trial discs stay on this list. A forfeit can render game.board
+    # while the worker is still searching.
+    board = list(game.board)
     if difficulty == "medium":
-        # 1. Can we win in one move?
-        for col in valid_moves:
-            row = game.get_next_open_row(col)
-            if row is not None:
-                idx = row * 7 + col
-                game.board[idx] = seat
-                is_win = game._check_win_at(idx, seat) is not None
-                game.board[idx] = None
-                if is_win:
-                    return col
-
-        # 2. Can the opponent win in one move? Block them.
-        opponent_seat = 1 - seat
-        for col in valid_moves:
-            row = game.get_next_open_row(col)
-            if row is not None:
-                idx = row * 7 + col
-                game.board[idx] = opponent_seat
-                is_win = game._check_win_at(idx, opponent_seat) is not None
-                game.board[idx] = None
-                if is_win:
-                    return col
-
-        # 3. Prefer center column if open
-        if 3 in valid_moves:
-            return 3
-
-        return game.bot_rng.choice(valid_moves)
+        return _medium_move(game, board, seat, valid_moves)
 
     # Hard: Minimax with Alpha-Beta pruning
-    return _find_best_move_minimax(game, seat)
+    return _find_best_move_minimax(game, board, seat, valid_moves)
 
 
-def _find_best_move_minimax(game: ConnectFour, seat: int) -> int:
-    valid_moves = game.get_valid_moves()
+def _medium_move(
+    game: ConnectFour,
+    board: list[int | None],
+    seat: int,
+    valid_moves: list[int],
+) -> int:
+    # 1. Can we win in one move?
+    for col in valid_moves:
+        row = game.get_next_open_row(col, board)
+        if row is not None:
+            idx = row * 7 + col
+            board[idx] = seat
+            is_win = game._winning_line(seat, board) is not None
+            board[idx] = None
+            if is_win:
+                return col
+
+    # 2. Can the opponent win in one move? Block them.
+    opponent_seat = 1 - seat
+    for col in valid_moves:
+        row = game.get_next_open_row(col, board)
+        if row is not None:
+            idx = row * 7 + col
+            board[idx] = opponent_seat
+            is_win = game._winning_line(opponent_seat, board) is not None
+            board[idx] = None
+            if is_win:
+                return col
+
+    # 3. Prefer center column if open
+    if 3 in valid_moves:
+        return 3
+
+    return game.bot_rng.choice(valid_moves)
+
+
+def _find_best_move_minimax(
+    game: ConnectFour,
+    board: list[int | None],
+    seat: int,
+    valid_moves: list[int],
+) -> int:
     best_score = -9999999
     best_col = valid_moves[0] if valid_moves else 3
     depth = 4  # Depth 4 is fast and performs well
@@ -56,13 +72,15 @@ def _find_best_move_minimax(game: ConnectFour, seat: int) -> int:
     ordered_moves = sorted(valid_moves, key=lambda c: abs(c - 3))
 
     for col in ordered_moves:
-        row = game.get_next_open_row(col)
+        row = game.get_next_open_row(col, board)
         if row is None:
             continue
         idx = row * 7 + col
-        game.board[idx] = seat
-        score = _alphabeta(game, depth - 1, -9999999, 9999999, False, 1 - seat, seat)
-        game.board[idx] = None
+        board[idx] = seat
+        score = _alphabeta(
+            game, board, depth - 1, -9999999, 9999999, False, 1 - seat, seat
+        )
+        board[idx] = None
 
         if score > best_score:
             best_score = score
@@ -73,6 +91,7 @@ def _find_best_move_minimax(game: ConnectFour, seat: int) -> int:
 
 def _alphabeta(
     game: ConnectFour,
+    board: list[int | None],
     depth: int,
     alpha: float,
     beta: float,
@@ -81,30 +100,30 @@ def _alphabeta(
     bot_seat: int,
 ) -> float:
     # Check terminal states
-    if game._check_win_for_player(bot_seat):
+    if game._winning_line(bot_seat, board):
         return 100000.0 + depth
-    if game._check_win_for_player(1 - bot_seat):
+    if game._winning_line(1 - bot_seat, board):
         return -100000.0 - depth
-    if not game.get_valid_moves():
+    if not game.get_valid_moves(board):
         return 0.0
     if depth == 0:
-        return _evaluate_board(game, bot_seat)
+        return _evaluate_board(board, bot_seat)
 
-    valid_moves = game.get_valid_moves()
+    valid_moves = game.get_valid_moves(board)
     ordered_moves = sorted(valid_moves, key=lambda c: abs(c - 3))
 
     if maximizing:
         max_eval = -9999999.0
         for col in ordered_moves:
-            row = game.get_next_open_row(col)
+            row = game.get_next_open_row(col, board)
             if row is None:
                 continue
             idx = row * 7 + col
-            game.board[idx] = bot_seat
+            board[idx] = bot_seat
             eval_val = _alphabeta(
-                game, depth - 1, alpha, beta, False, 1 - bot_seat, bot_seat
+                game, board, depth - 1, alpha, beta, False, 1 - bot_seat, bot_seat
             )
-            game.board[idx] = None
+            board[idx] = None
             max_eval = max(max_eval, eval_val)
             alpha = max(alpha, eval_val)
             if beta <= alpha:
@@ -113,15 +132,15 @@ def _alphabeta(
     else:
         min_eval = 9999999.0
         for col in ordered_moves:
-            row = game.get_next_open_row(col)
+            row = game.get_next_open_row(col, board)
             if row is None:
                 continue
             idx = row * 7 + col
-            game.board[idx] = 1 - bot_seat
+            board[idx] = 1 - bot_seat
             eval_val = _alphabeta(
-                game, depth - 1, alpha, beta, True, bot_seat, bot_seat
+                game, board, depth - 1, alpha, beta, True, bot_seat, bot_seat
             )
-            game.board[idx] = None
+            board[idx] = None
             min_eval = min(min_eval, eval_val)
             beta = min(beta, eval_val)
             if beta <= alpha:
@@ -129,25 +148,25 @@ def _alphabeta(
         return min_eval
 
 
-def _evaluate_board(game: ConnectFour, bot_seat: int) -> float:
+def _evaluate_board(board: list[int | None], bot_seat: int) -> float:
     score = 0.0
     opponent_seat = 1 - bot_seat
 
     # Center column preference
-    center_array = [game.board[r * 7 + 3] for r in range(6)]
+    center_array = [board[r * 7 + 3] for r in range(6)]
     center_count = center_array.count(bot_seat)
     score += center_count * 3.0
 
     # Horizontal windows of 4
     for r in range(6):
-        row_array = [game.board[r * 7 + c] for c in range(7)]
+        row_array = [board[r * 7 + c] for c in range(7)]
         for c in range(4):
             window = row_array[c : c + 4]
             score += _evaluate_window(window, bot_seat, opponent_seat)
 
     # Vertical windows of 4
     for c in range(7):
-        col_array = [game.board[r * 7 + c] for r in range(6)]
+        col_array = [board[r * 7 + c] for r in range(6)]
         for r in range(3):
             window = col_array[r : r + 4]
             score += _evaluate_window(window, bot_seat, opponent_seat)
@@ -155,13 +174,13 @@ def _evaluate_board(game: ConnectFour, bot_seat: int) -> float:
     # Positive diagonal
     for r in range(3):
         for c in range(4):
-            window = [game.board[(r + i) * 7 + (c + i)] for i in range(4)]
+            window = [board[(r + i) * 7 + (c + i)] for i in range(4)]
             score += _evaluate_window(window, bot_seat, opponent_seat)
 
     # Negative diagonal
     for r in range(3, 6):
         for c in range(4):
-            window = [game.board[(r - i) * 7 + (c + i)] for i in range(4)]
+            window = [board[(r - i) * 7 + (c + i)] for i in range(4)]
             score += _evaluate_window(window, bot_seat, opponent_seat)
 
     return score
