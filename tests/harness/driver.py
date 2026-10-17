@@ -10,9 +10,9 @@ from typing import Any
 import chess
 from discord.app_commands import Group
 
+from tests.harness import render as harness_render
 from tests.harness.bot import BotHarness
 from tests.harness.fake_discord import InteractionResult
-from tests.harness import render as harness_render
 from tests.harness.render import (
     ButtonInfo,
     SelectInfo,

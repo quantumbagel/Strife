@@ -495,7 +495,7 @@ async def test_treasury_payments_stop_at_fifty_coins(harness: BotHarness) -> Non
         if has_source(board, "challenge"):
             await pass_window(users, board, actor)
 
-        async def _resolved() -> bool:
+        async def _resolved(resolves_before=resolves_before) -> bool:
             rows = await harness.moves(match_id)
             return (
                 sum(1 for item in rows if item["source"] == "action_resolve")

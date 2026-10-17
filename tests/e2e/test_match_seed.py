@@ -131,7 +131,7 @@ def test_non_random_seat_order_ignores_the_rng() -> None:
     creator_first = order_players(
         _joined(3), "creator_first", random.Random(1), creator_id=1002
     )
-    assert [player.user_id for player in creator_first][0] == 1002
+    assert creator_first[0].user_id == 1002
     reversed_players = order_players(
         _joined(3), "reversed", random.Random(9), creator_id=1000
     )

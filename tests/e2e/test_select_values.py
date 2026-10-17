@@ -109,7 +109,7 @@ async def test_unoffered_select_values_do_not_resolve_the_phase(boot) -> None:
         assert "kill" not in logged, logged
         assert "night_outcome" not in logged, logged
 
-    target = sorted(offered)[0]
+    target = min(offered)
     await mafia.select(message, [target], custom_id=sel.custom_id)
     board = await wait_source(harness, thread.id, "vote")
 

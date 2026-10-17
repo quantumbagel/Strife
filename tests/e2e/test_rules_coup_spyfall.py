@@ -1340,7 +1340,7 @@ async def test_spyfall_last_human_villager_forfeit_names_one_side(
     for _attempt in range(8):
         thread = await start_match(harness, "spyfall", creator=harness.alice, bots=2)
 
-        async def _live() -> bool:
+        async def _live(thread=thread) -> bool:
             current = await harness.match_row(thread_id=thread.id)
             return current is not None and current["status"] == "live"
 
