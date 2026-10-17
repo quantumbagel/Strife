@@ -2,6 +2,19 @@
 # Bump when GameContext or types games import change.
 
 [[release]]
+version = "3.3.0"
+date = "2026-10-17"
+summary = "Quiet DM failures and host-checked select choices."
+added = [
+  "send_private(..., announce_failure=False) skips the public notice when a DM fails, for DMs that would reveal who holds a hidden role",
+  "A failed DM is also handed back privately on that player's latest interaction",
+]
+fixed = [
+  "Select values are checked against the choices actually rendered for that player (board, DM, or Peek panel); anything else is rejected as an invalid action",
+  "Form selects on a Peek panel attach to the pending submit, as documented",
+]
+
+[[release]]
 version = "3.2.0"
 date = "2026-10-04"
 summary = "Concealed actors for hidden-role turns."

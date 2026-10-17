@@ -1,4 +1,15 @@
 [[release]]
+version = "1.1.2"
+date = "2026-10-17"
+summary = "Leaving mid-round no longer breaks the bid."
+fixed = [
+  "Calling liar after the bidder leaves re-rolls the round (or the last player wins) instead of looping",
+  "A player who leaves keeps the dice they rolled in that round's count",
+  "Raising a bid after the bidder leaves re-rolls the round",
+  "The last replay frame says who won",
+]
+
+[[release]]
 version = "1.1.1"
 date = "2026-10-04"
 summary = "Hands stay hidden while bidding."

@@ -1,4 +1,15 @@
 [[release]]
+version = "1.1.3"
+date = "2026-10-17"
+summary = "Votes count the way they were cast."
+fixed = [
+  "A guilty vote still counts if that player leaves after voting",
+  "Timing out on a vote is not counted as voting innocent",
+  "Players who already left no longer show up as pending voters",
+  "A bot spy's name is bold once on the final board",
+]
+
+[[release]]
 version = "1.1.2"
 date = "2026-10-05"
 summary = "Internal cleanup."

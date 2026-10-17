@@ -1,4 +1,14 @@
 [[release]]
+version = "1.1.1"
+date = "2026-10-17"
+summary = "Forfeits read as forfeits; bots stop flashing phantom marks."
+fixed = [
+  "A forfeit says who forfeited instead of looking like a three-in-a-row",
+  "A bot that is still thinking when the game ends no longer leaves marks that were never played",
+  "When two lines finish on the same move, every winning cell is highlighted",
+]
+
+[[release]]
 version = "1.1.0"
 date = "2026-10-04"
 summary = "Replays come from the real game."

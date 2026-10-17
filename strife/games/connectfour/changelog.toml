@@ -1,4 +1,13 @@
 [[release]]
+version = "1.1.2"
+date = "2026-10-17"
+summary = "Bots stop flashing phantom discs; winning discs stand out."
+fixed = [
+  "A bot that is still thinking when the game ends no longer leaves moves on the board that were never played",
+  "The four winning discs are marked so they stand out",
+]
+
+[[release]]
 version = "1.1.1"
 date = "2026-10-05"
 summary = "Internal cleanup."

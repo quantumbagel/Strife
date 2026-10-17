@@ -1,4 +1,18 @@
 [[release]]
+version = "1.3.0"
+date = "2026-10-17"
+summary = "Timeouts, draws, notation and clocks play by the rules."
+fixed = [
+  "A timeout no longer asks the same player again forever: a clocked game is lost on time, and an untimed one passes the turn",
+  "Fifty-move and threefold draws happen when the position actually reaches them, not one move early",
+  "Bishop moves like bb3 no longer push the b-pawn, and Bxc5 never plays a pawn capture",
+  "o-o and o-o-o castle",
+  "A very long illegal move is rejected instead of abandoning the match",
+  "Restarting a clocked game no longer charges the downtime, and a move after the flag does not count or add increment",
+  "Checkmate shows the final position on the board and in the replay",
+]
+
+[[release]]
 version = "1.2.2"
 date = "2026-10-05"
 summary = "Internal cleanup."

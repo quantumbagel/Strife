@@ -80,7 +80,7 @@ Override `render_replay(ctx, live_view)` to reveal hidden information in replays
 
 Attach metadata with `@game_metadata_from(...)` or `@game_metadata(META)`.
 
-In `plugin.toml`: `version` is this game’s semver; `platform_version` is the API it targets (this host is `3.2.0`; a `3.0.0` game still loads). The host copies both onto metadata and skips the game if the platform doesn’t match. See [game-api.md](game-api.md#versions).
+In `plugin.toml`: `version` is this game’s semver; `platform_version` is the API it targets (this host is `3.3.0`; a `3.0.0` game still loads). The host copies both onto metadata and skips the game if the platform doesn’t match. See [game-api.md](game-api.md#versions).
 
 `changelog.toml` sits next to `plugin.toml`. Newest `[[release]]` first. Bump it when you bump `version`. Players see it in `/strife about` → Changes.
 

@@ -1,4 +1,20 @@
 [[release]]
+version = "1.2.0"
+date = "2026-10-17"
+summary = "Exchange works, the treasury runs out, and leaving mid-challenge is fair."
+changed = [
+  "The treasury holds 50 coins: Income, Foreign Aid and Tax pay only what is left",
+]
+fixed = [
+  "Ambassador exchange keeps the cards you pick",
+  "A true claim still counts if that player leaves during the challenge",
+  "Stealing from someone who already left does not create coins",
+  "When several players challenge or block at once, the lowest seat wins, bots included",
+  "With 10 coins and nobody left to coup, the match ends without docking a coin",
+  "Timing out while exchanging or revealing a card is recorded once",
+]
+
+[[release]]
 version = "1.1.3"
 date = "2026-10-05"
 summary = "Exchange and lose-influence follow the lobby turn clock."
