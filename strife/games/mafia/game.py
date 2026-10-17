@@ -18,7 +18,7 @@ from strife.engine import (
     select_value,
 )
 from strife.games.mafia.bot import choose_mafia_move
-from strife.games.mafia.roles import compose_roles
+from strife.games.mafia.roles import compose_roles, describe_deal
 from strife.presentation.components import (
     ActionRow,
     Button,
@@ -45,6 +45,7 @@ class Mafia(Game):
     def __init__(self, players, settings, rng):
         super().__init__(players, settings, rng)
         role_list = compose_roles(self.metadata, len(players), settings, rng)
+        self._setup_note = describe_deal(settings, role_list)
         self.role: dict[int, str] = {
             p.seat: role_list[i] for i, p in enumerate(players)
         }
@@ -466,6 +467,8 @@ class Mafia(Game):
         view = LayoutView()
         container = Container()
         message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
+        if self._setup_note:
+            container.add_text(TextDisplay(markdown_content=self._setup_note))
         container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx, alive)))
         history_block = self._history_block(ctx, history)
         if history_block:
@@ -520,6 +523,8 @@ class Mafia(Game):
             emoji=ctx.emoji,
             prefix_emoji="loading",
         )
+        if self._setup_note:
+            container.add_text(TextDisplay(markdown_content=self._setup_note))
         container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx)))
         history_block = self._history_block(ctx)
         if history_block:

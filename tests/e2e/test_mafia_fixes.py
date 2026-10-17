@@ -380,3 +380,41 @@ async def test_failed_result_dm_does_not_name_the_detective(
         if human is detective:
             continue
         assert alignment not in private_blob(human)
+
+
+@pytest.mark.timeout(90)
+async def test_small_table_states_the_dealt_setup(harness: BotHarness) -> None:
+    """Four players are dealt one mafia plus the specials the toggles turn on."""
+    humans = [harness.alice, harness.bob, harness.carol, harness.dave]
+    thread = await start_match(
+        harness, "mafia", creator=harness.alice, joiners=humans[1:]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+
+    async def _announced() -> bool:
+        moves = await harness.moves(match_id)
+        dealt = any(move["source"] == "roles_assigned" for move in moves)
+        return dealt and "dealt setup" in all_public_text(harness, thread.id).lower()
+
+    await harness.wait_for(_announced, timeout=8.0, message="the dealt setup was not posted")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    move = next(
+        item for item in await harness.moves(match_id) if item["source"] == "roles_assigned"
+    )
+    roles = [str(role) for role in (_args(move).get("roles") or {}).values()]
+    stored = row["settings"]
+    if isinstance(stored, str):
+        stored = json.loads(stored)
+    requested = int((stored or {}).get("mafia_count", 2))
+    public = all_public_text(harness, thread.id).lower()
+    assert roles.count("mafia") == 1
+    assert requested > 1
+    assert "1 mafia" in public
+    assert "capped" in public
+    assert roles.count("doctor") == 1
+    assert roles.count("detective") == 1
+    assert "no doctor" not in public
+    assert "no detective" not in public
