@@ -23,6 +23,7 @@ from strife.presentation.components import (
     small_text,
 )
 from strife.presentation.emoji import EmojiResolver
+from strife.presentation.settings import SELECT_OPTION_LIMIT
 from strife.routing.custom_id import CustomIdEncoder
 
 
@@ -183,6 +184,10 @@ class Compiler:
             )
             for choice in select.choices
         ]
+        if len(options) > SELECT_OPTION_LIMIT:
+            raise LayoutError(
+                f"select has {len(options)} options; Discord allows {SELECT_OPTION_LIMIT}"
+            )
         if not options:
             return ui.Select(
                 custom_id=custom_id,

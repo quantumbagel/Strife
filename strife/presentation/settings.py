@@ -4,7 +4,8 @@ from typing import Any
 
 from strife.engine.metadata import OptionType, SettingOption
 
-INT_SETTING_SELECT_LIMIT = 25
+SELECT_OPTION_LIMIT = 25
+INT_SETTING_SELECT_LIMIT = SELECT_OPTION_LIMIT
 
 
 def int_setting_bounds(option: SettingOption) -> tuple[int, int]:
