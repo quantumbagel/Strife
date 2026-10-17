@@ -11,6 +11,7 @@ from strife.engine.requests import BotRequest
 from strife.games.coup.game import Coup
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
+    forfeit,
     live_game,
     pass_window,
     start_match,
@@ -125,3 +126,194 @@ async def test_bot_exchange_keep_uses_each_copy_of_a_role() -> None:
     )
     assert move.source == "exchange_select"
     assert move.args["keep"] == ["0", "1"]
+
+
+def _by_seat(raw: dict) -> dict[int, object]:
+    return {int(seat): value for seat, value in (raw or {}).items()}
+
+
+def _duke_seats(game: Coup) -> list[int]:
+    return [seat for seat in game.alive if "duke" in game.hands.get(seat, [])]
+
+
+def _user_for_seat(
+    seats: dict[int, int], users: list[FakeUser], seat: int
+) -> FakeUser:
+    for user in users:
+        if seats.get(user.id) == seat:
+            return user
+    raise AssertionError(f"no user for seat {seat}")
+
+
+async def _abandon(harness: BotHarness, thread_id: int, users: list[FakeUser]) -> None:
+    row = await harness.match_row(thread_id=thread_id)
+    if row is None or row["status"] != "live":
+        return
+    for user in users:
+        if harness.bot.sessions.location_of(user.id) is None:
+            continue
+        try:
+            await forfeit(user, thread_id)
+        except AssertionError:
+            continue
+        row = await harness.match_row(thread_id=thread_id)
+        if row is None or row["status"] != "live":
+            return
+
+
+async def _board_for_seat(
+    harness: BotHarness,
+    thread_id: int,
+    users: list[FakeUser],
+    seats: dict[int, int],
+    seat: int,
+) -> tuple[dict, FakeUser]:
+    board: dict = {}
+    actor: FakeUser | None = None
+    for _ in range(len(users) + 1):
+        board = await wait_source(harness, thread_id, "submit_action")
+        actor = _actor(harness, thread_id, users)
+        if seats[actor.id] == seat:
+            return board, actor
+        await submit_coup_action(actor, board, "income")
+    raise AssertionError(f"seat {seat} never took a turn")
+
+
+async def _reveal_one(user: FakeUser, board: dict) -> None:
+    payload = user.harness.discord.get_message(int(board["id"])) or board
+    if not has_source(payload, "lose_influence_open"):
+        return
+    before = len(user.ephemerals())
+    await user.click(payload, source="lose_influence_open")
+    await user.harness.wait_for(
+        lambda: len(user.ephemerals()) > before,
+        message="lose-influence panel did not open",
+    )
+    panel = user.ephemerals()[-1]
+    select = enabled_select(panel, "lose_influence_select")
+    assert select is not None
+    await user.select(panel, [select.options[0][1]], custom_id=select.custom_id)
+
+
+async def _deal_with_a_duke(
+    harness: BotHarness, users: list[FakeUser]
+) -> tuple[object, dict, int, dict[int, int]]:
+    """Start over until some living hand contains a Duke. Returns thread, row, match, seats."""
+    for _attempt in range(12):
+        thread = await start_match(
+            harness,
+            "coup",
+            creator=users[0],
+            joiners=users[1:],
+        )
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None
+        match_id = int(row["id"])
+        board = await wait_source(harness, thread.id, "submit_action")
+        if _duke_seats(live_game(harness, thread.id)):
+            seats = await harness.player_seats(match_id)
+            return thread, board, match_id, seats
+        await _abandon(harness, thread.id, users)
+    raise AssertionError("never dealt a duke")
+
+
+@pytest.mark.timeout(180)
+async def test_truthful_claim_stands_if_the_claimant_forfeits(
+    harness: BotHarness,
+) -> None:
+    """Leaving mid-challenge reveals the card. A real Duke still proves the claim."""
+    users = _users(harness, 3)
+    thread, _board, match_id, seats = await _deal_with_a_duke(harness, users)
+    claimant_seat = _duke_seats(live_game(harness, thread.id))[0]
+    board, claimant = await _board_for_seat(
+        harness, thread.id, users, seats, claimant_seat
+    )
+    resolves_before = sum(
+        1
+        for row in await harness.moves(match_id)
+        if row["source"] == "action_resolve"
+    )
+    await submit_coup_action(claimant, board, "tax")
+    board = await wait_source(harness, thread.id, "challenge")
+    others = [user for user in users if user.id != claimant.id]
+    challenger = others[0]
+    await forfeit(claimant, thread.id)
+    await challenger.click(board, source="challenge")
+    await others[1].click(board, source="pass")
+    board = await wait_source(harness, thread.id, "lose_influence_open", "submit_action")
+    await _reveal_one(challenger, board)
+
+    async def _resolved() -> bool:
+        rows = await harness.moves(match_id)
+        return (
+            sum(1 for row in rows if row["source"] == "action_resolve")
+            > resolves_before
+            and any(row["source"] == "challenge_resolve" for row in rows)
+        )
+
+    await harness.wait_for(_resolved, message="tax challenge did not resolve")
+    proved = _log_args(await _move(harness, match_id, "challenge_resolve"))
+    assert proved.get("proved") is True
+    assert proved.get("shown") == "duke"
+    assert proved.get("challenged") == claimant_seat
+    resolved = _log_args(await _move(harness, match_id, "action_resolve"))
+    hands = _by_seat(resolved["hands"])
+    revealed = _by_seat(resolved["revealed"])
+    coins = _by_seat(resolved["coins"])
+    assert "duke" in revealed[claimant_seat]
+    assert coins[claimant_seat] == 0
+    assert len(hands[seats[challenger.id]]) == 1
+
+
+@pytest.mark.timeout(180)
+async def test_truthful_duke_block_stands_if_the_blocker_forfeits(
+    harness: BotHarness,
+) -> None:
+    """A Duke revealed by leaving still blocks foreign aid."""
+    users = _users(harness, 3)
+    thread, board, match_id, seats = await _deal_with_a_duke(harness, users)
+    dukes = _duke_seats(live_game(harness, thread.id))
+    actor = _actor(harness, thread.id, users)
+    actor_seat = seats[actor.id]
+    if actor_seat in dukes and len(dukes) == 1:
+        await submit_coup_action(actor, board, "income")
+        board = await wait_source(harness, thread.id, "submit_action")
+        actor = _actor(harness, thread.id, users)
+        actor_seat = seats[actor.id]
+    blocker_seat = next(seat for seat in dukes if seat != actor_seat)
+    blocker = _user_for_seat(seats, users, blocker_seat)
+    before = live_game(harness, thread.id).coins[actor_seat]
+    resolves_before = sum(
+        1
+        for row in await harness.moves(match_id)
+        if row["source"] == "action_resolve"
+    )
+    await submit_coup_action(actor, board, "foreign_aid")
+    board = await wait_source(harness, thread.id, "block_duke")
+    await blocker.click(board, source="block_duke")
+    third = next(user for user in users if user.id not in {actor.id, blocker.id})
+    if has_source(board, "pass"):
+        await third.click(board, source="pass")
+    board = await wait_source(harness, thread.id, "challenge")
+    await forfeit(blocker, thread.id)
+    await third.click(board, source="challenge")
+    await actor.click(board, source="pass")
+    board = await wait_source(harness, thread.id, "lose_influence_open", "submit_action")
+    await _reveal_one(third, board)
+
+    async def _resolved() -> bool:
+        rows = await harness.moves(match_id)
+        return (
+            sum(1 for row in rows if row["source"] == "action_resolve")
+            > resolves_before
+        )
+
+    await harness.wait_for(_resolved, message="blocked foreign aid did not resolve")
+    proved = _log_args(await _move(harness, match_id, "challenge_resolve"))
+    assert proved.get("proved") is True
+    assert proved.get("shown") == "duke"
+    assert proved.get("challenged") == blocker_seat
+    resolved = _log_args(await _move(harness, match_id, "action_resolve"))
+    assert _by_seat(resolved["coins"])[actor_seat] == before
+    assert "duke" in _by_seat(resolved["revealed"])[blocker_seat]
+    assert len(_by_seat(resolved["hands"])[seats[third.id]]) == 1

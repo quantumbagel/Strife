@@ -162,12 +162,17 @@ class Coup(Game):
             "steal": {"block_captain", "block_ambassador"},
         }.get(action_type, set())
 
+    def _held_claim(self, seat: int, card: str) -> bool:
+        return card in self.hands.get(seat, [])
+
     async def _resolve_action_challenge(
         self,
         ctx: GameContext,
         actor: int,
         challenger_seat: int,
         challenge_card: str,
+        *,
+        held: bool,
     ) -> bool:
         """Resolve a challenge to an action claim. Returns True if the action failed."""
         await ctx.record_event(
@@ -179,15 +184,19 @@ class Coup(Game):
             },
         )
 
-        if challenge_card in self.hands[actor]:
+        if held:
             self.history.append(
                 f"{ctx.emoji.get('success', base=True)} {self.players[actor].mention} proved **{challenge_card.title()}**."
             )
-            self.hands[actor].remove(challenge_card)
-            self.deck.append(challenge_card)
-            self.rng.shuffle(self.deck)
-            replacement = self.deck.pop()
-            self.hands[actor].append(replacement)
+            replacement = None
+            # Leaving during the window already moved the card into revealed.
+            # That face-up card is the proof; it is not swapped for a new one.
+            if challenge_card in self.hands.get(actor, []):
+                self.hands[actor].remove(challenge_card)
+                self.deck.append(challenge_card)
+                self.rng.shuffle(self.deck)
+                replacement = self.deck.pop()
+                self.hands[actor].append(replacement)
             await ctx.record_event(
                 "challenge_resolve",
                 {
@@ -221,6 +230,8 @@ class Coup(Game):
         blocker_seat: int,
         claim: str,
         challenger_seat: int,
+        *,
+        held: bool,
     ) -> tuple[bool, bool]:
         """Resolve a block challenge. Returns (block_succeeded, challenger_lost_influence)."""
         await ctx.record_event(
@@ -232,15 +243,17 @@ class Coup(Game):
             },
         )
 
-        if claim in self.hands[blocker_seat]:
+        if held:
             self.history.append(
                 f"{ctx.emoji.get('success', base=True)} {self.players[blocker_seat].mention} proved **{claim.title()}**."
             )
-            self.hands[blocker_seat].remove(claim)
-            self.deck.append(claim)
-            self.rng.shuffle(self.deck)
-            replacement = self.deck.pop()
-            self.hands[blocker_seat].append(replacement)
+            replacement = None
+            if claim in self.hands.get(blocker_seat, []):
+                self.hands[blocker_seat].remove(claim)
+                self.deck.append(claim)
+                self.rng.shuffle(self.deck)
+                replacement = self.deck.pop()
+                self.hands[blocker_seat].append(replacement)
             await ctx.record_event(
                 "challenge_resolve",
                 {
@@ -279,6 +292,8 @@ class Coup(Game):
         actor: int,
         challenge_card: str,
         action_type: str,
+        *,
+        held: bool,
     ) -> bool:
         """Anyone except the actor may challenge. Returns True if the action failed."""
         self.state_phase = "challenge_window"
@@ -301,7 +316,7 @@ class Coup(Game):
         challenger_seat, react_move = self._pick_challenge(react_moves)
         if react_move is not None and challenger_seat is not None:
             return await self._resolve_action_challenge(
-                ctx, actor, challenger_seat, challenge_card
+                ctx, actor, challenger_seat, challenge_card, held=held
             )
         return False
 
@@ -341,6 +356,9 @@ class Coup(Game):
         claim = block_move.source.split("block_")[1]
         self.current_blocker = blocker_seat
         self.current_block_claim = claim
+        # Taken before block_declare: that event can apply a forfeit, which
+        # has already moved this hand into revealed by the time we look again.
+        held = self._held_claim(blocker_seat, claim)
         await ctx.record_event(
             "block_declare",
             {
@@ -368,7 +386,7 @@ class Coup(Game):
         block_challenger, block_challenge_move = self._pick_challenge(challenge_moves)
         if block_challenge_move is not None and block_challenger is not None:
             blocked, _ = await self._resolve_block_challenge(
-                ctx, actor, blocker_seat, claim, block_challenger
+                ctx, actor, blocker_seat, claim, block_challenger, held=held
             )
             return blocked
         return True
@@ -532,6 +550,19 @@ class Coup(Game):
             if action_type == "steal" and target is not None:
                 steal_snapshot = self.coins[target]
 
+            challenge_card = {
+                "tax": "duke",
+                "assassinate": "assassin",
+                "steal": "captain",
+                "exchange": "ambassador",
+            }.get(action_type)
+            # Same moment as the claim. action_declare can apply a forfeit
+            # that empties the hand before the challenge window opens.
+            claim_held = (
+                challenge_card is not None
+                and self._held_claim(actor, challenge_card)
+            )
+
             await ctx.record_event(
                 "action_declare",
                 {
@@ -549,19 +580,12 @@ class Coup(Game):
                 self.coins[actor] -= 3
 
             # Challenge, then (if the action is still live) a separate block window.
-            challenge_card = {
-                "tax": "duke",
-                "assassinate": "assassin",
-                "steal": "captain",
-                "exchange": "ambassador",
-            }.get(action_type)
-
             action_blocked = False
             action_failed = False
 
             if challenge_card is not None:
                 action_failed = await self._run_challenge_window(
-                    ctx, actor, challenge_card, action_type
+                    ctx, actor, challenge_card, action_type, held=claim_held
                 )
 
             if action_failed and action_type == "assassinate" and actor in self.alive:
