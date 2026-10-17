@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.harness.bot import BotHarness
@@ -17,7 +19,9 @@ from tests.harness.render import (
     custom_id_for,
     enabled_select,
     find_board,
+    modal_fields,
     refresh_message,
+    text,
 )
 from tests.harness.users import FakeUser
 
@@ -240,3 +244,48 @@ async def test_dead_lobby_custom_id_does_not_disable_a_live_board(
     assert _enabled_tiles(updated) == before
     row = await harness.match_row(thread_id=live.id)
     assert row is not None and row["status"] == "live"
+
+
+def _frame(harness: BotHarness, blob: str) -> tuple[int, int] | None:
+    pattern = (
+        harness.t("replay.action_label")
+        .replace("{current}", r"(\d+)")
+        .replace("{total}", r"(\d+)")
+    )
+    match = re.search(pattern, blob)
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+async def test_replay_jump_modal_rechecks_owner(harness: BotHarness) -> None:
+    finished = await _finish_ttt(harness, harness.alice, harness.bob)
+
+    async def _button() -> bool:
+        try:
+            _replay_button(harness, int(finished["id"]))
+        except AssertionError:
+            return False
+        return True
+
+    await harness.wait_for(
+        _button, timeout=15.0, message="replay button never appeared"
+    )
+    results, opener = _replay_button(harness, int(finished["id"]))
+    assert opener.custom_id
+    opened = await harness.alice.click(results, custom_id=opener.custom_id)
+    pager = opened.view()
+    before = _frame(harness, text(pager))
+    assert before is not None and before[0] == 1 and before[1] >= 2, text(pager)
+
+    jump = await harness.alice.click(pager, source="jump")
+    assert jump.modal
+    stolen = await harness.bob.submit_modal(jump, **modal_fields(jump.modal, "2"))
+    assert harness.shows(stolen.text(), "common.replay_owner_only"), stolen.text()
+    assert _frame(harness, stolen.text()) != (2, before[1])
+    alice_pager = refresh_message(harness, pager)
+    assert _frame(harness, text(alice_pager)) == before
+
+    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "2"))
+    moved = refresh_message(harness, alice_pager)
+    assert _frame(harness, text(moved)) == (2, before[1])
