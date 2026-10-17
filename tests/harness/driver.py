@@ -12,6 +12,7 @@ from discord.app_commands import Group
 
 from tests.harness.bot import BotHarness
 from tests.harness.fake_discord import InteractionResult
+from tests.harness import render as harness_render
 from tests.harness.render import (
     ButtonInfo,
     SelectInfo,
@@ -236,6 +237,20 @@ async def _click_ready(user: FakeUser, lobby: dict[str, Any]) -> dict[str, Any]:
     return _lobby_message(user.harness, int(lobby["id"]))
 
 
+def _option_key(custom_id: str | None) -> str | None:
+    """Setting key signed into a lobby option control, when the id can be read."""
+    decoder = harness_render._custom_id_decoder
+    if decoder is None or not custom_id:
+        return None
+    try:
+        route = decoder(custom_id)
+    except Exception:  # noqa: BLE001 — fall back to matching the visible value
+        return None
+    payload = getattr(route, "payload", None) or {}
+    key = payload.get("option_key")
+    return str(key) if key is not None else None
+
+
 async def apply_lobby_settings(
     creator: FakeUser, lobby: dict[str, Any], settings: dict[str, Any]
 ) -> dict[str, Any]:
@@ -250,6 +265,9 @@ async def apply_lobby_settings(
         matched = False
         for sel in selects(view):
             if sel.disabled or not sel.options:
+                continue
+            bound = _option_key(sel.custom_id)
+            if bound is not None and bound != key:
                 continue
             for _label, option_value in sel.options:
                 if option_value == target or _norm(_label) == _norm(target):
