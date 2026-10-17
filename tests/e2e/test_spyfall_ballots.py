@@ -1,4 +1,4 @@
-"""Spyfall ballots: leaving after a vote, and a timeout that is not a vote."""
+"""Spyfall votes: ballots after a player leaves, timeouts, and the vote list."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import pytest
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     forfeit,
+    live_game,
     select_source,
     start_match,
     wait_finished,
     wait_source,
     wait_spyfall_secrets,
 )
+from tests.harness.render import text
 from tests.harness.users import FakeUser
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
@@ -217,3 +219,26 @@ async def test_vote_timeout_is_not_recorded_as_innocent(boot) -> None:
     assert _ballot(recorded, seats[voter.id]) == "guilty"
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
+
+
+async def test_vote_board_hides_player_who_already_left(harness: BotHarness) -> None:
+    users = [harness.alice, harness.bob, harness.carol]
+    thread = await start_match(
+        harness, "spyfall", creator=harness.alice, joiners=[harness.bob, harness.carol]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    spy, _location = await wait_spyfall_secrets(harness, users)
+    quitter, accuser = _others(users, spy)
+    notice = await forfeit(quitter, thread.id)
+    assert harness.shows(notice, "match.forfeited")
+    live = await harness.match_row(match_id=match_id)
+    assert live is not None and live["status"] == "live"
+    assert seats[quitter.id] not in live_game(harness, thread.id).alive
+    board = await wait_source(harness, thread.id, "accuse")
+    board = await _accuse(harness, accuser, thread.id, board, seats[spy.id])
+    blob = text(board)
+    assert quitter.mention not in blob
+    assert accuser.mention in blob

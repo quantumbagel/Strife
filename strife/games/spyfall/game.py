@@ -537,7 +537,8 @@ class Spyfall(Game):
 
         vote_lines = []
         for p in self.players:
-            if p.seat == self.accused_player:
+            # Someone who already left is not a voter.
+            if p.seat == self.accused_player or p.seat not in self.alive:
                 continue
             v_status = self.votes.get(p.seat, "Pending")
             vote_lines.append(f"{p.mention}: **{v_status.title()}**")
