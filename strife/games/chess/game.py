@@ -14,6 +14,7 @@ from strife.engine import (
     BotSpec,
     GameContext,
     GameOutcome,
+    Interrupt,
     Move,
     MoveParam,
     OptionType,
@@ -553,6 +554,16 @@ class Chess(TurnBasedGame):
                         timeout_consequence=timeout_consequence,
                     )
 
+                    if move.interrupt is Interrupt.TIMEOUT:
+                        # A crashed bot arrives as a system timeout. The host's
+                        # GAME_ENDS consequence never runs for that path, so a
+                        # clock still has to lose here. Untimed, the turn passes.
+                        if self.time_control_active:
+                            self.clocks[seat] = 0.0
+                            return self._clock_loss_outcome(seat)
+                        self.advance()
+                        error_msg = None
+                        break
                     if move.is_system:
                         break
 

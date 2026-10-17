@@ -8,6 +8,8 @@ A few cases set a position no short Discord game can reach; those call
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import random
 import re
 from datetime import UTC, datetime, timedelta
@@ -19,7 +21,7 @@ import pytest
 
 from strife.config.emoji import load_emoji_config
 from strife.engine.context import noop_turn_deadline
-from strife.engine.players import Move, Player
+from strife.engine.players import Move, Player, Result
 from strife.engine.testing import MockContext, ScriptExhausted
 from strife.games.chess.game import Chess
 from strife.presentation.emoji import EmojiResolver
@@ -291,6 +293,67 @@ async def test_clock_resume_does_not_charge_downtime(harness: BotHarness) -> Non
     black = game.clocks[1 - game.white_seat]
     assert shown is not None and shown > 30, (shown, black)
     assert black > 30
+
+
+def _humans() -> list[Player]:
+    return [
+        Player(seat=0, user_id=1, display_name="White"),
+        Player(seat=1, user_id=2, display_name="Black"),
+    ]
+
+
+@pytest.mark.parametrize("clock_minutes", [0, 1])
+async def test_system_timeout_does_not_replay_the_same_position(
+    clock_minutes: int,
+) -> None:
+    """A system timeout cannot be sent as a Discord move.
+
+    The host turns a crashed bot into that move and hands it to ``play``.
+    """
+    game = Chess(_humans(), {"clock_minutes": clock_minutes}, random.Random(1))
+    ctx = MockContext(game, emoji=_EMOJI, script=[(0, "timeout", {})])
+    try:
+        outcome = await game.play(ctx)
+    except ScriptExhausted as exc:
+        outcome = None
+        exhausted = str(exc)
+    else:
+        exhausted = ""
+
+    if clock_minutes:
+        assert outcome is not None
+        assert outcome.summary.get("reason") == "timeout"
+        assert outcome.results[0] is Result.LOSS
+        assert outcome.results[1] is Result.WIN
+        assert game.clocks[0] == 0
+    else:
+        assert outcome is None
+        assert "seat 1" in exhausted
+        assert game.current == 1
+        assert game.board.move_stack == []
+
+
+async def test_crashing_bot_on_a_clock_ends_the_match() -> None:
+    """Raising from ``bot_move`` is not something a Discord client can do."""
+    players = [
+        Player(0, None, "White", is_bot=True, bot_difficulty="random"),
+        Player(1, None, "Black", is_bot=True, bot_difficulty="random"),
+    ]
+    game = Chess(players, {"clock_minutes": 1}, random.Random(1))
+
+    async def _boom(_request):
+        raise RuntimeError("bot exploded")
+
+    game.bot_move = _boom
+    ctx = MockContext(game, emoji=_EMOJI)
+    logging.getLogger("strife.engine.testing").setLevel(logging.CRITICAL)
+    try:
+        outcome = await asyncio.wait_for(game.play(ctx), 5)
+    finally:
+        logging.getLogger("strife.engine.testing").setLevel(logging.NOTSET)
+    assert outcome.summary.get("reason") == "timeout"
+    assert outcome.results[0] is Result.LOSS
+    assert outcome.results[1] is Result.WIN
 
 
 async def test_threefold_waits_for_the_repeating_move(harness: BotHarness) -> None:
