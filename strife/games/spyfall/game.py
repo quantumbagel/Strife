@@ -274,7 +274,8 @@ class Spyfall(Game):
 
             guilty_count = 0
             for v_seat, v_move in vote_moves.items():
-                if v_move.interrupt is Interrupt.FORFEIT:
+                # A forfeit or a system timeout is not a ballot.
+                if v_move.interrupt is not None:
                     continue
                 val = "guilty" if v_move.source == "vote_guilty" else "innocent"
                 self.votes[v_seat] = val

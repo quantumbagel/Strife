@@ -1,4 +1,4 @@
-"""Spyfall ballots: a vote cast before leaving still counts."""
+"""Spyfall ballots: leaving after a vote, and a timeout that is not a vote."""
 
 from __future__ import annotations
 
@@ -149,3 +149,71 @@ async def test_false_unanimous_accusation_stands_when_voter_leaves(
         if move["source"] == "accusation_resolve"
     )
     assert (resolved["arguments"] or {}).get("unanimous") is True
+
+
+def _ballot(votes: dict, seat: int):
+    if seat in votes:
+        return votes[seat]
+    return votes.get(str(seat))
+
+
+async def test_vote_timeout_is_not_recorded_as_innocent(boot) -> None:
+    seconds = 12
+    harness = await boot(
+        defaults={
+            "turn_timeout_seconds": seconds,
+            "turn_warning_seconds": 2,
+            "play_hang_seconds": 30,
+            "turn_timeout_consequence": "skip",
+        },
+        games={
+            "spyfall": {
+                "turn_timeout_seconds": seconds,
+                "turn_warning_seconds": 2,
+                "play_hang_seconds": 30,
+                "turn_timeout_consequence": "skip",
+            }
+        },
+    )
+    users = [harness.alice, harness.bob, harness.carol]
+    thread = await start_match(
+        harness, "spyfall", creator=harness.alice, joiners=[harness.bob, harness.carol]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    seats = await harness.player_seats(match_id)
+    spy, _location = await wait_spyfall_secrets(harness, users)
+    accuser, voter = _others(users, spy)
+    afk_seat = seats[accuser.id]
+    board = await wait_source(harness, thread.id, "accuse")
+    board = await _accuse(harness, accuser, thread.id, board, seats[spy.id])
+    await voter.click(board, source="vote_guilty")
+
+    async def _resolved() -> bool:
+        return any(
+            move["source"] == "accusation_resolve" for move in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(
+        _resolved,
+        timeout=seconds + 12,
+        message="vote never resolved after the skip timeout",
+    )
+    moves = await harness.moves(match_id)
+    assert any(
+        move["source"] == "timeout" and int(move["actor_seat"]) == afk_seat
+        for move in moves
+    )
+    guilty = [
+        move
+        for move in moves
+        if move["source"] == "vote_guilty" and int(move["actor_seat"]) == seats[voter.id]
+    ]
+    assert len(guilty) == 1
+    resolved = next(move for move in moves if move["source"] == "accusation_resolve")
+    recorded = dict((resolved["arguments"] or {}).get("votes") or {})
+    assert _ballot(recorded, afk_seat) is None
+    assert _ballot(recorded, seats[voter.id]) == "guilty"
+    live = await harness.match_row(match_id=match_id)
+    assert live is not None and live["status"] == "live"
