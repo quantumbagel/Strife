@@ -477,3 +477,59 @@ async def test_stale_night_kill_menu_is_rejected(harness: BotHarness) -> None:
     kills = [move for move in moves if move["source"] == "kill"]
     nights = [move for move in moves if move["source"] == "night_outcome"]
     assert len(kills) < 2 and len(nights) < 2, (kills, nights)
+
+
+def _option_labels(message: dict[str, Any], source: str, *, skip: str | None = None) -> list[str]:
+    labels: list[str] = []
+    for sel in selects(message):
+        if sel.source != source:
+            continue
+        for label, value in sel.options:
+            if skip is not None and value == skip:
+                continue
+            labels.append(label)
+    return labels
+
+
+@pytest.mark.timeout(90)
+async def test_duplicate_nicks_are_distinguishable_in_the_menus(
+    harness: BotHarness,
+) -> None:
+    """Players who share a nickname get distinct kill and vote rows."""
+    humans = [harness.alice, harness.bob, harness.carol, harness.dave]
+    for human in humans:
+        harness.discord.members[(human.guild_id, human.id)].nick = "Alex"
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=harness.alice,
+        joiners=humans[1:],
+        settings={
+            "mafia_count": 1,
+            "enable_doctor": False,
+            "enable_detective": False,
+        },
+    )
+    roles = await _roles(harness, humans)
+    mafia = _by_role(roles, humans)["mafia"][0]
+
+    async def _kill_ready() -> bool:
+        return _kill_menu(mafia) is not None
+
+    await harness.wait_for(_kill_ready, timeout=8.0, message="kill select missing")
+    menu = _kill_menu(mafia)
+    assert menu is not None
+    kill_labels = _option_labels(menu, "kill")
+    assert len(kill_labels) >= 2, kill_labels
+    assert len(set(kill_labels)) == len(kill_labels), kill_labels
+    target = next(
+        value
+        for sel in selects(menu)
+        if sel.source == "kill"
+        for _label, value in sel.options
+    )
+    await mafia.select(menu, [target], source="kill")
+    board = await wait_source(harness, thread.id, "vote")
+    vote_labels = _option_labels(board, "vote", skip="skip")
+    assert len(vote_labels) >= 2, vote_labels
+    assert len(set(vote_labels)) == len(vote_labels), vote_labels

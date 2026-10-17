@@ -63,6 +63,19 @@ class Mafia(Game):
     def _name(self, seat: int) -> str:
         return self.players[seat].mention
 
+    def _choice_label(self, seat: int, seats: list[int]) -> str:
+        """Select text. Shared names get a stable suffix so the rows stay distinct."""
+        name = self.players[seat].display_name
+        same = sum(1 for other in seats if self.players[other].display_name == name)
+        if same < 2 and name != "Skip":
+            return name
+        player = self.players[seat]
+        suffix = f" ({player.user_id})" if player.user_id is not None else f" ({seat + 1})"
+        room = 100 - len(suffix)
+        if room <= 0:
+            return suffix[:100]
+        return f"{name[:room]}{suffix}"
+
     def _role_emoji(self, ctx: GameContext, role: str) -> str:
         key = self._ROLE_EMOJI.get(role)
         if key is None:
@@ -282,10 +295,14 @@ class Mafia(Game):
         per_seat: dict[int, SeatPrompt] = {}
         for seat in acting:
             role = self.role[seat]
-            choices = [
-                SelectChoice(label=self.players[s].display_name, value=str(s))
+            shown = [
+                s
                 for s in sorted(self.alive)
                 if not (role == "mafia" and self.role[s] == "mafia")
+            ]
+            choices = [
+                SelectChoice(label=self._choice_label(s, shown), value=str(s))
+                for s in shown
             ]
             private = LayoutView()
             container = Container()
@@ -538,9 +555,10 @@ class Mafia(Game):
         view = self._day_view_replay(ctx)
         container = view.containers[0]
         row = ActionRow()
+        shown = sorted(self.alive)
         choices = [
-            SelectChoice(label=self.players[s].display_name, value=str(s))
-            for s in sorted(self.alive)
+            SelectChoice(label=self._choice_label(s, shown), value=str(s))
+            for s in shown
         ]
         choices.append(SelectChoice(label="Skip", value="skip"))
         row.add_select(
