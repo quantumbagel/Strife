@@ -102,6 +102,19 @@ class FormField:
     max_values: int = 1
 
 
+@dataclass(frozen=True)
+class SelectOffer:
+    """A non-form string select and the values it rendered.
+
+    ``choices`` is the option values on the view, not a game-rules guess.
+    A submit whose source matches this select has to land in that list.
+    """
+
+    choices: tuple[str, ...]
+    min_values: int = 1
+    max_values: int = 1
+
+
 @dataclass
 class Select:
     source: str
@@ -318,6 +331,20 @@ def query_sources(view: LayoutView) -> set[str]:
         if _is_query_control(item) and item.source:
             sources.add(item.source)
     return sources
+
+
+def select_offers(view: LayoutView) -> dict[str, SelectOffer]:
+    """Non-form string selects: the choice list a move with that source may use."""
+    offers: dict[str, SelectOffer] = {}
+    for item in walk_interactive(view):
+        if not isinstance(item, Select) or item.form or item.query or not item.source:
+            continue
+        offers[item.source] = SelectOffer(
+            choices=tuple(choice.value for choice in item.choices),
+            min_values=item.min_values,
+            max_values=item.max_values,
+        )
+    return offers
 
 
 def form_fields(view: LayoutView) -> dict[str, FormField]:

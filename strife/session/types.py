@@ -9,7 +9,7 @@ from strife.engine.inputs import InvalidBotMove, apply_bot_form, validate_bot_mo
 from strife.engine.players import Move
 from strife.engine.requests import BotRequest, TimeoutConsequence
 from strife.logging import get_logger
-from strife.presentation.components import FormField
+from strife.presentation.components import FormField, SelectOffer
 
 log = get_logger("session")
 
@@ -59,3 +59,5 @@ class PendingInput:
     phase_timeout: asyncio.Future[None] | None = None
     form: dict[str, FormField] = field(default_factory=dict)
     form_values: dict[str, Any] = field(default_factory=dict)
+    # Non-form string selects rendered for this seat (board, DM, or query panel).
+    selects: dict[str, SelectOffer] = field(default_factory=dict)

@@ -98,6 +98,9 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         self.ctx = LiveContext(self)
         self.lock = asyncio.Lock()
         self.pending: dict[int, PendingInput] = {}
+        # Select choices from a DM/query sent before the next request_input(s)
+        # creates ``pending``. Bound onto that seat's pending input, then dropped.
+        self._staged_selects: dict[int, dict] = {}
         self.log = MatchLog(on_append=self._on_log_append)
         now = time.monotonic()
         self.last_move_at = now
