@@ -22,12 +22,13 @@ import pytest
 from strife.config.emoji import load_emoji_config
 from strife.engine.context import noop_turn_deadline
 from strife.engine.players import Move, Player, Result
+from strife.engine.replay import run_replay
 from strife.engine.testing import MockContext, ScriptExhausted
 from strife.games.chess.game import Chess
 from strife.presentation.emoji import EmojiResolver
 from tests.harness.bot import BotHarness
 from tests.harness.driver import live_game, start_match
-from tests.harness.render import all_public_text
+from tests.harness.render import all_public_text, refresh_message, text
 from tests.harness.users import FakeUser
 
 _EMOJI = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game(
@@ -39,6 +40,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 _ITALIAN = ("e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5")
 _QUEENSIDE = ("d4", "d5", "Nc3", "Nc6", "Bf4", "Bf5", "Qd2", "Qd7")
 _KNIGHT_DANCE = ("Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8")
+_FOOLS = ("f3", "e5", "g4", "Qh4")
 
 
 async def _move(user: FakeUser, thread_id: int, notation: str):
@@ -354,6 +356,73 @@ async def test_crashing_bot_on_a_clock_ends_the_match() -> None:
     assert outcome.summary.get("reason") == "timeout"
     assert outcome.results[0] is Result.LOSS
     assert outcome.results[1] is Result.WIN
+
+
+async def test_checkmate_board_and_replay_show_the_final_position(
+    harness: BotHarness,
+) -> None:
+    thread = await _open(harness)
+    await _play(thread.id, _FOOLS, white=harness.alice, black=harness.bob)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    finished = await harness.wait_status(int(row["id"]), "completed")
+    outcome = finished["outcome"] or {}
+    summary = outcome.get("summary") or outcome
+    assert summary.get("reason") == "checkmate"
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.bob.id] == "win"
+    assert results[harness.alice.id] == "loss"
+
+    board = harness.discord.get_message(int(finished["board_message_id"]))
+    assert board is not None
+    names = [str(att.get("filename") or "") for att in board.get("attachments") or []]
+    assert "board_4.png" in names, names
+    assert "to act" not in text(board).lower()
+
+    replay = await harness.alice.slash(
+        "strife", subcommand="replay", match=finished["code"]
+    )
+    view = replay.view()
+    await harness.alice.click(view, source="last")
+    view = refresh_message(harness, view)
+    stored = harness.discord.messages[int(view["id"])]
+    assert "board_4.png" in stored.attachment_filenames
+
+
+async def test_checkmate_render_and_replay_include_the_final_position() -> None:
+    """``play()`` has to publish the mated board before it returns.
+
+    The Discord test above only sees the message after the host edits it.
+    """
+    rendered: list[str] = []
+    real = Chess.render
+
+    def spy(self, ctx, **kwargs):
+        rendered.append(self.board.fen())
+        return real(self, ctx, **kwargs)
+
+    Chess.render = spy
+    try:
+        game = Chess(_humans(), {}, random.Random(1))
+        ctx = MockContext(
+            game,
+            emoji=_EMOJI,
+            script=[(index % 2, "move", {"move": san}) for index, san in enumerate(_FOOLS)],
+        )
+        outcome = await game.play(ctx)
+        assert outcome.summary.get("reason") == "checkmate"
+        assert rendered[-1] == game.board.fen()
+        assert ctx.updates[-1].files[0].filename == "board_4.png"
+
+        rendered.clear()
+        replay = Chess(_humans(), {}, random.Random(1))
+        frames = await run_replay(
+            replay, list(ctx.recorded), emoji=_EMOJI, started_at=None
+        )
+        assert rendered[-1] == replay.board.fen()
+        assert frames[-1].view.files[0].filename == "board_4.png"
+    finally:
+        Chess.render = real
 
 
 async def test_threefold_waits_for_the_repeating_move(harness: BotHarness) -> None:

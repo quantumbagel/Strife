@@ -505,6 +505,32 @@ class Chess(TurnBasedGame):
             player_descriptions={winner: f"Won by {reason}", loser: "Lost"},
         )
 
+    def _outcome_emoji(self, outcome: GameOutcome) -> str:
+        summary = outcome.summary or {}
+        if summary.get("winner") is None:
+            return "hmm"
+        if summary.get("reason") == "timeout":
+            return "timer"
+        return "success"
+
+    async def _show_outcome(
+        self, ctx: GameContext, outcome: GameOutcome
+    ) -> GameOutcome:
+        view = await self.final_view(ctx, outcome)
+        if view is not None:
+            await ctx.update(view)
+        return outcome
+
+    async def final_view(
+        self, ctx: GameContext, outcome: GameOutcome
+    ) -> LayoutView | None:
+        return await run_cpu(
+            self.render,
+            ctx,
+            lead=outcome.description,
+            status_emoji=self._outcome_emoji(outcome),
+        )
+
     async def play(self, ctx: GameContext) -> GameOutcome:
         error_msg = None
         if (
@@ -517,11 +543,11 @@ class Chess(TurnBasedGame):
         while True:
             outcome = self._outcome()
             if outcome is not None:
-                return outcome
+                return await self._show_outcome(ctx, outcome)
 
             seat = self.current
             if self.time_control_active and self.clocks[seat] <= 0:
-                return self._clock_loss_outcome(seat)
+                return await self._show_outcome(ctx, self._clock_loss_outcome(seat))
 
             timeout_consequence = (
                 TimeoutConsequence.GAME_ENDS if self.time_control_active else None
@@ -560,7 +586,9 @@ class Chess(TurnBasedGame):
                         # clock still has to lose here. Untimed, the turn passes.
                         if self.time_control_active:
                             self.clocks[seat] = 0.0
-                            return self._clock_loss_outcome(seat)
+                            return await self._show_outcome(
+                                ctx, self._clock_loss_outcome(seat)
+                            )
                         self.advance()
                         error_msg = None
                         break
@@ -578,7 +606,9 @@ class Chess(TurnBasedGame):
                         self.apply_move(move)
                         if len(self.board.move_stack) == before:
                             if self.time_control_active and self.clocks[seat] <= 0:
-                                return self._clock_loss_outcome(seat)
+                                return await self._show_outcome(
+                                    ctx, self._clock_loss_outcome(seat)
+                                )
                             error_msg = (
                                 "Invalid or illegal move: "
                                 f"'{_quoted_move(move_text)}'. Try again."
@@ -594,7 +624,9 @@ class Chess(TurnBasedGame):
                     if self.time_control_active:
                         self._consume_thinking_time(move)
                         if self.clocks[seat] <= 0:
-                            return self._clock_loss_outcome(seat)
+                            return await self._show_outcome(
+                                ctx, self._clock_loss_outcome(seat)
+                            )
 
     def _render_base(
         self,
