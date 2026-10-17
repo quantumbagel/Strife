@@ -21,6 +21,9 @@ class SessionIOMixin:
     async def _respond_query(
         self, interaction: discord.Interaction, view: LayoutView
     ) -> None:
+        seat = self._seat_for_user(interaction.user.id)
+        if seat is not None:
+            self._remember_selects(seat, view)
         compiled = self.surface.compiler.compile(
             view,
             resource_id=self.surface.resource_id,
@@ -236,6 +239,7 @@ class SessionIOMixin:
         # A taken-over seat keeps its user id, but that person has left the match.
         if player.user_id is None or player.is_bot or self._bot is None:
             return
+        self._remember_selects(seat, view)
         compiled_surface = ViewSurface(
             self.surface.compiler,
             prefix=self.surface.prefix,

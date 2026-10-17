@@ -16,7 +16,13 @@ from strife.engine.inputs import (
 from strife.engine.log import LogEntryKind
 from strife.engine.players import Move
 from strife.engine.requests import SeatPrompt, TimeoutConsequence
-from strife.presentation.components import LayoutView, default_form_values, form_fields
+from strife.presentation.components import (
+    LayoutView,
+    SelectOffer,
+    default_form_values,
+    form_fields,
+    select_offers,
+)
 from strife.routing.router import InteractionInput
 from strife.session.errors import SessionError
 from strife.session.types import QUERY_TIMEOUT_SECONDS, PendingInput, log
@@ -35,6 +41,39 @@ def _system_timeout_move(seat: int) -> Move:
 
 
 class SessionInputMixin:
+    def _select_not_offered(self, offer: SelectOffer, inp: InteractionInput) -> bool:
+        """True when ``inp`` is outside the choices rendered for this select."""
+        values = self._select_values(inp)
+        if len(values) < offer.min_values or len(values) > offer.max_values:
+            return True
+        return any(value not in offer.choices for value in values)
+
+    def _remember_selects(self, seat: int, view: LayoutView) -> None:
+        """Keep string-select choices rendered for ``seat``.
+
+        Night targets and card picks are sent on a DM or a query panel, not on
+        the view passed to ``request_input``. The next submit for that source
+        has to use one of these values.
+        """
+        offered = select_offers(view)
+        if not offered:
+            return
+        pending = self.pending.get(seat)
+        if pending is not None:
+            pending.selects.update(offered)
+            return
+        self._staged_selects.setdefault(seat, {}).update(offered)
+
+    def _bind_selects(
+        self, seat: int, rendered: dict[str, SelectOffer]
+    ) -> dict[str, SelectOffer]:
+        """Choices for a new pending input: staged DMs, then the request view."""
+        staged = self._staged_selects.pop(seat, {})
+        if not staged:
+            return dict(rendered)
+        staged.update(rendered)
+        return staged
+
     def _select_values(self, inp: InteractionInput) -> list[str]:
         if inp.values:
             return [str(v) for v in inp.values]
@@ -131,6 +170,9 @@ class SessionInputMixin:
                 pending.allowed_sources is not None
                 and inp.source not in pending.allowed_sources
             ):
+                raise SessionError("invalid_action")
+            offer = pending.selects.get(inp.source)
+            if offer is not None and self._select_not_offered(offer, inp):
                 raise SessionError("invalid_action")
             move = Move(
                 actor_seat=seat,
@@ -331,6 +373,7 @@ class SessionInputMixin:
                 timeout_generation=generation,
                 form=fields,
                 form_values=default_form_values(fields),
+                selects=self._bind_selects(actor, select_offers(view)),
             )
             self.last_move_at = now
             self._timeout_warned.pop(actor, None)
@@ -362,6 +405,7 @@ class SessionInputMixin:
         humans = {seat for seat in actors if not self.players[seat].is_bot}
         bots = actors - humans
         fields = form_fields(view)
+        rendered_selects = select_offers(view)
 
         allowed_by_seat = [
             resolve_sources(view, sources, per_seat=per_seat, seat=seat)
@@ -446,6 +490,7 @@ class SessionInputMixin:
                     phase_timeout=phase_timeout,
                     form=fields,
                     form_values=default_form_values(fields),
+                    selects=self._bind_selects(seat, rendered_selects),
                 )
                 self._timeout_inflight.discard(seat)
             self.last_move_at = now
