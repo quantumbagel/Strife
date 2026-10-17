@@ -75,7 +75,7 @@ A loaded game with no row is enabled with the `defaults` tuning (boot logs that 
 | `self.setting(key)` | Setting with metadata default (on `Game`, not `ctx`) |
 | `ctx.update(view)` | Edit the board |
 | `ctx.request_input` / `request_inputs` | Wait for a move (or `bot_move`). `per_seat` takes `SeatPrompt` overrides. `conceal_actors=True` hides who is being waited on |
-| `ctx.send_private(seat, view)` | DM (thread notice if DMs fail) |
+| `ctx.send_private(seat, view)` | DM (thread notice if DMs fail; `announce_failure=False` skips it) |
 | `ctx.record_event` | One `game` log row |
 | `ctx.respond_query(view)` | Peek panel, only inside `handle_query` |
 

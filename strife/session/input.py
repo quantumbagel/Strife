@@ -113,6 +113,7 @@ class SessionInputMixin:
         """Record a click. Returns True when other humans still have to act."""
         if self.ctx._catching_up:
             raise SessionError("match_resuming")
+        self._last_interaction[inp.actor.id] = inp.interaction
         async with self.lock:
             seat = self._seat_for_user(inp.actor.id)
             if seat is None:
@@ -187,6 +188,7 @@ class SessionInputMixin:
         seat = self._seat_for_user(interaction.user.id)
         if seat is None or seat in self._removed_seats:
             raise SessionError("not_a_player")
+        self._last_interaction[interaction.user.id] = interaction
         if self.ctx._catching_up:
             # play() is still rebuilding the game; its state isn't safe to show yet.
             raise SessionError("match_resuming")

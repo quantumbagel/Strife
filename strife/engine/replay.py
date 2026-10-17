@@ -235,7 +235,9 @@ class ReplayContext:
             self._note_answer(move)
         return results
 
-    async def send_private(self, seat: int, view: LayoutView) -> None:
+    async def send_private(
+        self, seat: int, view: LayoutView, *, announce_failure: bool = True
+    ) -> None:
         return
 
     async def record_event(self, source: str, arguments: dict[str, Any]) -> None:

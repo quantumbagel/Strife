@@ -56,6 +56,7 @@ class Mafia(Game):
         self.history: list[str] = []
         self._phase = "night"
         self.death_reason: dict[int, str] = {}
+        self.investigations: dict[int, list[str]] = {}
         self._night_views: dict[int, LayoutView] = {}
 
     def _name(self, seat: int) -> str:
@@ -396,16 +397,20 @@ class Mafia(Game):
                 and target in eligible
             ):
                 alignment = "mafia" if self.role.get(target) == "mafia" else "town"
+                finding = f"{self._name(target)} is **{alignment.upper()}**"
+                self.investigations.setdefault(seat, []).append(finding)
                 reveal = LayoutView()
                 container = Container()
                 message_lead(
                     container,
-                    f"{self._name(target)} is **{alignment.upper()}**",
+                    finding,
                     emoji=ctx.emoji,
                     prefix_emoji="detective",
                 )
                 reveal.add_container(container)
-                await ctx.send_private(seat, reveal)
+                # A failed DM must not name the detective in the thread.
+                # Peek keeps the same result when the DM never arrives.
+                await ctx.send_private(seat, reveal, announce_failure=False)
                 await ctx.record_event(
                     "detective_reveal",
                     {"detective": seat, "target": target, "alignment": alignment},
@@ -681,6 +686,9 @@ class Mafia(Game):
                 ]
                 if teammates:
                     sections.append(("Mafia teammates", ", ".join(teammates)))
+            findings = self.investigations.get(seat) or []
+            if findings:
+                sections.append(("Investigations", "\n".join(findings)))
             view = query_panel(
                 ctx,
                 title=f"Your role: {role.title()}",

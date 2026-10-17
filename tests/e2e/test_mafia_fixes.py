@@ -74,7 +74,11 @@ async def _night_act(
             return
     board = await wait_source(user.harness, thread_id, "night_act")
     opened = await user.click(board, source="night_act")
-    panel = opened.message or (user.ephemerals()[-1] if user.ephemerals() else None)
+    panel = opened.message
+    for follow in opened.followups:
+        panel = follow
+    if panel is None and user.ephemerals():
+        panel = user.ephemerals()[-1]
     assert panel is not None
     panel = user.harness.discord.get_message(int(panel["id"])) or panel
     for sel in selects(panel):
@@ -244,3 +248,135 @@ async def test_detective_learns_the_player_killed_that_night(
     public = all_public_text(harness, thread.id)
     assert reveal["alignment"].upper() not in public
     assert reveal["alignment"].upper() in private_blob(detective)
+
+
+async def _roles_from_log(
+    harness: BotHarness, thread_id: int, humans: list[FakeUser]
+) -> dict[int, str]:
+    row = await harness.match_row(thread_id=thread_id)
+    assert row is not None
+    match_id = int(row["id"])
+
+    async def _ready() -> bool:
+        return any(
+            move["source"] == "roles_assigned" for move in await harness.moves(match_id)
+        )
+
+    await harness.wait_for(_ready, timeout=8.0, message="roles_assigned was not logged")
+    move = next(
+        row for row in await harness.moves(match_id) if row["source"] == "roles_assigned"
+    )
+    by_seat = {
+        int(seat): str(role) for seat, role in (_args(move).get("roles") or {}).items()
+    }
+    seats = await harness.player_seats(match_id)
+    return {human.id: by_seat[seats[human.id]] for human in humans}
+
+
+async def _peek(user: FakeUser, thread_id: int) -> str:
+    board = await wait_source(user.harness, thread_id, "peek")
+    result = await user.click(board, source="peek")
+    return result.text()
+
+
+@pytest.mark.timeout(120)
+async def test_detective_result_is_private_when_dms_are_closed(
+    harness: BotHarness,
+) -> None:
+    """Closed DMs still deliver the investigation, and the thread does not name the detective."""
+    humans = [
+        harness.alice,
+        harness.bob,
+        harness.carol,
+        harness.dave,
+        harness.eve,
+        harness.owner,
+    ]
+    for human in humans:
+        harness.discord.close_dms(human.id)
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=humans[0],
+        joiners=humans[1:],
+        settings={
+            "mafia_count": 1,
+            "enable_doctor": True,
+            "enable_detective": True,
+        },
+    )
+    roles = await _roles_from_log(harness, thread.id, humans)
+    grouped = _by_role(roles, humans)
+    mafia = grouped["mafia"][0]
+    detective = grouped["detective"][0]
+    villager = grouped["villager"][0]
+    if grouped.get("doctor"):
+        await _night_act(grouped["doctor"][0], thread.id, "protect", villager)
+    await _night_act(mafia, thread.id, "kill", villager)
+    await _night_act(detective, thread.id, "investigate", mafia)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    reveal = await _outcome(harness, int(row["id"]), "detective_reveal")
+    alignment = str(reveal["alignment"]).upper()
+    public = all_public_text(harness, thread.id)
+    assert alignment not in public
+    assert alignment in private_blob(detective)
+    assert alignment in await _peek(detective, thread.id)
+
+
+@pytest.mark.timeout(120)
+async def test_failed_result_dm_does_not_name_the_detective(
+    harness: BotHarness,
+) -> None:
+    """Closing DMs after the prompt must not announce who was due the result."""
+    humans = [
+        harness.alice,
+        harness.bob,
+        harness.carol,
+        harness.dave,
+        harness.eve,
+        harness.owner,
+    ]
+    thread = await start_match(
+        harness,
+        "mafia",
+        creator=harness.alice,
+        joiners=humans[1:],
+        settings={
+            "mafia_count": 1,
+            "enable_doctor": True,
+            "enable_detective": True,
+        },
+    )
+    roles = await _roles(harness, humans)
+    grouped = _by_role(roles, humans)
+    mafia = grouped["mafia"][0]
+    doctor = grouped["doctor"][0]
+    detective = grouped["detective"][0]
+    victim = grouped["villager"][0]
+
+    async def _prompt_ready() -> bool:
+        return any(
+            sel.source == "investigate" and not sel.disabled
+            for message in detective.dms()
+            for sel in selects(message)
+        )
+
+    await harness.wait_for(_prompt_ready, timeout=8.0, message="investigate prompt missing")
+    harness.discord.close_dms(detective.id)
+    await _night_act(mafia, thread.id, "kill", victim)
+    await _night_act(doctor, thread.id, "protect", victim)
+    await _night_act(detective, thread.id, "investigate", mafia)
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    reveal = await _outcome(harness, int(row["id"]), "detective_reveal")
+    alignment = str(reveal["alignment"]).upper()
+    public = all_public_text(harness, thread.id)
+    assert alignment not in public
+    assert not harness.shows(public, "match.dm_failed", player=detective.name), public[-1500:]
+    peeked = await _peek(detective, thread.id)
+    assert alignment in peeked
+    for human in humans:
+        if human is detective:
+            continue
+        assert alignment not in private_blob(human)

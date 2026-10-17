@@ -4,7 +4,7 @@ import asyncio
 import random
 import time
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from strife.config.text import TextConfig
 from strife.engine.game import Game
@@ -121,6 +121,7 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         self.lobby_channel_id: int | None = None
         self.lobby_message_id: int | None = None
         self._dm_failure_notified: set[int] = set()
+        self._last_interaction: dict[int, Any] = {}
         # Seats that forfeited or timed out of a still-running match.
         self._removed_seats: set[int] = set()
         self.timeout_strikes: dict[int, int] = {}

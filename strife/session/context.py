@@ -49,7 +49,7 @@ class LiveContext:
         self._first_live_prompt = False
         self._log: LogCursor | None = None
         self._deferred_board: LayoutView | None = None
-        self._deferred_dms: dict[int, LayoutView] = {}
+        self._deferred_dms: dict[int, tuple[LayoutView, bool]] = {}
 
     def _host(self) -> GameSession:
         return _HOSTS[self]
@@ -106,9 +106,12 @@ class LiveContext:
             return
         deferred, self._deferred_dms = self._deferred_dms, {}
         for seat in waiting:
-            view = deferred.get(seat)
-            if view is not None:
-                await self._host()._send_private(seat, view)
+            stored = deferred.get(seat)
+            if stored is not None:
+                view, announce_failure = stored
+                await self._host()._send_private(
+                    seat, view, announce_failure=announce_failure
+                )
 
     async def _after_catchup_consume(self) -> None:
         if self._log is not None and self._log.at_end():
@@ -332,12 +335,16 @@ class LiveContext:
         # Log order, the same order catch-up and replay build this dict in.
         return dict(sorted(results.items(), key=lambda item: item[1].turn_index))
 
-    async def send_private(self, seat: int, view: LayoutView) -> None:
+    async def send_private(
+        self, seat: int, view: LayoutView, *, announce_failure: bool = True
+    ) -> None:
         self._touch()
         if self._catching_up:
-            self._deferred_dms[seat] = view
+            self._deferred_dms[seat] = (view, announce_failure)
             return
-        await self._host()._send_private(seat, view)
+        await self._host()._send_private(
+            seat, view, announce_failure=announce_failure
+        )
 
     async def record_event(self, source: str, arguments: dict[str, Any]) -> None:
         self._touch()
