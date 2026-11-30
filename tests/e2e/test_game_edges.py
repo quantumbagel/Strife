@@ -934,11 +934,6 @@ async def test_connect_four_timeout_skip_then_forfeit_replays(boot) -> None:
     await _assert_replay_steps(harness.alice, finished["code"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="API Test plugin keeps a two-player match running after a forfeit; "
-    "the remaining seat times out and both seats lose",
-)
 async def test_api_test_phase1_click_forfeit_and_replay(boot) -> None:
     harness = await boot(games={"test": {"enabled": True}})
     thread = await start_match(
@@ -957,7 +952,7 @@ async def test_api_test_phase1_click_forfeit_and_replay(boot) -> None:
     blob = await forfeit(actor, thread.id)
     assert harness.shows(blob, "match.forfeited"), blob
     finished = await wait_finished(harness, match_id)
-    assert finished["status"] == "abandoned"
+    assert finished["status"] == "completed"
     results = await harness.player_results(match_id)
     assert results[actor.id] == "loss"
     assert results[other.id] == "win"

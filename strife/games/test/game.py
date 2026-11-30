@@ -354,11 +354,14 @@ class TestGame(Game):
                 },
             )
             if move.interrupt is Interrupt.FORFEIT:
+                # The lobby accepts a single player, but a forfeit leaving one
+                # seat has nobody left to test against: end instead of waiting
+                # for that seat to time out.
                 outcome = forfeit_outcome(
                     self.players,
                     move.actor_seat,
                     alive_seats=self.alive,
-                    min_players=self.metadata.player_count.min_players,
+                    min_players=2,
                 )
                 if outcome:
                     return outcome
@@ -485,6 +488,13 @@ class TestGame(Game):
             emoji=ctx.emoji,
             prefix_emoji="peek",
         )
+        # Without these every frame before phase 3 is identical and the replay
+        # collapses to a single step.
+        container.add_text(TextDisplay(f"• Phase: **{self.phase}**"))
+        if self.last_interacted_source is not None:
+            container.add_text(
+                TextDisplay(f"• Last interaction: `{self.last_interacted_source}`")
+            )
         if self.secrets:
             for seat in sorted(self.secrets):
                 secret = self.secrets[seat]
