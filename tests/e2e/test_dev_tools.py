@@ -10,12 +10,14 @@ import os
 import random
 import signal
 import sys
+import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from strife.engine import (
     BotRequest,
@@ -504,6 +506,68 @@ def test_scaffold_game_yaml_already_listed_and_missing(
     )
     assert code == 0, err
     assert not yaml_path.exists()
+
+
+def _import_scaffolded_game(game_py: Path, module_name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(module_name, game_py)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        'The "Quoted" Game',
+        "Don't Panic",
+        "Back\\slash \\n \\",
+        "Ends with backslash\\",
+        """All "of" 'them' \\ together""",
+        '"""triple"""',
+        "Braces {key} {{cls}} %s",
+        "Caf\u00e9 \u265f",
+        "Two\nLines",
+    ],
+)
+def test_scaffold_game_title_is_escaped_in_generated_python(
+    monkeypatch, tmp_path: Path, title: str
+) -> None:
+    code, games_dir, _, _, err = _run_scaffold(
+        monkeypatch, tmp_path, "odd_title", title
+    )
+    assert code == 0, err
+    dest = games_dir / "odd_title"
+    game_py = dest / "game.py"
+    compile(game_py.read_text(encoding="utf-8"), str(game_py), "exec")
+    module = _import_scaffolded_game(game_py, "scaffolded_odd_title")
+    assert module.OddTitle.metadata.name == title
+    assert module.OddTitle.metadata.key == "odd_title"
+    manifest = tomllib.loads((dest / "plugin.toml").read_text(encoding="utf-8"))
+    assert manifest["key"] == "odd_title"
+
+
+@pytest.mark.parametrize("key", ["yes", "no", "on", "off", "null", "y", "n"])
+def test_scaffold_game_yaml_keys_stay_strings(
+    monkeypatch, tmp_path: Path, key: str
+) -> None:
+    code, games_dir, yaml_path, out, err = _run_scaffold(
+        monkeypatch, tmp_path, key, "Plain Title"
+    )
+    assert code == 0, err
+    games = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["games"]
+    assert games == {key: {"enabled": True}}
+    manifest = tomllib.loads((games_dir / key / "plugin.toml").read_text("utf-8"))
+    assert manifest["key"] == key
+    module = _import_scaffolded_game(games_dir / key / "game.py", f"scaffolded_{key}")
+    assert getattr(module, key.capitalize()).metadata.key == key
+
+    # Re-running for a key already listed (quoted or not) must not add it twice.
+    code, _, _, out, err = _run_scaffold(
+        monkeypatch, tmp_path / "again", key, yaml_text=yaml_path.read_text("utf-8")
+    )
+    assert code == 0, err
+    assert "Added" not in out
 
 
 # --- run_game.py ------------------------------------------------------------

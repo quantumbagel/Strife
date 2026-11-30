@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -44,6 +47,22 @@ def validate_class_name(name: str) -> str | None:
     return None
 
 
+def py_string(value: str) -> str:
+    """A complete Python string literal, quotes included."""
+    return repr(value)
+
+
+def toml_string(value: str) -> str:
+    """A complete TOML basic string, quotes included."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def yaml_scalar(value: str) -> str:
+    """A YAML scalar for a single-line string; quoted when plain text would not stay a string
+    (``yes``, ``no``, ``on``, ``null``, ...)."""
+    return yaml.safe_dump(value, allow_unicode=True).split("\n", 1)[0]
+
+
 GAME_PY = """from __future__ import annotations
 
 from strife.engine import (
@@ -63,8 +82,8 @@ from strife.presentation.game_ui import action_status, add_controls, game_contai
 
 
 @game_metadata_from(
-    key="{key}",
-    name="{title}",
+    key={key},
+    name={title},
     summary="TODO: one-line summary",
     description="TODO: longer description for the catalog.",
     tags=("dev",),
@@ -133,7 +152,7 @@ GAME = {cls}
 __all__ = ["{cls}", "GAME"]
 """
 
-PLUGIN_TOML = """key = "{key}"
+PLUGIN_TOML = """key = {key}
 version = "1.0.0"
 platform_version = "{platform_version}"
 dependencies = []
@@ -153,10 +172,10 @@ def _ensure_games_yaml(key: str) -> None:
     if not GAMES_YAML.exists():
         return
     text = GAMES_YAML.read_text(encoding="utf-8")
-    marker = f"  {key}:"
-    if marker in text:
+    entry = f"  {yaml_scalar(key)}:"
+    if entry in text:
         return
-    addition = f"  {key}:\n    enabled: true\n"
+    addition = f"{entry}\n    enabled: true\n"
     if not text.endswith("\n"):
         text += "\n"
     GAMES_YAML.write_text(text + addition, encoding="utf-8")
@@ -196,8 +215,8 @@ def main() -> int:
 
     (game_dir / "game.py").write_text(
         GAME_PY.format(
-            key=key,
-            title=title,
+            key=py_string(key),
+            title=py_string(title),
             cls=cls,
         ),
         encoding="utf-8",
@@ -207,7 +226,7 @@ def main() -> int:
         encoding="utf-8",
     )
     (game_dir / "plugin.toml").write_text(
-        PLUGIN_TOML.format(key=key, platform_version=PLATFORM_VERSION),
+        PLUGIN_TOML.format(key=toml_string(key), platform_version=PLATFORM_VERSION),
         encoding="utf-8",
     )
     from datetime import datetime
