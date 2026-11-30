@@ -109,6 +109,8 @@ class StrifeBot(commands.AutoShardedBot):
             self.settings.database_url,
             min_size=self.settings.database_min_size,
             max_size=self.settings.database_max_size,
+            command_timeout=self.settings.database_command_timeout,
+            acquire_timeout=self.settings.database_acquire_timeout,
         )
         migrator = Migrator(self.pool, self.settings.migrations_dir)
         applied = await migrator.run()

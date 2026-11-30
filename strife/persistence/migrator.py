@@ -5,6 +5,7 @@ from pathlib import Path
 import asyncpg
 
 from strife.logging import get_logger
+from strife.persistence.pool import acquire_unbounded
 
 log = get_logger("persistence.migrator")
 
@@ -19,7 +20,9 @@ class Migrator:
         self._dir = migrations_dir
 
     async def run(self) -> list[str]:
-        async with self._pool.acquire() as conn:
+        # No command timeout: a migration, or the wait for another process's
+        # lock, can legitimately take longer than any normal query.
+        async with acquire_unbounded(self._pool) as conn:
             await conn.execute("SELECT pg_advisory_lock($1)", _MIGRATION_LOCK_KEY)
             try:
                 return await self._apply(conn)
@@ -31,7 +34,7 @@ class Migrator:
         if not reset_path.exists():
             raise FileNotFoundError(reset_path)
         sql = reset_path.read_text(encoding="utf-8")
-        async with self._pool.acquire() as conn:
+        async with acquire_unbounded(self._pool) as conn:
             await conn.execute("SELECT pg_advisory_lock($1)", _MIGRATION_LOCK_KEY)
             try:
                 async with conn.transaction():

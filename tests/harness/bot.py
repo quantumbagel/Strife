@@ -274,6 +274,7 @@ class BotHarness:
         tick_seconds: float,
         sync_on_start: bool,
         sync_plugin_deps: bool,
+        settings_overrides: Mapping[str, Any] | None = None,
     ) -> None:
         self.bot = bot
         self.discord = discord
@@ -290,6 +291,7 @@ class BotHarness:
         self._tick_seconds = tick_seconds
         self._sync_on_start = bool(sync_on_start)
         self._sync_plugin_deps = bool(sync_plugin_deps)
+        self._settings_overrides = dict(settings_overrides or {})
 
     @property
     def alice(self) -> FakeUser:
@@ -334,7 +336,9 @@ class BotHarness:
         tick_seconds: float = 0.25,
         sync_on_start: bool = False,
         sync_plugin_deps: bool = False,
+        settings_overrides: Mapping[str, Any] | None = None,
     ) -> BotHarness:
+        """*settings_overrides* replaces ``Settings`` fields (also on restart)."""
         _clear_strife_env(monkeypatch)
         _guard_aiohttp(monkeypatch)
         _clear_process_caches()
@@ -405,6 +409,8 @@ class BotHarness:
             database_max_size=5,
             cpu_pool_size=1,
         )
+        if settings_overrides:
+            settings = settings.model_copy(update=dict(settings_overrides))
         bot = await cls._boot_bot(settings, fake, monkeypatch)
         db = await asyncpg.connect(database_url)
         await _init_connection(db)
@@ -436,6 +442,7 @@ class BotHarness:
             tick_seconds=float(tick_seconds),
             sync_on_start=bool(sync_on_start),
             sync_plugin_deps=bool(sync_plugin_deps),
+            settings_overrides=settings_overrides,
         )
         for user in users.values():
             user.harness = harness
@@ -538,6 +545,8 @@ class BotHarness:
             database_max_size=5,
             cpu_pool_size=1,
         )
+        if self._settings_overrides:
+            settings = settings.model_copy(update=self._settings_overrides)
         bot = await self._boot_bot(settings, self.discord, self._monkeypatch)
         self.bot = bot
         self._session = bot.http._HTTPClient__session  # type: ignore[attr-defined]

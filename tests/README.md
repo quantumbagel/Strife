@@ -16,6 +16,7 @@ Useful API:
 - `harness.discord.ensure_dm_channel(user_id)` / `harness.ensure_dm_channel(user)` — DM-context slash
 - `harness.restart(before_boot=..., signing_key=..., sync_on_start=..., sync_plugin_deps=...)`
 - `boot(..., sync_on_start=False, sync_plugin_deps=False)` — `sync_plugin_deps=True` is refused unless the test fakes `subprocess.run` at `strife.plugins.deps` first
+- `boot(..., settings_overrides={"database_command_timeout": 1.0})` — replace `Settings` fields for this bot and its restarts
 - `harness.match_row`, `harness.moves`, `harness.player_seats`, `harness.player_results(match_id)`, `harness.thread_for`, `harness.settle`, `harness.wait_for`
 - `harness.wait_status(match, *statuses)`, `harness.wait_live_rematch(exclude_ids=...)`, `harness.signed_custom_id(prefix, resource_id, source, payload=...)`, `harness.terminate_bot_backends()`, `harness.game_name(key)`, `harness.enabled_games()`, `harness.add_text_channel(name)`
 - `start_match` / `play_until_finished` (bot-friendly: prefers pass/submit/bid/vote_guilty, skips peek-only and until=any `pass` when bots should act) / `open_settings` / `open_settings_tab(user, view, key)` / `click_tile` / `wait_source(message, source)` / `apply_lobby_settings` / `wait_spyfall_secrets` / `spyfall_spy_and_location` / `create_lobby` / `join_lobby` / `set_default_channel` / `select_source` / `forfeit` / `wait_finished` / `submit_coup_action` / `pass_window` / `occupancy` / `assert_released` / `wait_resumed` / `live_game` (steering only; assert on what players see) in `tests/harness/driver.py`

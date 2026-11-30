@@ -9,11 +9,18 @@ from strife.engine.log import LogEntryKind
 from strife.engine.outcomes import forfeit_outcome
 from strife.engine.players import GameOutcome, Result
 from strife.lifecycle.results import build_results_view
+from strife.persistence.pool import is_retryable_db_failure
 from strife.persistence.repositories import FinishedMatch, MatchPlayer
 from strife.session.header import build_game_thread_header_view
 from strife.session.types import log
 
 _PAUSE_TASK_TIMEOUT_SECONDS = 10.0
+# Final save: a routine Postgres restart takes a few seconds to about half a
+# minute, so connection-type failures are retried for a minute (backoff
+# 0.5s doubling to 8s) before giving up. Players stay seated meanwhile.
+_FINAL_SAVE_RETRY_SECONDS = 60.0
+_FINAL_SAVE_FIRST_DELAY_SECONDS = 0.5
+_FINAL_SAVE_MAX_DELAY_SECONDS = 8.0
 
 
 class SessionLifecycleMixin:
@@ -116,6 +123,44 @@ class SessionLifecycleMixin:
         await self._notify_thread(self.text.get("match.session_paused"))
         return True
 
+    async def _finish_with_retry(
+        self, finished: FinishedMatch, outcome: GameOutcome
+    ) -> tuple[int, str] | None:
+        """Save the result, riding out a short database outage.
+
+        Failures ``is_retryable_db_failure`` accepts are retried with backoff
+        for ``_FINAL_SAVE_RETRY_SECONDS``; anything else gives up at once.
+        Returns None when the result could not be saved.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _FINAL_SAVE_RETRY_SECONDS
+        delay = _FINAL_SAVE_FIRST_DELAY_SECONDS
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return await self._finalizer.finish(finished, outcome)
+            except Exception as exc:  # noqa: BLE001
+                remaining = deadline - loop.time()
+                if not is_retryable_db_failure(exc) or remaining <= 0:
+                    log.exception(
+                        "Failed to persist match for thread %s (attempt %s); giving up",
+                        self.thread_id,
+                        attempt,
+                    )
+                    return None
+                wait = min(delay, remaining)
+                log.warning(
+                    "Failed to persist match for thread %s (attempt %s): %r; "
+                    "retrying in %.1fs",
+                    self.thread_id,
+                    attempt,
+                    exc,
+                    wait,
+                )
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, _FINAL_SAVE_MAX_DELAY_SECONDS)
+
     async def _finalize(self, outcome: GameOutcome, *, status: str) -> None:
         async with self.lock:
             if self._finalized or self._writer_failed:
@@ -201,20 +246,10 @@ class SessionLifecycleMixin:
             except Exception:  # noqa: BLE001
                 log.exception("Failed to flush moves for thread %s", self.thread_id)
             match_id, code = 0, self._match_code or ""
-            delays = (1.0, 3.0, 9.0)
-            for attempt, delay in enumerate(delays):
-                try:
-                    match_id, code = await self._finalizer.finish(finished, outcome)
-                    persist_ok = True
-                    break
-                except Exception:  # noqa: BLE001
-                    log.exception(
-                        "Failed to persist match for thread %s (attempt %s/3)",
-                        self.thread_id,
-                        attempt + 1,
-                    )
-                    if attempt + 1 < len(delays):
-                        await asyncio.sleep(delay)
+            saved = await self._finish_with_retry(finished, outcome)
+            if saved is not None:
+                match_id, code = saved
+                persist_ok = True
             if not persist_ok:
                 await self._notify_thread(self.text.get("match.save_failed"))
             if persist_ok:

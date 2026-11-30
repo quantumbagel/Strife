@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import PositiveFloat, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     migrations_dir: Path = Path("migrations")
     database_min_size: int = 2
     database_max_size: int = 20
+    # Seconds. Bound every pooled query and every wait for a pooled connection;
+    # migrations and reset are not limited, and uninstall deletes get 10 minutes.
+    database_command_timeout: PositiveFloat = 15.0
+    database_acquire_timeout: PositiveFloat = 10.0
     cpu_pool_size: int = 8
     sync_on_start: bool = False
     plugins_dir: Path = Path("plugins")

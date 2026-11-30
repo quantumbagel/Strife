@@ -16,6 +16,9 @@ log = get_logger("persistence")
 _VALID_PLAYER_RESULTS = frozenset({"win", "loss", "draw"})
 _MATCH_CODE_UNIQUE = "matches_code_key"
 _LIVE_THREAD_UNIQUE = "matches_live_thread_uidx"
+# Uninstall wipes a game's whole history; far past the pool's command timeout
+# but still bounded so a hung connection can't wedge the owner command.
+_BULK_DELETE_TIMEOUT_SECONDS = 600.0
 
 
 class MatchNotLive(Exception):
@@ -502,9 +505,19 @@ class MatchRepository:
                     # Same key as delete_for_game; take it before the match row lock.
                     await _lock_game_history(conn, record.game_key)
                     locked = await conn.fetchrow(
-                        "SELECT status FROM matches WHERE id = $1 FOR UPDATE",
+                        "SELECT status, code, ended_at FROM matches "
+                        "WHERE id = $1 FOR UPDATE",
                         match_id,
                     )
+                    if (
+                        locked is not None
+                        and record.ended_at is not None
+                        and locked["status"] == record.status
+                        and locked["ended_at"] == record.ended_at
+                    ):
+                        # A retry of this same finish whose commit went through
+                        # but whose reply was lost with the connection.
+                        return match_id, locked["code"]
                     if locked is None or locked["status"] != "live":
                         raise RuntimeError(
                             f"Live match {match_id} is not available to finish"
@@ -776,7 +789,9 @@ class MatchRepository:
         async with self._pool.acquire() as conn, conn.transaction():
             await _lock_game_history(conn, game_key)
             status = await conn.execute(
-                "DELETE FROM matches WHERE game_key = $1", game_key
+                "DELETE FROM matches WHERE game_key = $1",
+                game_key,
+                timeout=_BULK_DELETE_TIMEOUT_SECONDS,
             )
         return _status_rowcount(status)
 
@@ -916,5 +931,6 @@ class UserRepository:
             status = await conn.execute(
                 "DELETE FROM user_game_stats WHERE game_key = $1",
                 game_key,
+                timeout=_BULK_DELETE_TIMEOUT_SECONDS,
             )
         return _status_rowcount(status)
