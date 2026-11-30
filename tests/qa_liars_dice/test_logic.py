@@ -705,6 +705,28 @@ async def test_replay_of_a_short_match_matches_the_log() -> None:
     assert any(any(ch in "\n".join(blobs(frame.view)) for ch in FACES) for frame in frames)
 
 
+def test_host_ended_forfeit_with_several_players_left_has_one_winner() -> None:
+    """The most dice wins; a tie goes to the lowest seat. Everyone else loses."""
+    game = make_game(4, dice=3)
+    game.dice_counts = {0: 3, 1: 2, 2: 3, 3: 1}
+    game.alive = {0, 1, 2}
+    outcome = game.forfeit_end_outcome(1, "forfeit")
+    assert outcome.results == {
+        0: Result.WIN,
+        1: Result.LOSS,
+        2: Result.LOSS,
+        3: Result.LOSS,
+    }
+    assert outcome.summary["winner"] == 0
+    game.dice_counts[2] = 4
+    assert game.forfeit_end_outcome(1, "forfeit").summary["winner"] == 2
+    # Only one other player is left: the default outcome already names one winner.
+    game.alive = {0, 1}
+    duel = game.forfeit_end_outcome(1, "forfeit")
+    assert duel.results[0] == Result.WIN
+    assert [seat for seat, result in duel.results.items() if result == Result.WIN] == [0]
+
+
 def test_bots_only_return_legal_moves_from_random_states() -> None:
     rng = random.Random(0)
     illegal: list[str] = []

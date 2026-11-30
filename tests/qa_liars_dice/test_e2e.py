@@ -11,7 +11,7 @@ from tests.e2e.test_rules_board_games import (
     _to_act,
 )
 from tests.harness.bot import BotHarness
-from tests.harness.driver import forfeit, start_match
+from tests.harness.driver import forfeit, start_match, wait_finished
 from tests.harness.render import all_public_text, buttons, private_blob, text
 from tests.harness.users import FakeUser
 
@@ -64,7 +64,12 @@ async def test_quitter_does_not_win_when_the_other_player_times_out(boot) -> Non
 
 
 async def test_call_liar_after_the_bidder_forfeits_does_not_spin(boot) -> None:
-    """3 players so a human remains. Max bid, bidder forfeits, next player times out into a bot."""
+    """3 players so a human remains. Max bid, bidder forfeits, next player times out into a bot.
+
+    The bidder left, so the bid is void and the round is re-rolled rather than
+    resolved (commit 4835718; tests/e2e/test_liars_dice_rounds.py). Calling
+    liar on it must not be logged over and over.
+    """
     harness = await boot(
         games={"liars_dice": {"turn_timeout_seconds": 2}},
         defaults={"turn_timeout_seconds": 2, "play_hang_seconds": 20},
@@ -89,30 +94,72 @@ async def test_call_liar_after_the_bidder_forfeits_does_not_spin(boot) -> None:
         session = harness.bot.sessions.get_game(thread.id) if harness.bot.sessions else None
         if session is None:
             return False
+        entries = session.log.entries
         challenges = sum(
             1
-            for move in session.log.entries
+            for move in entries
             if move.source == "challenge" and move.actor_seat is not None
         )
-        resolves = sum(1 for move in session.log.entries if move.source == "challenge_resolve")
+        starts = [i for i, move in enumerate(entries) if move.source == "round_start"]
+        resolves = [i for i, move in enumerate(entries) if move.source == "challenge_resolve"]
         snapshot["challenges"] = challenges
-        snapshot["resolves"] = resolves
-        return resolves > 0 or challenges >= 8
+        snapshot["starts"] = len(starts)
+        # Any resolve before the second roll settled the leaver's bid.
+        snapshot["resolved_void_bid"] = bool(resolves) and (
+            len(starts) < 2 or resolves[0] < starts[1]
+        )
+        return len(starts) >= 2 or snapshot["resolved_void_bid"] or challenges >= 8
 
     try:
         await harness.wait_for(
             _watch,
             timeout=15,
-            message="bidder forfeit never resolved and never spun",
+            message="bidder forfeit never re-rolled and never spun",
         )
     finally:
         session = harness.bot.sessions.get_game(thread.id) if harness.bot.sessions else None
         if session is not None and not session._finalized:
             await session.cancel("error")
-    assert snapshot.get("resolves"), (
-        "Call Liar kept being logged after the bidder forfeited "
-        f"({snapshot}); the round never resolved"
+    assert not snapshot.get("resolved_void_bid"), (
+        f"the forfeited bidder's bid was resolved instead of voided ({snapshot})"
     )
+    assert snapshot.get("challenges", 0) < 8, (
+        "Call Liar kept being logged after the bidder forfeited "
+        f"({snapshot}); the round never re-rolled"
+    )
+    assert snapshot.get("starts", 0) >= 2, snapshot
+
+
+async def test_last_human_forfeit_with_two_bots_has_one_winner(
+    harness: BotHarness,
+) -> None:
+    """The host ends the match when the last human leaves. Only one bot is the winner."""
+    thread = await start_match(harness, "liars_dice", creator=harness.alice, bots=2)
+
+    async def _live() -> bool:
+        current = await harness.match_row(thread_id=thread.id)
+        return current is not None and current["status"] == "live"
+
+    await harness.wait_for(_live, message="liar's dice never went live")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    blob = await forfeit(harness.alice, thread.id)
+    assert harness.shows(blob, "match.forfeited"), blob
+    finished = await wait_finished(harness, match_id)
+    players = await harness.db.fetch(
+        "SELECT seat_index, is_bot, result FROM match_players "
+        "WHERE match_id = $1 ORDER BY seat_index",
+        match_id,
+    )
+    wins = [player for player in players if player["result"] == "win"]
+    assert finished["status"] == "abandoned", finished["status"]
+    assert len(wins) == 1, [
+        (player["seat_index"], player["is_bot"], player["result"]) for player in players
+    ]
+    assert wins[0]["is_bot"] is True
+    human = next(player for player in players if not player["is_bot"])
+    assert human["result"] == "loss"
 
 
 async def test_forfeit_of_a_third_player_does_not_change_a_true_bid(

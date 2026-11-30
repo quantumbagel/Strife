@@ -137,6 +137,42 @@ class LiarsDice(Game):
         # This round's roll stays. Leaving drops the player from later rounds.
         self.history.append(f"{self.players[seat].mention} left the game.")
 
+    def forfeit_end_outcome(
+        self, forfeiter_seat: int, reason: str = "forfeit"
+    ) -> GameOutcome:
+        contenders = set(self.alive)
+        contenders.discard(forfeiter_seat)
+        if len(contenders) <= 1:
+            return super().forfeit_end_outcome(forfeiter_seat, reason=reason)
+        # Several players are still in. One of them won; the rest lost.
+        winner = max(
+            contenders,
+            key=lambda seat: (self.dice_counts.get(seat, 0), -seat),
+        )
+        forfeiter_label = "Timed out" if reason == "timeout" else "Forfeited"
+        results: dict[int, Result] = {}
+        player_descriptions: dict[int, str] = {}
+        for player in self.players:
+            seat = player.seat
+            if seat == winner:
+                results[seat] = Result.WIN
+                player_descriptions[seat] = "Won the game!"
+            elif seat == forfeiter_seat:
+                results[seat] = Result.LOSS
+                player_descriptions[seat] = forfeiter_label
+            elif seat in contenders:
+                results[seat] = Result.LOSS
+                player_descriptions[seat] = "Lost"
+            else:
+                results[seat] = Result.LOSS
+                player_descriptions[seat] = "Eliminated"
+        return GameOutcome(
+            results=results,
+            summary={"winner": winner, "reason": reason, "forfeiter": forfeiter_seat},
+            description=f"{self.players[winner].mention} won.",
+            player_descriptions=player_descriptions,
+        )
+
     def _reveal_text(
         self,
         ctx: GameContext,
