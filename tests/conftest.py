@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from filelock import FileLock
 
+from strife.engine.players import set_mention_formatter
 from tests.harness.bot import BotHarness, configure_games, write_fast_timeouts
 from tests.harness.postgres import PostgresProvider
 
@@ -100,6 +101,17 @@ def pytest_sessionfinish(session, exitstatus) -> None:
             continue
         _remove_docker_container(data.get("container_id"))
         candidate.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _plain_mentions():
+    """``StrifeBot.setup_hook`` installs Discord mention markup process-wide and nothing
+    undoes it, so every test starts and ends with the engine's plain-name default."""
+    set_mention_formatter(None)
+    try:
+        yield
+    finally:
+        set_mention_formatter(None)
 
 
 @pytest.fixture
