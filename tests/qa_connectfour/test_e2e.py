@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import forfeit, start_match, wait_source
+from tests.harness.driver import assert_released, forfeit, start_match, wait_source
 from tests.harness.render import (
     all_public_text,
     buttons,
@@ -442,12 +442,18 @@ async def test_lobby_counts_and_a_leave_does_not_crash(harness: BotHarness) -> N
     assert thread is not None
     actor = _actor(harness, thread.id, [harness.alice, harness.bob])
     leaver = _other([harness.alice, harness.bob], actor)
-    harness.discord.member_leave(harness.guild_id, leaver.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     await _drop(harness, actor, thread.id, 2)
     assert sum(value is not None for value in _live_board(harness, thread.id)) == 1
     assert _gravity(_live_board(harness, thread.id))
+    # Leaving the server forfeits the seat; with two players that ends the match.
+    harness.discord.member_leave(harness.guild_id, leaver.id)
+    finished = await harness.wait_status(row, "abandoned")
+    results = await harness.player_results(int(finished["id"]))
+    assert results == {leaver.id: "loss", actor.id: "win"}, results
+    await assert_released(harness, harness.alice, harness.bob)
+    assert _session(harness, thread.id) is None
 
 
 async def test_medium_bot_blocks_a_vertical_threat(harness: BotHarness) -> None:

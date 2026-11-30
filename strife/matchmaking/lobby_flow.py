@@ -761,8 +761,9 @@ class LobbyFlowMixin:
         )
 
     async def _start(
-        self, lobby: Lobby, route: Route, interaction: discord.Interaction
+        self, lobby: Lobby, route: Route, interaction: discord.Interaction | None
     ) -> None:
+        """Launch the match. *interaction* is None for an autostart nobody clicked."""
         start_error: tuple[str | None, dict | None] | None = None
         snapshot_members: list[LobbyMember] = []
         snapshot_bots: list[QueuedBot] = []
@@ -788,6 +789,8 @@ class LobbyFlowMixin:
                 snapshot_settings = dict(lobby.settings)
                 snapshot_creator = lobby.creator_id
         if start_error is not None:
+            if interaction is None:
+                return
             reason_key, reason_kwargs = start_error
             await self._error(
                 interaction,
@@ -839,13 +842,21 @@ class LobbyFlowMixin:
 
             match_code = generate_match_code(random.Random())
 
-            channel = (
-                interaction.guild.get_channel(lobby.channel_id)
-                if lobby.channel_id
-                else interaction.channel
-            )
+            if interaction is None:
+                channel = self.bot.get_channel(lobby.channel_id)
+            else:
+                channel = (
+                    interaction.guild.get_channel(lobby.channel_id)
+                    if lobby.channel_id
+                    else interaction.channel
+                )
+                if channel is None:
+                    channel = interaction.channel
             if channel is None:
-                channel = interaction.channel
+                await self._abort_start(
+                    lobby, interaction, "errors.lobby_location_unavailable"
+                )
+                return
             missing = self._missing_bot_permissions(channel, interaction)
             if missing:
                 await self._abort_start(
@@ -859,7 +870,8 @@ class LobbyFlowMixin:
                 # Closed (e.g. shutdown) after the snapshot; don't open an orphan thread.
                 lobby.starting = False
                 lobby.launching = False
-                await self._error(interaction, "lobby.already_dead")
+                if interaction is not None:
+                    await self._error(interaction, "lobby.already_dead")
                 return
             thread_name = f"{meta.name} (#{match_code})"
             try:
@@ -1022,7 +1034,7 @@ class LobbyFlowMixin:
                             await self._discard_lobby(lobby)
                         else:
                             lobby.ready.clear()
-                if not self.is_closing_game(lobby.game_key):
+                if interaction is not None and not self.is_closing_game(lobby.game_key):
                     try:
                         await self._error(interaction, "lobby.already_dead")
                     except Exception:
@@ -1037,7 +1049,7 @@ class LobbyFlowMixin:
     async def _abort_start(
         self,
         lobby: Lobby,
-        interaction: discord.Interaction,
+        interaction: discord.Interaction | None,
         code: str,
         reason_kwargs: dict | None = None,
     ) -> None:
@@ -1046,11 +1058,19 @@ class LobbyFlowMixin:
             lobby.starting = False
             lobby.launching = False
             lobby.ready.clear()
-            if self.registries.get_lobby(lobby.thread_id) is lobby:
+            if (
+                interaction is not None
+                and self.registries.get_lobby(lobby.thread_id) is lobby
+            ):
                 try:
                     await self._refresh(lobby, interaction)
                 except Exception:
                     log.exception("Failed to restore lobby card after start failure")
+        if interaction is None:
+            # Nobody to tell; the redrawn card shows the cleared ready flags.
+            log.info("Autostart of lobby %s did not launch: %s", lobby.thread_id, code)
+            await self._refresh_card_quietly(lobby)
+            return
         # Never raise: callers inside _start's try would abort a second time.
         try:
             if not interaction.response.is_done():
@@ -1168,6 +1188,38 @@ class LobbyFlowMixin:
         except TimeoutError:
             log.warning("Timed out closing lobby cards; some may still show controls")
 
+    async def close_lobbies_for_guild(self, guild_id: int) -> int:
+        """Discard every lobby in a server Strife left, including ones starting.
+
+        Members are released. The cards are left as they are: Strife can no
+        longer reach that server's channels. A lobby already starting aborts
+        at its next open-lobby check.
+        """
+        closed = 0
+        seen: set[int] = set()
+        while True:
+            batch = [
+                lobby
+                for lobby in list(self.registries.lobbies.values())
+                if lobby.guild_id == guild_id and lobby.thread_id not in seen
+            ]
+            if not batch:
+                break
+            for lobby in batch:
+                seen.add(lobby.thread_id)
+                try:
+                    async with lobby.lock:
+                        if self.registries.get_lobby(lobby.thread_id) is lobby:
+                            await self._discard_lobby(lobby)
+                            closed += 1
+                except Exception:
+                    log.exception(
+                        "Failed to release lobby %s after leaving guild %s",
+                        lobby.thread_id,
+                        guild_id,
+                    )
+        return closed
+
     async def _show_closed_card(self, lobby: Lobby, reason_key: str) -> None:
         try:
             meta = self._meta(lobby.game_key)
@@ -1228,11 +1280,13 @@ class LobbyFlowMixin:
 
         A launch already snapshotted the roster; that match forfeits them
         once they are seated in the game. A pending join request is left
-        alone so the creator's approve still sees that they are gone.
+        alone so the creator's approve still sees that they are gone. Like
+        Leave, the match starts if everyone who remains is ready.
         """
         lobby = self.lobby_of_user(user_id)
         if lobby is None:
             return
+        should_start = False
         async with lobby.lock:
             if (
                 self.registries.get_lobby(lobby.thread_id) is not lobby
@@ -1248,6 +1302,12 @@ class LobbyFlowMixin:
                 if lobby.surface:
                     await lobby.surface.delete()
                 return
+            should_start = self._claim_autostart(lobby)
+        if should_start:
+            await self._start(
+                lobby, Route(P.LOBBY_LEAVE, lobby.thread_id, "leave", {}), None
+            )
+            return
         await self._refresh_card_quietly(lobby)
 
     async def handle_channel_deleted(self, channel_id: int) -> None:

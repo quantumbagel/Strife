@@ -199,6 +199,8 @@ async def test_leaving_the_guild_releases_the_player(harness: BotHarness) -> Non
     other = await harness.add_guild("Elsewhere", users=[harness.alice])
     harness.discord.member_leave(harness.guild_id, harness.alice.id)
     await harness.settle()
+    if occupancy(harness, harness.alice.id) is not None:
+        problems.append("lobby creator still seated after leaving the guild")
     reply = ""
     try:
         result = await harness.alice.slash(
@@ -207,10 +209,12 @@ async def test_leaving_the_guild_releases_the_player(harness: BotHarness) -> Non
         reply = result.text()
     except Exception as exc:  # noqa: BLE001
         reply = repr(exc)
-    if occupancy(harness, harness.alice.id) is not None:
+    # A successful /play seats her again, in the other server's new lobby.
+    seat = occupancy(harness, harness.alice.id)
+    if seat is None or seat.guild_id != other.guild_id:
         problems.append(
-            "lobby creator still seated after leaving the guild; "
-            f"/play in another server said {reply[:400]!r}"
+            "lobby creator could not play in another server after leaving the guild; "
+            f"/play there said {reply[:400]!r}"
         )
     if occupancy(harness, harness.bob.id) is not None:
         await harness.bob.slash("strife", subcommand="lobby leave")

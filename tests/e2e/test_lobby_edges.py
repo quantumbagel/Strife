@@ -886,6 +886,27 @@ async def test_leaving_the_guild_releases_the_lobby_seat(harness: BotHarness) ->
     await assert_released(harness, harness.bob)
 
 
+async def test_creator_leaving_the_guild_starts_a_ready_lobby_like_leave(
+    harness: BotHarness,
+) -> None:
+    lobby = await create_lobby(harness, harness.alice, "liars_dice")
+    lobby = await join_lobby(harness, lobby, harness.bob, harness.carol)
+    await harness.bob.click(refresh_message(harness, lobby), source="ready")
+    await harness.carol.click(refresh_message(harness, lobby), source="ready")
+    harness.discord.member_leave(harness.guild_id, harness.alice.id)
+    await harness.wait_for(
+        lambda: harness.discord.newest_thread(harness.games_channel_id) is not None,
+        message="the unready creator leaving the guild did not autostart",
+    )
+    thread = harness.thread_for(harness.games_channel_id, name_contains="Liar")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    seats = await harness.player_seats(row["id"])
+    assert harness.bob.id in seats and harness.carol.id in seats
+    assert harness.alice.id not in seats
+    await assert_released(harness, harness.alice)
+
+
 async def test_member_left_guild_cannot_join(harness: BotHarness) -> None:
     lobby = await create_lobby(harness, harness.alice)
     join_id = custom_id_for(lobby, "join")

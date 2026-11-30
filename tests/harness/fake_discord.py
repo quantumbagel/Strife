@@ -151,6 +151,9 @@ _DM_CLOSED_CODE = 50007
 _DM_CLOSED_MESSAGE = "Cannot send messages to this user"
 _THREAD_ARCHIVED_CODE = 50083
 _THREAD_ARCHIVED_MESSAGE = "Thread is archived"
+_MISSING_ACCESS_CODE = 50001
+_UNKNOWN_CHANNEL_CODE = 10003
+_UNKNOWN_GUILD_CODE = 10004
 
 
 class FakeHTTPResponse:
@@ -491,6 +494,8 @@ class FakeDiscord:
         self._sticky_faults: dict[tuple[str, str], tuple[int, dict[str, str]]] = {}
         self.sticky_fault_hits: dict[tuple[str, str], int] = {}
         self._auto_archived: set[int] = set()
+        # Guilds the bot was removed from -> True once the server itself is deleted.
+        self._left_guilds: dict[int, bool] = {}
         self.application_commands: list[dict[str, Any]] = []
         self.guild_commands: dict[int, list[dict[str, Any]]] = {}
         self.add_user(self.bot_user_id, self.bot_username, bot=True)
@@ -911,6 +916,37 @@ class FakeDiscord:
                 {"guild_id": str(gid), "user": user.payload()}
             )
 
+    def remove_bot_from_guild(self, guild_id: int, *, deleted: bool = False) -> None:
+        """Strife was kicked or banned (or *deleted*: the server was deleted).
+
+        Feeds GUILD_DELETE without ``unavailable``. Afterwards REST calls to
+        that guild's channels fail like Discord's: 403 Missing Access, or
+        404 Unknown Channel once the server is deleted.
+        """
+        gid = int(guild_id)
+        self._left_guilds[gid] = deleted
+        self.members.pop((gid, self.bot_user_id), None)
+        guild = self.guilds[gid]
+        if self.bot_user_id in guild.member_ids:
+            guild.member_ids.remove(self.bot_user_id)
+        bot = self.bot
+        if bot is not None and not bot.is_closed():
+            bot._connection.parse_guild_delete({"id": str(gid)})
+
+    def guild_unavailable(self, guild_id: int) -> None:
+        """Discord outage: feed GUILD_DELETE with ``unavailable: true``."""
+        bot = self.bot
+        if bot is not None and not bot.is_closed():
+            bot._connection.parse_guild_delete(
+                {"id": str(int(guild_id)), "unavailable": True}
+            )
+
+    def guild_available(self, guild_id: int) -> None:
+        """The outage ended: feed GUILD_CREATE with ``unavailable: false``."""
+        bot = self.bot
+        if bot is not None and not bot.is_closed():
+            bot._connection.parse_guild_create(self.guild_create_payload(int(guild_id)))
+
     def user_archive_thread(self, thread_id: int) -> None:
         """User archived a thread: set archived=True and feed THREAD_UPDATE."""
         channel = self.channels.get(int(thread_id))
@@ -959,6 +995,19 @@ class FakeDiscord:
             method == "GET" and "messages" in path
         ):
             _http_error(403, _DM_CLOSED_MESSAGE, code=_DM_CLOSED_CODE)
+
+    def _raise_if_left_guild(self, ids: dict[str, str]) -> None:
+        guild_id = ids.get("guild_id")
+        if guild_id is None and ids.get("channel_id") is not None:
+            channel = self.channels.get(int(ids["channel_id"]))
+            guild_id = None if channel is None else channel.guild_id
+        if guild_id is None or int(guild_id) not in self._left_guilds:
+            return
+        if self._left_guilds[int(guild_id)]:
+            if "guild_id" in ids:
+                _http_error(404, "Unknown Guild", code=_UNKNOWN_GUILD_CODE)
+            _http_error(404, "Unknown Channel", code=_UNKNOWN_CHANNEL_CODE)
+        _http_error(403, "Missing Access", code=_MISSING_ACCESS_CODE)
 
     def _raise_if_archived_thread(
         self, method: str, path: str, ids: dict[str, str]
@@ -1241,6 +1290,7 @@ class FakeDiscord:
         self._consume_fail_next(method, path)
         self._raise_if_sticky_fault(method, path, ids)
         self._raise_if_closed_dm(method, path, ids, body)
+        self._raise_if_left_guild(ids)
         self._raise_if_archived_thread(method, path, ids)
         key = (method, path)
 

@@ -457,6 +457,54 @@ class StrifeBot(commands.AutoShardedBot):
         if self.lobby is not None:
             await self.lobby.release_departed_member(user_id)
 
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        # discord.py dispatches guild_remove only for a GUILD_DELETE without
+        # "unavailable": Strife was kicked or banned, left, or the server was
+        # deleted. An outage sends unavailable=true and dispatches
+        # guild_unavailable instead, which must not end anything.
+        await self._release_removed_guild(guild.id)
+
+    async def _release_removed_guild(self, guild_id: int) -> None:
+        """Strife left *guild_id* for good: close its lobbies, abandon its matches."""
+        sessions = self.sessions
+        if sessions is None:
+            return
+        # Lobbies first: once a lobby is gone, a start in flight cannot promote
+        # it into a new match that the sweep below would miss.
+        closed = 0
+        if self.lobby is not None:
+            try:
+                closed = await self.lobby.close_lobbies_for_guild(guild_id)
+            except Exception:
+                log.exception(
+                    "Failed to close lobbies after leaving guild %s", guild_id
+                )
+        doomed = [
+            session
+            for session in list(sessions.active_games.values())
+            if session.guild_id == guild_id
+        ]
+        log.info(
+            "Removed from guild %s: closed %s lobby(s), ending %s live match(es)",
+            guild_id,
+            closed,
+            len(doomed),
+        )
+        # Each cancel saves the match as abandoned and releases its players;
+        # its Discord edits fail against the unreachable channels.
+        results = await asyncio.gather(
+            *(session.cancel("guild_removed") for session in doomed),
+            return_exceptions=True,
+        )
+        for session, result in zip(doomed, results):
+            if isinstance(result, Exception):
+                log.error(
+                    "Failed to end session %s after leaving guild %s",
+                    session.id,
+                    guild_id,
+                    exc_info=result,
+                )
+
     async def _cancel_live_sessions_for_deleted_channel(self, channel_id: int) -> None:
         sessions = self.sessions
         if sessions is None:
