@@ -231,6 +231,59 @@ async def test_spy_forfeit_still_awards_villagers() -> None:
     pytest.fail("spy was never seat 0")
 
 
+async def test_spy_leaving_before_the_first_prompt_ends_the_game() -> None:
+    """A removal applied as a standalone row, not as an answer, still counts."""
+    game = _game(4, seed=4)
+    spy = game.spy
+    script = [(spy, "forfeit", {"reason": "forfeit", "removed": True})]
+    script += [(seat, "pass", {}) for _ in range(5) for seat in _villagers(game)]
+    outcome, ctx, exhausted = await _play(game, script)
+    history = _history(game)
+    assert exhausted is None, history
+    assert outcome is not None
+    assert outcome.summary["winner_faction"] == "villagers", history
+    assert outcome.results[spy] == Result.LOSS
+    assert all(outcome.results[seat] == Result.WIN for seat in _villagers(game))
+    assert [move.source for move in ctx.recorded] == ["forfeit", "setup"]
+
+
+async def test_spy_leaving_right_after_a_failed_vote_ends_the_game() -> None:
+    """The spy's removal lands after the last ballot and before the next prompt."""
+    game = _game(4, seed=1)
+    spy = game.spy
+    accuser, accused, other = _villagers(game)
+    outcome, _ctx_obj, exhausted = await _play(
+        game,
+        [
+            (accuser, "accuse", {"target": str(accused)}),
+            (spy, "vote_innocent", {}),
+            (accuser, "vote_guilty", {}),
+            (other, "vote_guilty", {}),
+            (spy, "forfeit", {"reason": "forfeit", "removed": True}),
+        ],
+    )
+    history = _history(game)
+    assert exhausted is None, history
+    assert outcome is not None
+    assert outcome.summary["winner_faction"] == "villagers", history
+    assert outcome.results[spy] == Result.LOSS
+
+
+async def test_every_villager_leaving_before_a_prompt_awards_the_spy() -> None:
+    game = _game(3, seed=2)
+    spy = game.spy
+    script = [
+        (seat, "forfeit", {"reason": "forfeit", "removed": True})
+        for seat in _villagers(game)
+    ]
+    outcome, _ctx_obj, exhausted = await _play(game, script)
+    history = _history(game)
+    assert exhausted is None, history
+    assert outcome is not None
+    assert outcome.summary["winner_faction"] == "spy", history
+    assert outcome.results[spy] == Result.WIN
+
+
 def test_vote_board_omits_players_who_already_left() -> None:
     game = _game(3, seed=5)
     game._drop_seat(1)
@@ -462,6 +515,7 @@ async def test_randomized_games_keep_secrets_and_scores() -> None:
         if len(bots) == n:
             bots.discard(0)
         game = _game(n, seed=seed, bots=bots)
+        game.bot_rng = random.Random(seed)
         script = _random_script(game, rng)
         ctx = _ctx(game, script)
         try:

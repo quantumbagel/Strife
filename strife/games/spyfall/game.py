@@ -139,6 +139,11 @@ class Spyfall(Game):
             pending_accusation: tuple[int, int] | None = None
             async with ctx.turn_deadline():
                 while True:
+                    # A seat can leave between prompts (a standalone forfeit
+                    # row), not only as an answer to one.
+                    winner_faction = self._winner_after_removal()
+                    if winner_faction is not None:
+                        break
                     view = self._discussion_view(ctx)
                     actors = set(self.alive)
                     if not actors:
