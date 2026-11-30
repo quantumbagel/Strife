@@ -25,6 +25,9 @@ dev = [
   "pytest-cov>=6",
   "pytest-xdist>=3.6",
   "filelock>=3.16",
+  # Chess plugin extras (strife/games/chess/plugin.toml); the tests import them.
+  "chess>=1.11.2",
+  "resvg-py>=0.3.3",
 ]
 
 [project.scripts]
