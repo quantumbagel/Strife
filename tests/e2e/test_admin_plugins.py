@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
+from strife.plugins import manager as plugin_manager
+from strife.plugins.errors import PluginError
 from tests.harness.bot import BotHarness
 from tests.harness.driver import start_match
 from tests.harness.operator import (
@@ -525,3 +528,128 @@ async def test_strife_sync_replies_when_sync_on_start_false(
     assert "command" in reply.lower()
     count = int(reply.split("Globally synced", 1)[1].split("command", 1)[0].strip())
     assert count >= 2, reply
+
+
+# --- option-like git arguments ------------------------------------------------
+
+_OPTION_LIKE = "must not start with"
+
+
+@pytest.fixture
+def git_calls(monkeypatch) -> list[list[str]]:
+    """Every ``git`` command the plugin manager runs (the real git still runs)."""
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _run(cmd, *args, **kwargs):
+        if cmd and cmd[0] == "git":
+            calls.append([str(part) for part in cmd])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(plugin_manager.subprocess, "run", _run)
+    return calls
+
+
+async def test_install_and_update_refuse_option_like_source_and_ref(
+    boot, tmp_path, git_calls
+) -> None:
+    repo = git_plugin_repo(tmp_path / "src", key="dashguard", name="Dash Guard")
+    harness = await boot()
+
+    git_calls.clear()
+    for command in (
+        "strife/install --upload-pack=grabx.git",
+        "strife/install -oProxyCommand=grabx.git",
+        "strife/install -x",
+        f"strife/install {repo} --upload-pack=grab",
+        f"strife/install {repo} -x",
+    ):
+        reply = await owner_command(
+            harness, command, contains=_OPTION_LIKE, timeout=5.0
+        )
+        assert "Installed" not in reply, command
+    assert not git_calls
+    assert not (plugins_yaml(harness).get("installed") or {})
+    assert not (harness.plugins_dir / "dashguard").exists()
+
+    await owner_command(harness, f"strife/install {repo}", contains="Installed")
+    before = (harness.plugins_dir / "dashguard" / "plugin.toml").read_bytes()
+    git_calls.clear()
+    reply = await owner_command(
+        harness,
+        "strife/update dashguard --upload-pack=grab",
+        contains=_OPTION_LIKE,
+        timeout=5.0,
+    )
+    assert "Updated" not in reply
+    assert not git_calls
+    assert (harness.plugins_dir / "dashguard" / "plugin.toml").read_bytes() == before
+
+
+async def test_git_commands_separate_positionals_with_double_dash(
+    boot, tmp_path, git_calls
+) -> None:
+    harness = await boot()
+    repos = {
+        key: git_plugin_repo(tmp_path / "src", key=key, name=key.title())
+        for key in ("dashdefault", "dashbranch", "dashfull", "dashshort")
+    }
+    sha = {key: git(repo, "rev-parse", "HEAD") for key, repo in repos.items()}
+    refs = {
+        "dashdefault": "",
+        "dashbranch": " main",
+        "dashfull": f" {sha['dashfull']}",
+        "dashshort": f" {sha['dashshort'][:8]}",
+    }
+
+    git_calls.clear()
+    for key, repo in repos.items():
+        await owner_command(
+            harness, f"strife/install {repo}{refs[key]}", contains="Installed"
+        )
+        for cmd in git_calls:
+            if cmd[1] not in ("clone", "remote", "fetch"):
+                continue
+            assert "--" in cmd, cmd
+            positionals = cmd[cmd.index("--") + 1 :]
+            if cmd[1] == "clone":
+                assert positionals[0] == str(repo), cmd
+                assert len(positionals) == 2, cmd
+            elif cmd[1] == "remote":
+                assert positionals == ["origin", str(repo)], cmd
+            else:
+                assert positionals == ["origin", sha[key]], cmd
+        seen = {cmd[1] for cmd in git_calls}
+        assert "clone" in seen or seen >= {"remote", "fetch"}, git_calls
+        git_calls.clear()
+
+    _bump_plugin_version(repos["dashbranch"], "1.0.1")
+    await owner_command(harness, "strife/update dashbranch", contains="v1.0.1")
+    clones = [cmd for cmd in git_calls if cmd[1] == "clone"]
+    assert clones
+    for cmd in clones:
+        assert cmd[-3:-2] == ["--"], cmd
+        assert cmd[-2] == str(repos["dashbranch"]), cmd
+
+
+def test_git_helpers_refuse_option_like_values_before_running_git(
+    tmp_path, monkeypatch
+) -> None:
+    def _no_git(*args, **kwargs):
+        raise AssertionError("git must not run for an option-like argument")
+
+    monkeypatch.setattr(plugin_manager.subprocess, "run", _no_git)
+    for value in ("--upload-pack=x.git", "-oProxyCommand=x", "-x", "  --config=x.git"):
+        with pytest.raises(PluginError, match=_OPTION_LIKE):
+            plugin_manager.normalize_source(value)
+    cases = (
+        ("--upload-pack=x.git", None),
+        ("-oProxyCommand=x", "main"),
+        ("https://example.invalid/repo.git", "--upload-pack=x"),
+        ("https://example.invalid/repo.git", "-b"),
+        ("https://example.invalid/repo.git", "-" + "a" * 40),
+    )
+    for url, ref in cases:
+        with pytest.raises(PluginError, match=_OPTION_LIKE):
+            plugin_manager._git_clone(url, tmp_path / "src", ref)
+    assert not (tmp_path / "src").exists()

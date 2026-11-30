@@ -602,6 +602,7 @@ def normalize_source(value: str) -> str | None:
     ``https://``. Raises for bare ``owner/repo``, which has no host to clone from.
     """
     text = value.strip()
+    _reject_option_like(text, "source")
     if text.startswith(_URL_PREFIXES) or "github.com:" in text:
         return text
     path = Path(text).expanduser()
@@ -685,6 +686,12 @@ def _restore_backup(dest: Path, backup: Path) -> None:
     backup.rename(dest)
 
 
+def _reject_option_like(value: str, what: str) -> None:
+    """A leading ``-`` would be read by git as an option (e.g. ``--upload-pack=...``)."""
+    if value.startswith("-"):
+        raise PluginError(f"Invalid git {what} `{value}`: it must not start with `-`.")
+
+
 def _run_git(cmd: list[str], *, cwd: Path | None = None, step: str = "command") -> str:
     try:
         result = subprocess.run(
@@ -711,13 +718,16 @@ def _git_clone(url: str, dest: Path, ref: str | None) -> str | None:
 
     Returns the checked-out commit SHA (``None`` if it could not be read).
     """
+    _reject_option_like(url, "source")
+    if ref:
+        _reject_option_like(ref, "ref")
     dest.parent.mkdir(parents=True, exist_ok=True)
     if ref and _COMMIT_RE.fullmatch(ref):
         if len(ref) == 40 and _shallow_fetch_commit(url, dest, ref):
             return _git_head(dest)
         # Servers only serve full SHAs by name, so a short SHA needs the history to resolve.
         shutil.rmtree(dest, ignore_errors=True)
-        _run_git(["git", "clone", "--no-checkout", url, str(dest)], step="clone")
+        _run_git(["git", "clone", "--no-checkout", "--", url, str(dest)], step="clone")
         try:
             commit = _run_git(
                 ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
@@ -734,7 +744,7 @@ def _git_clone(url: str, dest: Path, ref: str | None) -> str | None:
     cmd = ["git", "clone", "--depth", "1"]
     if ref:
         cmd.extend(["--branch", ref])
-    cmd.extend([url, str(dest)])
+    cmd.extend(["--", url, str(dest)])
     _run_git(cmd, step="clone")
     return _git_head(dest)
 
@@ -743,8 +753,8 @@ def _shallow_fetch_commit(url: str, dest: Path, sha: str) -> bool:
     dest.mkdir(parents=True)
     steps: list[tuple[str, list[str]]] = [
         ("init", ["git", "init"]),
-        ("remote add", ["git", "remote", "add", "origin", url]),
-        ("fetch", ["git", "fetch", "--depth", "1", "origin", sha]),
+        ("remote add", ["git", "remote", "add", "--", "origin", url]),
+        ("fetch", ["git", "fetch", "--depth", "1", "--", "origin", sha]),
         ("checkout", ["git", "checkout", "--detach", "FETCH_HEAD"]),
     ]
     try:
