@@ -578,9 +578,15 @@ async def test_bots_only_return_legal_moves(monkeypatch) -> None:
             Player(1, None, "Black", is_bot=True, bot_difficulty="capture-priority"),
         ]
         game = Chess(players, {"variant": name}, random.Random(3))
+        # Bot choices come from bot_rng, which the game does not seed.
+        game.bot_rng = random.Random(3)
         ctx = MockContext(game, emoji=EMOJI, script=[])
-        with pytest.raises(_Stop):
+        try:
             await game.play(ctx)
+        except _Stop:
+            continue
+        # Random play can legitimately finish early, e.g. an atomic explosion.
+        assert game._outcome() is not None, name
 
 
 async def test_capture_priority_bot_captures_when_it_can(monkeypatch) -> None:
