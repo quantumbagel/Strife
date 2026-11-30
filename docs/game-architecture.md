@@ -131,7 +131,7 @@ A tight CPU loop (no await) still freezes the process. `run_cpu` offloads to a t
 1. `plugin.toml` + `GAME` export. `changelog.toml` for Changes
 2. Key matches, versions valid, extras installed, not in `plugins.yaml` `removed`
 3. Not `enabled: false` in `config/games.yaml` (a missing row means enabled)
-4. Optional `strife/emoji`. Install/update/uninstall sync slash commands automatically
+4. Optional `strife/emoji`. Install/update/uninstall publish slash commands only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`
 
 No edits to `bot.py`, the router, or `strife.session`.
 
