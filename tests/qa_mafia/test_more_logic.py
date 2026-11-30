@@ -9,12 +9,11 @@ import pytest
 from strife.engine.log import LogEntryKind
 from strife.engine.players import Result
 from strife.games.mafia.roles import compose_roles
-from strife.matchmaking.seating import order_players
+from strife.matchmaking.seating import order_players, seating_rng
 from tests.qa_mafia.test_logic import (
     _events,
     _force_roles,
     _game,
-    _play,
     _private,
     _public,
     _through_night,
@@ -114,7 +113,8 @@ async def test_detective_still_learns_a_target_who_leaves_the_same_night() -> No
 async def test_forged_self_kill_is_not_a_mafia_night_kill() -> None:
     game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
-    _outcome, ctx = await _play(game, [(0, "kill", {"value": "0"})])
+    # A rejected kill leaves the table undecided, so stop before the day vote.
+    ctx = await _through_night(game, [(0, "kill", {"value": "0"})])
     night = _events(ctx, "night_outcome")[0]
     assert night["victim"] is None, night
     assert 0 in game.alive
@@ -140,14 +140,14 @@ async def test_undecided_forfeit_with_a_prior_death_does_not_split_the_factions(
 
 
 def test_join_index_fixes_every_role_for_every_seed() -> None:
-    """Same production sequence as lobby start: one seed shuffles seats and the deal."""
+    """Same production sequence as lobby start: seats from seating_rng(seed), then the deal."""
     meta = _game(6).metadata
     settings = {"mafia_count": 2, "enable_doctor": True, "enable_detective": True}
     deals: list[list[str]] = []
     for seed in range(30):
         players = _game(6).players
         seated = order_players(
-            players, "random", random.Random(seed), creator_id=1000
+            players, "random", seating_rng(seed), creator_id=1000
         )
         # Fresh RNG from the same seed, matching registry.create.
         roles = compose_roles(meta, 6, settings, random.Random(seed))

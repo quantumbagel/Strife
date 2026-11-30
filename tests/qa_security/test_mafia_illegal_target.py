@@ -84,6 +84,8 @@ async def test_mafia_cannot_kill_self_with_unlisted_select_value(
         component_type=sel.component_type,
         values=[str(seat)],
     )
+    assert harness.shows(forged.text(), "errors.invalid_action"), forged.text()
+    await harness.settle()
     public = all_public_text(harness, thread.id)
     row = await harness.match_row(match_id=match_id)
     assert row is not None
@@ -94,8 +96,10 @@ async def test_mafia_cannot_kill_self_with_unlisted_select_value(
     assert "Town won" not in public, public[-1200:]
     game = live_game(harness, thread.id)
     assert seat in game.alive, f"mafia seat {seat} was eliminated"
+    # Seats exist from the start; a live match has no result on any of them.
     results = await harness.player_results(match_id)
-    assert not results, results
+    assert set(results) == {user.id for user in users}, results
+    assert all(result == "None" for result in results.values()), results
 
 
 async def _assert_night_still_waiting(

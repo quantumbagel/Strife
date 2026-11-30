@@ -58,6 +58,7 @@ class Mafia(Game):
         self.death_reason: dict[int, str] = {}
         self.investigations: dict[int, list[str]] = {}
         self._night_views: dict[int, LayoutView] = {}
+        self._final_winner: str | None = None
 
     def _name(self, seat: int) -> str:
         return self.players[seat].mention
@@ -110,6 +111,9 @@ class Mafia(Game):
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
+        if self._final_winner is not None:
+            # The last frame is the finished match, as the thread showed it.
+            return self._game_over_view(ctx, self._final_winner)
         view = LayoutView()
         container = Container()
         if self._phase == "day":
@@ -215,6 +219,7 @@ class Mafia(Game):
     ) -> LayoutView | None:
         summary = outcome.summary or {}
         winner = summary.get("winning_faction", "unknown")
+        self._final_winner = winner
         return self._game_over_view(ctx, winner)
 
     def _normalize_target(self, move: Move) -> str | int | None:
@@ -360,7 +365,8 @@ class Mafia(Game):
         victim = None
         if self._winner() is None:
             # A seat that already left is gone before this phase resolves.
-            # Their locked kill or save does not happen.
+            # Their locked kill or save does not happen. Mafia are never
+            # offered as kill targets, so a mafia target is not a kill.
             kills = [
                 seat_target
                 for seat, m in moves.items()
@@ -370,7 +376,7 @@ class Mafia(Game):
                     and self.role[seat] == "mafia"
                 )
                 for seat_target in [self._parse_alive_target(self._normalize_target(m))]
-                if seat_target is not None
+                if seat_target is not None and self.role[seat_target] != "mafia"
             ]
             protects = [
                 seat_target

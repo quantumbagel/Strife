@@ -1,8 +1,9 @@
 """Mafia deal versus the settings a lobby saves.
 
-``compose_roles`` is what a match actually deals. These tests expect the saved
-settings to be the deal: the requested mafia count, and a doctor or detective
-when those settings are on.
+``compose_roles`` is what a match actually deals. The saved settings are a
+request: mafia are capped at ``max(1, (players - 2) // 2)`` so town still
+outnumbers them after one night kill, a doctor needs five players and a
+detective six. ``describe_deal`` is the thread line that states the real deal.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import random
 
 from strife.games.mafia import META
-from strife.games.mafia.roles import compose_roles
+from strife.games.mafia.roles import compose_roles, describe_deal
 
 _FULL = {
     "mafia_count": 4,
@@ -20,19 +21,29 @@ _FULL = {
 
 
 def test_four_players_deal_the_saved_mafia_count_and_specials() -> None:
-    roles = compose_roles(META, 4, _FULL, random.Random(1))
-    assert roles.count("mafia") == 4, roles
-    assert roles.count("doctor") == 1, roles
-    assert roles.count("detective") == 1, roles
+    """Four mafia, doctor and detective requested at four: one mafia, no specials."""
+    for seed in range(20):
+        roles = compose_roles(META, 4, _FULL, random.Random(seed))
+        assert roles.count("mafia") == 1, roles
+        assert roles.count("doctor") == 0, roles
+        assert roles.count("detective") == 0, roles
+        assert roles.count("villager") == 3, roles
+        line = describe_deal(_FULL, roles)
+        assert "1 mafia (capped from 4)" in line, line
+        assert "no doctor" in line, line
+        assert "no detective" in line, line
 
 
 def test_five_players_deal_two_mafia_and_a_detective() -> None:
-    roles = compose_roles(
-        META,
-        5,
-        {"mafia_count": 2, "enable_doctor": True, "enable_detective": True},
-        random.Random(1),
-    )
-    assert roles.count("mafia") == 2, roles
-    assert roles.count("doctor") == 1, roles
-    assert roles.count("detective") == 1, roles
+    """Two mafia, doctor and detective requested at five: one mafia and a doctor."""
+    settings = {"mafia_count": 2, "enable_doctor": True, "enable_detective": True}
+    for seed in range(20):
+        roles = compose_roles(META, 5, settings, random.Random(seed))
+        assert roles.count("mafia") == 1, roles
+        assert roles.count("doctor") == 1, roles
+        assert roles.count("detective") == 0, roles
+        assert roles.count("villager") == 3, roles
+        line = describe_deal(settings, roles)
+        assert "1 mafia (capped from 2)" in line, line
+        assert "no doctor" not in line, line
+        assert "no detective" in line, line

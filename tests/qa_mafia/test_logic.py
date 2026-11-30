@@ -165,7 +165,7 @@ async def _through_day(game: Mafia, script: list) -> MockContext:
 
 
 def test_role_table_matches_configured_setup_for_every_player_count() -> None:
-    """The mafia cap is documented. Doctor and Detective toggles are not gated."""
+    """The mafia cap is documented. A doctor needs five players, a detective six."""
     meta = Mafia.metadata
     mismatches: list[str] = []
     for n in range(meta.player_count.minimum, meta.player_count.maximum + 1):
@@ -179,10 +179,16 @@ def test_role_table_matches_configured_setup_for_every_player_count() -> None:
                     }
                     roles = compose_roles(meta, n, settings, random.Random(n))
                     expected_mafia = min(mafia_count, max(1, (n - 2) // 2))
+                    expected_doctor = int(doctor and n >= 5)
+                    expected_detective = int(detective and n >= 6)
+                    expected_villagers = (
+                        n - expected_mafia - expected_doctor - expected_detective
+                    )
                     if not (
                         roles.count("mafia") == expected_mafia
-                        and roles.count("doctor") == int(doctor)
-                        and roles.count("detective") == int(detective)
+                        and roles.count("doctor") == expected_doctor
+                        and roles.count("detective") == expected_detective
+                        and roles.count("villager") == expected_villagers
                         and len(roles) == n
                         and set(roles) <= {"mafia", "doctor", "detective", "villager"}
                     ):
@@ -197,6 +203,9 @@ def test_role_table_matches_configured_setup_for_every_player_count() -> None:
 def test_default_yaml_override_of_two_mafia_is_dealt_at_four_and_five() -> None:
     """config/games.yaml sets mafia_count: 2 and both special roles default on."""
     meta = Mafia.metadata
+    # The mafia cap gives 4-5 players one mafia. A doctor needs five players
+    # and a detective six, so four get neither and five get only the doctor.
+    expected = {4: (1, 0, 0, 3), 5: (1, 1, 0, 3)}
     for n in (4, 5):
         roles = compose_roles(
             meta,
@@ -204,23 +213,23 @@ def test_default_yaml_override_of_two_mafia_is_dealt_at_four_and_five() -> None:
             {"mafia_count": 2, "enable_doctor": True, "enable_detective": True},
             random.Random(0),
         )
-        # The mafia cap is documented (4–5 players get 1). The special-role
-        # toggles say "Include a Doctor" / "Include a Detective" with no minimum.
-        assert roles.count("mafia") == min(2, max(1, (n - 2) // 2)), (n, roles)
-        assert roles.count("doctor") == 1, (n, roles)
-        assert roles.count("detective") == 1, (n, roles)
+        counts = tuple(
+            roles.count(role) for role in ("mafia", "doctor", "detective", "villager")
+        )
+        assert counts == expected[n], (n, roles)
 
 
 def test_same_match_seed_does_not_assign_roles_by_join_order() -> None:
     """Seating and the deal must not share one shuffle of the match seed."""
-    from strife.matchmaking.seating import order_players
+    from strife.matchmaking.seating import order_players, seating_rng
 
     meta = Mafia.metadata
     settings = {"mafia_count": 2, "enable_doctor": True, "enable_detective": True}
     deals: list[list[str]] = []
     for seed in range(12):
+        # Lobby start seats with seating_rng(seed); the game is random.Random(seed).
         seated = order_players(
-            _players(6), "random", random.Random(seed), creator_id=1000
+            _players(6), "random", seating_rng(seed), creator_id=1000
         )
         roles = compose_roles(meta, 6, settings, random.Random(seed))
         by_seat = {player.seat: roles[index] for index, player in enumerate(seated)}
@@ -714,7 +723,11 @@ async def test_peek_does_not_reveal_another_players_role_or_investigation() -> N
         assert handled
         blob = _view_text(ctx.queries[-1])
         assert game.role[seat].title() in blob
-        assert "is **MAFIA**" not in blob
+        if game.role[seat] == "detective":
+            # The detective's own result stays on Peek for a closed inbox.
+            assert blob.count("P0 is **MAFIA**") == 1, blob
+        else:
+            assert "is **MAFIA**" not in blob
         assert "is **TOWN**" not in blob
         if game.role[seat] != "mafia":
             assert "Mafia teammates" not in blob
@@ -741,45 +754,61 @@ async def test_duplicate_display_names_are_distinguishable_in_the_vote_list() ->
 
 @pytest.mark.asyncio
 async def test_replay_of_a_tie_and_a_save_matches_and_shows_the_winner() -> None:
-    game = _game(5, {"mafia_count": 2, "enable_doctor": True, "enable_detective": True})
-    _force_roles(
-        game,
-        {0: "mafia", 1: "mafia", 2: "doctor", 3: "detective", 4: "villager"},
-    )
+    # Six players is the smallest table dealt two mafia, a doctor and a detective.
+    settings = {"mafia_count": 2, "enable_doctor": True, "enable_detective": True}
+    roles = {
+        0: "mafia",
+        1: "mafia",
+        2: "doctor",
+        3: "detective",
+        4: "villager",
+        5: "villager",
+    }
+    game = _game(6, settings)
+    _force_roles(game, roles)
     game.rng = random.Random(3)
     outcome, ctx = await _play(
         game,
         [
+            # Night 1: both mafia pick 4 and the doctor saves 4.
             (0, "kill", {"value": "4"}),
             (1, "kill", {"value": "4"}),
-            (2, "protect", {"value": "3"}),
+            (2, "protect", {"value": "4"}),
             (3, "investigate", {"value": "0"}),
-            (0, "vote", {"value": "0"}),
-            (1, "vote", {"value": "0"}),
-            (2, "vote", {"value": "0"}),
-            (3, "vote", {"value": "0"}),
+            # Day 1: town lynches villager 5, leaving two mafia and three town.
+            (0, "vote", {"value": "5"}),
+            (1, "vote", {"value": "5"}),
+            (2, "vote", {"value": "5"}),
+            (3, "vote", {"value": "5"}),
+            (4, "vote", {"value": "5"}),
+            (5, "vote", {"value": "0"}),
+            # Night 2: the mafia split between 4 and 3. The tie is drawn from
+            # the game RNG, and either kill gives mafia parity.
+            (0, "kill", {"value": "4"}),
             (1, "kill", {"value": "3"}),
             (2, "protect", {"value": "2"}),
             (3, "investigate", {"value": "1"}),
-            (1, "vote", {"value": "1"}),
-            (2, "vote", {"value": "1"}),
         ],
     )
-    replay_game = _game(
-        5, {"mafia_count": 2, "enable_doctor": True, "enable_detective": True}, seed=99
-    )
-    _force_roles(
-        replay_game,
-        {0: "mafia", 1: "mafia", 2: "doctor", 3: "detective", 4: "villager"},
-    )
+    nights = _events(ctx, "night_outcome")
+    assert nights[0]["victim"] is None, nights
+    assert _events(ctx, "day_outcome")[0]["lynched"] == 5
+    assert nights[1]["victim"] in {3, 4}, nights
+    assert outcome.summary["winning_faction"] == "mafia"
+
+    replay_game = _game(6, settings, seed=99)
+    _force_roles(replay_game, roles)
     replay_game.rng = random.Random(3)
+    # run_replay raises ReplayDivergence when a re-run event differs from the log.
     frames = await run_replay(
         replay_game, ctx.recorded, emoji=EMOJI, started_at=None
     )
     assert frames
+    assert replay_game.alive == game.alive
+    assert replay_game.history == game.history
+    assert frames[-1].turn_label == "Final"
     last = _view_text(frames[-1].view).lower()
-    assert "wins" in last
-    assert outcome.summary["winning_faction"] in {"town", "mafia"}
+    assert "mafia wins" in last, last
 
 
 @pytest.mark.asyncio

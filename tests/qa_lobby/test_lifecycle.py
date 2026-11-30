@@ -234,8 +234,24 @@ async def test_leaving_the_guild_releases_the_player(harness: BotHarness) -> Non
 
 
 async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> None:
+    """The card shows the requested settings; the thread states the real deal.
+
+    Mafia are capped at ``max(1, (players - 2) // 2)``, a doctor needs five
+    players and a detective six.
+    """
     on = harness.t("lobby.on_label")
     problems: list[str] = []
+
+    async def _dealt_setup(thread_id: int) -> str:
+        await harness.wait_for(
+            lambda: "dealt setup" in all_public_text(harness, thread_id).lower(),
+            timeout=15,
+            message="the dealt setup was not posted",
+        )
+        return all_public_text(harness, thread_id).lower()
+
+    def _counts(roles: list[str]) -> dict[str, int]:
+        return {role: roles.count(role) for role in ("mafia", "doctor", "detective", "villager")}
 
     async def _scenario(humans: list[FakeUser], settings: dict[str, Any] | None) -> tuple[str, list[str]]:
         lobby = await create_lobby(harness, humans[0], "mafia")
@@ -265,16 +281,17 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
     )
     if f"Mafia Count: 4" not in card:
         problems.append(f"4p card did not advertise Mafia Count: 4\n{card[-700:]}")
-    elif roles.count("mafia") != 4:
-        problems.append(f"4p advertised 4 mafia, dealt {roles}")
     if f"Doctor: {on}" not in card:
         problems.append(f"4p card did not advertise Doctor: {on}\n{card[-700:]}")
-    elif "doctor" not in roles:
-        problems.append(f"4p advertised a doctor, dealt {roles}")
     if f"Detective: {on}" not in card:
         problems.append(f"4p card did not advertise Detective: {on}\n{card[-700:]}")
-    elif "detective" not in roles:
-        problems.append(f"4p advertised a detective, dealt {roles}")
+    expected = {"mafia": 1, "doctor": 0, "detective": 0, "villager": 3}
+    if _counts(roles) != expected:
+        problems.append(f"4p with 4 mafia requested should deal {expected}, dealt {roles}")
+    stated = await _dealt_setup(thread.id)
+    for phrase in ("1 mafia (capped from 4)", "no doctor", "no detective"):
+        if phrase not in stated:
+            problems.append(f"4p thread did not state {phrase!r}\n{stated[-700:]}")
     public = all_public_text(harness, thread.id)
     if "Your role:" in public or "Mafia teammates" in public:
         problems.append("public mafia thread contains a private role briefing")
@@ -291,16 +308,19 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
     card, roles, thread = await _scenario(five, None)
     if "Mafia Count: 2" not in card:
         problems.append(f"5p card did not advertise Mafia Count: 2\n{card[-700:]}")
-    elif roles.count("mafia") != 2:
-        problems.append(f"5p advertised 2 mafia, dealt {roles}")
     if f"Doctor: {on}" not in card:
         problems.append(f"5p card did not advertise Doctor: {on}\n{card[-700:]}")
-    elif "doctor" not in roles:
-        problems.append(f"5p advertised a doctor, dealt {roles}")
     if f"Detective: {on}" not in card:
         problems.append(f"5p card did not advertise Detective: {on}\n{card[-700:]}")
-    elif "detective" not in roles:
-        problems.append(f"5p advertised a detective, dealt {roles}")
+    expected = {"mafia": 1, "doctor": 1, "detective": 0, "villager": 3}
+    if _counts(roles) != expected:
+        problems.append(f"5p with default settings should deal {expected}, dealt {roles}")
+    stated = await _dealt_setup(thread.id)
+    for phrase in ("1 mafia (capped from 2), doctor", "no detective"):
+        if phrase not in stated:
+            problems.append(f"5p thread did not state {phrase!r}\n{stated[-700:]}")
+    if "no doctor" in stated:
+        problems.append(f"5p thread said 'no doctor' but dealt {roles}\n{stated[-700:]}")
     await _abandon(harness, thread.id, *five)
     assert not problems, "\n".join(problems)
 

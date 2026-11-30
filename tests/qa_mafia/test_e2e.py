@@ -470,28 +470,55 @@ async def test_join_order_does_not_determine_roles(harness: BotHarness) -> None:
     assert deals != [fixed, fixed], deals
 
 
+async def _logged_seat_roles(harness: BotHarness, thread_id: int) -> dict[int, str]:
+    """Seat roles from this match's ``roles_assigned`` row."""
+
+    async def _ready() -> bool:
+        return await _move(harness, thread_id, "roles_assigned") is not None
+
+    await harness.wait_for(_ready, timeout=8.0, message="roles_assigned was not logged")
+    move = await _move(harness, thread_id, "roles_assigned")
+    assert move is not None
+    raw = _as_dict(move["arguments"]).get("roles") or {}
+    return {int(seat): str(role) for seat, role in raw.items()}
+
+
+@pytest.mark.timeout(150)
 async def test_last_human_forfeit_names_a_faction(harness: BotHarness) -> None:
     """One human and five bots, two mafia. The human leaves with a mafia bot alive."""
-    thread = await start_match(
-        harness,
-        "mafia",
-        creator=harness.alice,
-        joiners=[],
-        bots=5,
-        settings={
-            "mafia_count": 2,
-            "enable_doctor": True,
-            "enable_detective": True,
-        },
-    )
-    roles = await _user_roles(harness, thread.id, [harness.alice])
-    seat_roles = await _seat_roles(harness, thread.id)
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    alice_seat = (await harness.player_seats(int(row["id"])))[harness.alice.id]
+    # Seating is random, so Alice is one of the two mafia in a third of deals.
+    # Restart until she is; as mafia she still has to act, so night 1 waits.
+    for _attempt in range(30):
+        thread = await start_match(
+            harness,
+            "mafia",
+            creator=harness.alice,
+            joiners=[],
+            bots=5,
+            settings={
+                "mafia_count": 2,
+                "enable_doctor": True,
+                "enable_detective": True,
+            },
+        )
+        row = await harness.match_row(thread_id=thread.id)
+        assert row is not None
+        match_id = int(row["id"])
+        seat_roles = await _logged_seat_roles(harness, thread.id)
+        alice_seat = (await harness.player_seats(match_id))[harness.alice.id]
+        if seat_roles[alice_seat] == "mafia":
+            break
+        current = await harness.match_row(match_id=match_id)
+        if current is not None and current["status"] == "live":
+            await forfeit(harness.alice, thread.id)
+        await harness.wait_status(match_id, "completed", "abandoned")
+        await assert_released(harness, harness.alice)
+    else:
+        raise AssertionError("Alice was never dealt mafia")
     mafia_seats = {seat for seat, role in seat_roles.items() if role == "mafia"}
-    assert roles[harness.alice.id] == "mafia", (roles, seat_roles)
     assert mafia_seats - {alice_seat}, (alice_seat, seat_roles)
+    current = await harness.match_row(match_id=match_id)
+    assert current is not None and current["status"] == "live", current
     await forfeit(harness.alice, thread.id)
     finished = await wait_finished(harness, int(row["id"]))
     public = all_public_text(harness, thread.id).lower()
@@ -721,6 +748,12 @@ async def test_night_timeout_skips_without_a_public_kill(boot) -> None:
     roles = await _user_roles(harness, thread.id, humans)
     mafia = next(human for human in humans if roles[human.id] == "mafia")
     await _wait_source(harness, thread.id, "vote")
+
+    # Moves are written in the background, so the day can show first.
+    async def _night_logged() -> bool:
+        return await _move(harness, thread.id, "night_outcome") is not None
+
+    await harness.wait_for(_night_logged, timeout=8.0, message="night_outcome was not logged")
     night = await _move(harness, thread.id, "night_outcome")
     assert night is not None
     assert _as_dict(night["arguments"]).get("victim") is None
