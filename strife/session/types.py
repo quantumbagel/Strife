@@ -56,6 +56,8 @@ class PendingInput:
     timeout_consequence: TimeoutConsequence | None = None
     concealed: bool = False
     deadline_at: float | None = None
+    # Monotonic time the deadline started running; bounds the outage credit.
+    armed_at: float | None = None
     timeout_generation: int = 0
     until: str = "all"
     # Shared by every seat of one until="any" request; resolving it closes the

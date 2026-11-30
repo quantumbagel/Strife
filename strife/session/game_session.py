@@ -156,6 +156,37 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
     def mark_progress(self) -> None:
         self.last_progress_at = time.monotonic()
 
+    def credit_outage(self, down: float, up: float) -> None:
+        """Hand back clock time lost while the gateway was down from ``down`` to ``up``.
+
+        Each clock is paused for the part of the outage it was running: one
+        started at ``t`` gets ``up - max(t, down)``. A deadline that had
+        already passed before ``down`` gets nothing. Synchronous, so the
+        scheduler never sees a half-credited session.
+        """
+
+        def lost(since: float) -> float:
+            return max(0.0, up - max(since, down))
+
+        self.last_move_at += lost(self.last_move_at)
+        self.last_progress_at += lost(self.last_progress_at)
+        if self._bot_stall_since is not None:
+            self._bot_stall_since += lost(self._bot_stall_since)
+        for pending in self.pending.values():
+            if pending.deadline_at is None or pending.deadline_at <= down:
+                continue
+            armed = pending.armed_at if pending.armed_at is not None else down
+            pending.deadline_at += lost(armed)
+        self.ctx._credit_outage(down, up)
+
+    async def _wait_for_gateway(self) -> bool:
+        """Wait out a gateway outage on this match's shard. True if there was one."""
+        lifecycle = getattr(self._bot, "lifecycle", None) if self._bot else None
+        if lifecycle is None or not lifecycle.gateway_down(self.guild_id):
+            return False
+        await lifecycle.wait_gateway_up(self.guild_id)
+        return True
+
     def note_bot_timeout(self) -> bool:
         """Count one failed bot move. Caller holds ``self.lock``.
 

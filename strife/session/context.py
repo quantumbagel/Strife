@@ -45,6 +45,8 @@ class LiveContext:
         self._query_interaction: object | None = None
         self._applied = 0
         self._turn_deadlines: list[float | None | _UnarmedDeadline] = []
+        # When each ``_turn_deadlines`` entry started running (monotonic).
+        self._turn_deadline_armed: list[float] = []
         self._catching_up = False
         self._first_live_prompt = False
         self._log: LogCursor | None = None
@@ -71,6 +73,15 @@ class LiveContext:
             if isinstance(entry, _UnarmedDeadline):
                 budget = entry.budget
                 self._turn_deadlines[i] = now + budget if budget is not None else None
+                self._turn_deadline_armed[i] = now
+
+    def _credit_outage(self, down: float, up: float) -> None:
+        """Push armed turn budgets back by the part of the outage they were running."""
+        for i, entry in enumerate(self._turn_deadlines):
+            if not isinstance(entry, float) or entry <= down:
+                continue
+            armed = self._turn_deadline_armed[i]
+            self._turn_deadlines[i] = entry + max(0.0, up - max(armed, down))
 
     def _drop_deferred_dm(self, seat: int | None) -> None:
         if seat is not None:
@@ -176,15 +187,18 @@ class LiveContext:
     async def turn_deadline(self, seconds: float | None = None):
         budget = self._host().turn_timeout_seconds if seconds is None else seconds
         budget_f = float(budget) if budget is not None else None
+        now = time.monotonic()
         if self._catching_up:
             self._turn_deadlines.append(_UnarmedDeadline(budget_f))
         else:
-            token = time.monotonic() + budget_f if budget_f is not None else None
+            token = now + budget_f if budget_f is not None else None
             self._turn_deadlines.append(token)
+        self._turn_deadline_armed.append(now)
         try:
             yield
         finally:
             self._turn_deadlines.pop()
+            self._turn_deadline_armed.pop()
 
     @property
     def turn_timeout_seconds(self) -> float | None:

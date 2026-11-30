@@ -440,6 +440,7 @@ class SessionInputMixin:
                 timeout_consequence=timeout_consequence,
                 concealed=conceal_actors,
                 deadline_at=deadline,
+                armed_at=now,
                 timeout_generation=generation,
                 form=fields,
                 form_values=default_form_values(fields),
@@ -557,6 +558,7 @@ class SessionInputMixin:
                     timeout_consequence=timeout_consequence,
                     concealed=conceal_actors,
                     deadline_at=deadline,
+                    armed_at=now,
                     timeout_generation=generation,
                     until=until,
                     phase_timeout=phase_timeout,
@@ -584,6 +586,10 @@ class SessionInputMixin:
 
                         async def _bot_contender() -> tuple[int, Move]:
                             await asyncio.sleep(delay)
+                            # The head start is for humans; they cannot click
+                            # while the gateway is down, so restart it after.
+                            while await self._wait_for_gateway():
+                                await asyncio.sleep(delay)
                             bot_seat = self._host_rng.choice(sorted(bots))
                             request = make_bot_request(
                                 self.players,

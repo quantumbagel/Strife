@@ -828,6 +828,63 @@ class BotHarness:
             await self.settle()
         return ref
 
+    def set_shard_count(self, count: int) -> None:
+        """Act as if discord.py launched ``count`` shards (``launch_shards`` sets both)."""
+        self.bot.shard_count = count
+        self.bot._connection.shard_count = count
+
+    def shard_of(self, guild_id: int | None = None) -> int:
+        """Shard that serves ``guild_id`` (default: the test guild)."""
+        count = self.bot.shard_count or 1
+        return (int(guild_id or self.guild_id) >> 22) % count
+
+    async def gateway_disconnect(self, shard_id: int | None = None) -> None:
+        """Drop a shard's gateway the way ``discord.shard.Shard`` reports it.
+
+        discord.py dispatches this pair again for every failed reconnect
+        attempt; call it again to mimic one.
+        """
+        shard = self.shard_of() if shard_id is None else shard_id
+        self.bot.dispatch("disconnect")
+        self.bot.dispatch("shard_disconnect", shard)
+        await self.settle()
+
+    async def gateway_resume(self, shard_id: int | None = None) -> None:
+        """Feed RESUMED; the gateway tags its payload with the shard id."""
+        shard = self.shard_of() if shard_id is None else shard_id
+        self.bot._connection.parse_resumed({"__shard_id__": shard})
+        await self.settle()
+
+    async def gateway_reconnect(self, shard_id: int | None = None) -> None:
+        """New gateway session: READY with unavailable guild stubs, then GUILD_CREATE.
+
+        Returns once discord.py dispatches ``shard_ready`` (after its
+        ``guild_ready_timeout``, 2s by default).
+        """
+        shard = self.shard_of() if shard_id is None else shard_id
+        count = self.bot.shard_count or 1
+        guild_ids = [gid for gid in self.discord.guilds if (gid >> 22) % count == shard]
+        ready = asyncio.ensure_future(
+            self.bot.wait_for("shard_ready", check=lambda s: s == shard, timeout=15)
+        )
+        self.bot._connection.parse_ready(
+            {
+                "v": 10,
+                "user": self.discord.bot_user_payload(),
+                "guilds": [{"id": str(gid), "unavailable": True} for gid in guild_ids],
+                "session_id": f"harness-session-{shard}",
+                "resume_gateway_url": "wss://gateway.invalid",
+                "shard": [shard, count],
+                "application": {"id": str(self.discord.application_id), "flags": 0},
+            }  # type: ignore[arg-type]
+        )
+        for gid in guild_ids:
+            self.bot._connection.parse_guild_create(
+                self.discord.guild_create_payload(gid)
+            )
+        await ready
+        await self.settle()
+
     def _ensure_actor(self, spec: Any, *, guild_id: int) -> FakeUser:
         if isinstance(spec, FakeUser):
             return spec

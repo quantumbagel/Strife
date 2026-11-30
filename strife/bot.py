@@ -395,6 +395,21 @@ class StrifeBot(commands.AutoShardedBot):
         if interaction.type is discord.InteractionType.component and self.router:
             await self.router.dispatch(interaction)
 
+    # Interactions arrive over the gateway, so turn clocks stop while a shard
+    # is down. discord.py fires shard_disconnect on every failed reconnect
+    # attempt, then shard_connect (READY, new session) or shard_resumed.
+    async def on_shard_disconnect(self, shard_id: int) -> None:
+        if self.lifecycle is not None:
+            self.lifecycle.gateway_disconnected(shard_id)
+
+    async def on_shard_connect(self, shard_id: int) -> None:
+        if self.lifecycle is not None:
+            await self.lifecycle.gateway_connected(shard_id)
+
+    async def on_shard_resumed(self, shard_id: int) -> None:
+        if self.lifecycle is not None:
+            await self.lifecycle.gateway_connected(shard_id)
+
     async def on_raw_message_delete(
         self, payload: discord.RawMessageDeleteEvent
     ) -> None:

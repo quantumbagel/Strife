@@ -71,6 +71,9 @@ class LifecycleService:
         self.emoji = emoji
         self.rematch = RematchManager(registries, lobby, text)
         self._task: asyncio.Task | None = None
+        # shard id -> monotonic start of its current gateway outage.
+        self._gateway_down_since: dict[int, float] = {}
+        self._gateway_up: dict[int, asyncio.Event] = {}
 
     def register_session_end(
         self, thread_id: int, match_id: int, outcome, players
@@ -87,6 +90,75 @@ class LifecycleService:
                 await self._task
             except asyncio.CancelledError:
                 pass
+
+    def _shard_for(self, guild_id: int) -> int:
+        count = getattr(self.bot, "shard_count", None) or 1
+        return (int(guild_id) >> 22) % count
+
+    def _gateway_event(self, shard_id: int) -> asyncio.Event:
+        event = self._gateway_up.get(shard_id)
+        if event is None:
+            event = self._gateway_up[shard_id] = asyncio.Event()
+            if shard_id not in self._gateway_down_since:
+                event.set()
+        return event
+
+    def gateway_down(self, guild_id: int) -> bool:
+        """True while the shard serving ``guild_id`` has no gateway connection."""
+        return self._shard_for(guild_id) in self._gateway_down_since
+
+    async def wait_gateway_up(self, guild_id: int) -> None:
+        shard_id = self._shard_for(guild_id)
+        while shard_id in self._gateway_down_since:
+            await self._gateway_event(shard_id).wait()
+
+    def gateway_disconnected(self, shard_id: int) -> None:
+        """Start an outage on ``shard_id``. Players there cannot click or run commands.
+
+        discord.py dispatches a disconnect for every failed reconnect attempt;
+        only the first one of an outage counts.
+        """
+        if shard_id in self._gateway_down_since:
+            return
+        self._gateway_down_since[shard_id] = time.monotonic()
+        self._gateway_event(shard_id).clear()
+        log.warning("Gateway shard %s disconnected; pausing its turn clocks", shard_id)
+
+    async def gateway_connected(self, shard_id: int) -> None:
+        """End an outage on ``shard_id`` (READY or RESUMED) and credit the lost time.
+
+        A connect with no open outage (the first READY at boot, or a RESUMED
+        after a READY already ended it) changes nothing.
+        """
+        down = self._gateway_down_since.pop(shard_id, None)
+        if down is None:
+            return
+        up = time.monotonic()
+        credited = []
+        for session in list(self.registries.active_games.values()):
+            if (
+                self._session_blocked(session)
+                or self._shard_for(session.guild_id) != shard_id
+            ):
+                continue
+            session.credit_outage(down, up)
+            credited.append(session)
+        self._gateway_event(shard_id).set()
+        log.warning(
+            "Gateway shard %s reconnected after %.1fs; credited %s match(es)",
+            shard_id,
+            up - down,
+            len(credited),
+        )
+        # The header shows the deadline as a wall-clock timestamp.
+        await asyncio.gather(
+            *(
+                session.refresh_header()
+                for session in credited
+                if any(not session.players[seat].is_bot for seat in session.pending)
+            ),
+            return_exceptions=True,
+        )
 
     async def _loop(self) -> None:
         while True:
@@ -129,6 +201,11 @@ class LifecycleService:
         await self.rematch.expire_stale()
         now = time.monotonic()
         for session in list(self.registries.active_games.values()):
+            # Nobody on a disconnected shard can act, and play() may be stuck
+            # on Discord calls. Warnings, timeouts and the hang/stall watchdog
+            # wait; ``gateway_connected`` credits the time back.
+            if self.gateway_down(session.guild_id):
+                continue
             async with session.lock:
                 finalized = session._finalized
                 pausing = session._pausing
