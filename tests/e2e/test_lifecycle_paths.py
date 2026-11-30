@@ -775,11 +775,6 @@ async def test_rematch_denied_when_voter_cannot_view_channel(boot) -> None:
     assert not vote.disabled
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="rematch._reset_to_lobby looks up the uninstalled game's metadata and "
-    "raises KeyError, so the vote gets common.error",
-)
 async def test_rematch_vote_after_uninstall_is_unavailable(boot) -> None:
     harness = await _boot_paths(boot, mode="winner", seconds=30)
     thread = await start_match(

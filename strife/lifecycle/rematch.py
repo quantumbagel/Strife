@@ -365,8 +365,13 @@ class RematchManager:
         if self._closing(offer.game_key):
             raise SessionError("rematch_unavailable")
 
+        try:
+            meta = self.lobby.registry.metadata(offer.game_key)
+        except KeyError:
+            # Uninstalled since the match ended.
+            raise SessionError("rematch_unavailable") from None
+
         members = await self._members_still_in_guild(offer, members)
-        meta = self.lobby.registry.metadata(offer.game_key)
         if not members or not meta.player_count.is_valid(
             len(members) + len(offer.bots)
         ):
