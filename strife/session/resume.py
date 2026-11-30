@@ -4,7 +4,6 @@ import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import TypeVar
 
 import aiohttp
 import discord
@@ -38,8 +37,6 @@ _BACKGROUND_RETRY_MAX_SECONDS = 300.0
 # moves query; catch-up runs on the session's own task after start().
 _RESUME_CONCURRENCY = 4
 
-_T = TypeVar("_T")
-
 
 class TransientResumeError(Exception):
     """A resume step kept failing for a reason that may clear (5xx, 429, network, DB)."""
@@ -58,7 +55,7 @@ def is_transient_failure(exc: BaseException) -> bool:
     return is_retryable_db_failure(exc)
 
 
-async def _retrying(what: str, call: Callable[[], Awaitable[_T]]) -> _T:
+async def _retrying[T](what: str, call: Callable[[], Awaitable[T]]) -> T:
     """Run *call*, retrying transient failures with backoff.
 
     Definite failures propagate unchanged; transient ones that outlast the
@@ -362,7 +359,9 @@ class LiveMatchResumer:
                 try:
                     fresh = await _retrying(
                         f"Reloading live match {live.id}",
-                        lambda: bot.matches.get(live.id, include_live=True),
+                        lambda match_id=live.id: bot.matches.get(
+                            match_id, include_live=True
+                        ),
                     )
                 except TransientResumeError as exc:
                     log.warning("Couldn't reload live match %s: %s", live.id, exc)

@@ -92,7 +92,7 @@ async def _run(game, key: str, *, seconds: float, boom_seats: set[int] | None) -
         outcome = await asyncio.wait_for(asyncio.shield(task), seconds)
     except TimeoutError:
         outcome = None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the caller asserts on its type
         error = exc
     finally:
         elapsed = time.monotonic() - started

@@ -10,18 +10,18 @@ import sys
 import time
 import types
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
-import strife.persistence.instance_lock as lock_mod
 from pydantic import ValidationError
+
+import strife.persistence.instance_lock as lock_mod
+from strife.config.errors import ConfigError
 from strife.persistence.instance_lock import (
     APPLICATION_NAME,
     INSTANCE_LOCK_KEY,
     InstanceLock,
 )
-
-from strife.config.errors import ConfigError
 from strife.persistence.migrator import _MIGRATION_LOCK_KEY
 from strife.settings import Settings, get_settings
 from tests.harness.bot import BotHarness
@@ -490,7 +490,7 @@ def test_fenced_bot_exits_with_status_1_and_its_message(
         def __init__(self, settings: Settings) -> None:
             self.instance_lock = types.SimpleNamespace(fenced=reason)
 
-        async def __aenter__(self) -> _StoppedBot:
+        async def __aenter__(self) -> Self:
             return self
 
         async def __aexit__(self, *exc: object) -> None:
