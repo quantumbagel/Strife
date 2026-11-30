@@ -24,6 +24,7 @@ from strife.lifecycle.service import LifecycleService
 from strife.logging import configure_logging, get_logger
 from strife.matchmaking.registries import SessionRegistries
 from strife.matchmaking.service import LobbyService, SessionFinalizer
+from strife.persistence.instance_lock import InstanceLock
 from strife.persistence.migrator import Migrator
 from strife.persistence.pool import Pool, create_pool
 from strife.persistence.repositories import (
@@ -113,6 +114,35 @@ class StrifeBot(commands.AutoShardedBot):
             command_timeout=self.settings.database_command_timeout,
             acquire_timeout=self.settings.database_acquire_timeout,
         )
+        # One process per database. The lock comes before migrations, so a
+        # process that is refused, or still waiting for its predecessor to stop,
+        # never changes the schema under a process that is serving. Nothing is
+        # served until setup_hook returns, so it also comes before any resume,
+        # lobby or command sync.
+        self.instance_lock: InstanceLock | None = None
+        if self.settings.single_instance:
+
+            def _instance_lock_lost(reason: str) -> None:
+                # Another process now owns this database's live matches. Pausing
+                # ours would write to rows it is serving, so cut every database
+                # write first; close() then skips its usual cleanup.
+                if self.pool is not None:
+                    self.pool.terminate()
+                # A session that is "pausing" ignores input and, when its task is
+                # cancelled, returns instead of finalizing the match.
+                if self.sessions is not None:
+                    for session in self.sessions.active_games.values():
+                        session._pausing = True
+                self._instance_fence_task = asyncio.create_task(self.close())
+
+            self.instance_lock = InstanceLock(self.pool, on_lost=_instance_lock_lost)
+            await self.instance_lock.acquire(self.settings.single_instance_wait)
+        else:
+            log.warning(
+                "Single-instance guard is off (STRIFE_SINGLE_INSTANCE=false); "
+                "a second process on this database would corrupt live matches"
+            )
+
         migrator = Migrator(self.pool, self.settings.migrations_dir)
         applied = await migrator.run()
         if applied:
@@ -554,10 +584,28 @@ class StrifeBot(commands.AutoShardedBot):
             return
         self._strife_close_task = current
 
+        lock = getattr(self, "instance_lock", None)
         try:
             await self._cancel_and_await(
                 list(self._background_tasks), timeout=_SHUTDOWN_TASKS_TIMEOUT_SECONDS
             )
+            if lock is not None and lock.fenced is not None:
+                # Another process serves the live matches now. Pausing sessions or
+                # closing lobbies would write over its work, so just stop them.
+                if self.lifecycle:
+                    await self.lifecycle.stop()
+                stopping = [
+                    s.task
+                    for s in (
+                        self.sessions.active_games.values() if self.sessions else ()
+                    )
+                    if s.task
+                ]
+                stopping += list(getattr(self.lobby, "_background_tasks", None) or ())
+                await self._cancel_and_await(
+                    stopping, timeout=_SHUTDOWN_TASKS_TIMEOUT_SECONDS
+                )
+                return
             if self.lobby is not None:
                 lobby_tasks = getattr(self.lobby, "_background_tasks", None)
                 if lobby_tasks:
@@ -596,6 +644,9 @@ class StrifeBot(commands.AutoShardedBot):
                         )
                 # Abandoned matches just registered offers of their own.
                 await self._close_rematch_offers()
+            # Matches are paused: a process waiting for the lock may take over now.
+            if lock is not None:
+                await lock.release()
             try:
                 await asyncio.wait_for(
                     asyncio.to_thread(shutdown_workers, wait=True),
@@ -615,4 +666,6 @@ class StrifeBot(commands.AutoShardedBot):
                     )
                     self.pool.terminate()
         finally:
+            if lock is not None:
+                lock.abort()
             await super().close()

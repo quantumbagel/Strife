@@ -641,8 +641,10 @@ class FakeDiscord:
         )
         return payload
 
-    def attach_bot(self, bot: discord.Client) -> None:
-        self.bot = bot
+    def attach_bot(self, bot: discord.Client, *, primary: bool = True) -> None:
+        """Route *bot*'s REST calls here; *primary* also makes it the gateway target."""
+        if primary:
+            self.bot = bot
 
         async def _http_request(
             route: Route, *, files=None, form=None, **kwargs: Any

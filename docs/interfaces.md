@@ -139,6 +139,7 @@ Hide a game without deleting history: `config/games.yaml` `enabled: false`.
 | `changelog/bot.toml`, `changelog/platform.toml` | Host changelogs in `/strife about` → Changes |
 | `STRIFE_DISCORD_TOKEN`, `STRIFE_DATABASE_URL` | Required |
 | `STRIFE_OWNER_IDS` | Optional (default empty); comma-separated Discord user IDs for `strife/*` commands |
+| `STRIFE_SINGLE_INSTANCE`, `STRIFE_SINGLE_INSTANCE_WAIT` | Optional (default `true`, `60`). One bot process per database, enforced with a PostgreSQL advisory lock held for the process lifetime. A starting process waits that many seconds for the holder to stop, then exits with status 1. A running process that loses the lock to another stops without writing to the database. `false` turns the check off (needed behind PgBouncer in transaction mode) |
 | Other env | Optional; see `.env.example` |
 
 Connect Four’s key is `connect_four` (folder `connectfour/`). Yaml, metadata, and `/play` all use the key.

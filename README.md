@@ -79,6 +79,8 @@ docker compose up --build
 
 Compose publishes its Postgres on `127.0.0.1:5432`. If a host Postgres already uses that port, set `POSTGRES_HOST_PORT` (e.g. `5433`) in `.env`.
 
+Run only one bot per database. A starting process waits up to `STRIFE_SINGLE_INSTANCE_WAIT` seconds (default 60) for a previous one to stop, then exits with status 1 and a short message; it never serves alongside the other. This holds for a laptop started on the production URL too. `STRIFE_SINGLE_INSTANCE=false` turns the check off (needed behind PgBouncer in transaction mode).
+
 Or run the bot on the host against local Postgres (not officially supported):
 
 ```bash

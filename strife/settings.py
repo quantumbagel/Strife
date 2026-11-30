@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import PositiveFloat, field_validator
+from pydantic import NonNegativeFloat, PositiveFloat, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     # migrations and reset are not limited, and uninstall deletes get 10 minutes.
     database_command_timeout: PositiveFloat = 15.0
     database_acquire_timeout: PositiveFloat = 10.0
+    # Only one bot process may serve a database. A starting process waits this
+    # many seconds (0 = do not wait) for another one to let go, then exits. The
+    # default outlasts docker-compose's 45s stop_grace_period. Turn the guard off
+    # when session-level advisory locks cannot work, e.g. PgBouncer in
+    # transaction mode.
+    single_instance: bool = True
+    single_instance_wait: NonNegativeFloat = 60.0
     cpu_pool_size: int = 8
     sync_on_start: bool = False
     plugins_dir: Path = Path("plugins")

@@ -22,6 +22,7 @@ _ERROR_TYPE_HINTS = {
     "int_parsing": "a whole number",
     "float_parsing": "a number",
     "greater_than": "a number greater than 0",
+    "greater_than_equal": "a number, 0 or more",
 }
 
 
@@ -74,6 +75,10 @@ async def _run() -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, _shutdown)
         await bot.start(settings.discord_token)
+        lock = getattr(bot, "instance_lock", None)
+        if lock is not None and lock.fenced is not None:
+            # The bot stopped itself because another process took over.
+            raise ConfigError(lock.fenced)
 
 
 def main() -> None:

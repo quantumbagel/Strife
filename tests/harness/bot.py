@@ -480,9 +480,11 @@ class BotHarness:
         settings: Settings,
         fake: FakeDiscord,
         monkeypatch: Any,
+        *,
+        primary: bool = True,
     ) -> StrifeBot:
         bot = StrifeBot(settings)
-        fake.attach_bot(bot)
+        fake.attach_bot(bot, primary=primary)
         bot._connection.application_id = fake.application_id
         bot._connection.user = ClientUser(
             state=bot._connection, data=fake.bot_user_payload()
@@ -497,14 +499,50 @@ class BotHarness:
 
         await bot._async_setup_hook()
         bot.http._HTTPClient__session = aiohttp.ClientSession()  # type: ignore[attr-defined]
-        await bot.setup_hook()
+        try:
+            await bot.setup_hook()
+        except BaseException:
+            # A bot that never finished booting must not keep the instance lock.
+            lock = getattr(bot, "instance_lock", None)
+            if lock is not None:
+                lock.abort()
+            if not primary:
+                await bot.close()
+            raise
 
         for guild_id in fake.guilds:
             bot._connection.parse_guild_create(fake.guild_create_payload(guild_id))
         bot._ready.set()
         await asyncio.wait_for(bot.wait_until_live_resumed(), timeout=15)
-        cls._bind_custom_id_decoder(bot)
+        if primary:
+            cls._bind_custom_id_decoder(bot)
         return bot
+
+    async def boot_second_bot(self, **settings_overrides: Any) -> StrifeBot:
+        """Boot another bot on this database and Discord while ``self.bot`` runs.
+
+        *settings_overrides* replaces ``Settings`` fields of the first bot's.
+        The new bot answers REST calls but gets no gateway events until
+        ``adopt`` makes it the harness's bot. If ``setup_hook`` raises (the
+        single-instance guard refusing it), the half-started bot is closed and
+        the error propagates; closing it also stops the process-wide CPU pool,
+        which the first bot restarts on demand.
+        """
+        settings = self.bot.settings.model_copy(update=settings_overrides)
+        return await self._boot_bot(
+            settings, self.discord, self._monkeypatch, primary=False
+        )
+
+    async def adopt(self, bot: StrifeBot) -> None:
+        """Make *bot* (from ``boot_second_bot``) the bot this harness drives.
+
+        The previous bot must already be closed.
+        """
+        self.discord.bot = bot
+        self.bot = bot
+        self._session = bot.http._HTTPClient__session  # type: ignore[attr-defined]
+        self._bind_custom_id_decoder(bot)
+        await self.settle()
 
     async def restart(
         self,
