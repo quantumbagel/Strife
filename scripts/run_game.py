@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from strife.engine.players import Player
 from strife.engine.registry import GameRegistry
 from strife.engine.replay import run_replay
-from strife.engine.testing import MockContext
+from strife.engine.testing import MatchStalled, MockContext
 from strife.presentation.emoji import EmojiResolver
 from strife.session.types import guard_bot_move
 
@@ -44,7 +44,7 @@ def _parse_scripted(raw: list[str]) -> list[tuple[int | None, str, dict]]:
     return moves
 
 
-async def _run(args: argparse.Namespace) -> None:
+async def _run(args: argparse.Namespace) -> int:
     registry = GameRegistry()
     registry.discover()
     game_cls = registry.get(args.game_key)
@@ -75,7 +75,13 @@ async def _run(args: argparse.Namespace) -> None:
         f"Running {meta.name} ({meta.key}) v{meta.version} "
         f"[platform {meta.platform_version}] with seed {args.seed}"
     )
-    outcome = await game.play(ctx)  # type: ignore[arg-type]
+    try:
+        outcome = await game.play(ctx)  # type: ignore[arg-type]
+    except MatchStalled as exc:
+        print("\n=== Match Stalled ===")
+        print(exc)
+        print(f"Recorded {len(ctx.recorded)} log row(s).")
+        return 1
     print("\n=== Game Over ===")
     print(outcome.description)
     print("Results:", outcome.results)
@@ -103,6 +109,7 @@ async def _run(args: argparse.Namespace) -> None:
         print(f"\n=== Replay ({len(frames)} frame(s)) ===")
         for frame in frames:
             print(f"  [{frame.index}] {frame.turn_label}")
+    return 0
 
 
 def main() -> int:
@@ -127,8 +134,7 @@ def main() -> int:
     args = parser.parse_args()
     # Plugin discovery resolves config/ and plugins/ against the working directory.
     os.chdir(ROOT)
-    asyncio.run(_run(args))
-    return 0
+    return asyncio.run(_run(args))
 
 
 if __name__ == "__main__":

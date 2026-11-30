@@ -99,7 +99,7 @@ Replay builds a fresh game with the stored seed and re-runs `play()` against the
 
 Seat events (removals, bot takeovers) are applied by the engine at the position of their log row — when `play()` next calls `request_input` / `request_inputs` / `record_event`, or before the move that follows them is returned. `remove_player` is called by the engine exactly once; games must not call it. `ctx.is_bot(seat)` is the game’s view of that seat (updated at those sync points).
 
-Timeouts, forfeits, persist, rematch, and thread lock stay in the session. `timeout_consequence=AUTO_PASS` is valid if at least one seat’s resolved sources include `"pass"`; seats without it get a system `timeout`. A bot that crashes or returns an invalid move gets a system timeout for that turn. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
+Timeouts, forfeits, persist, rematch, and thread lock stay in the session. `timeout_consequence=AUTO_PASS` is valid if at least one seat’s resolved sources include `"pass"`; seats without it get a system `timeout`. A bot that crashes or returns an invalid move gets a system timeout for that turn. If those timeouts keep coming and nobody makes a real move, the host abandons the match. `MockContext` stops at the same cap (`BOT_TIMEOUT_RUN_LIMIT` in a row) by raising `MatchStalled`.
 
 ## Restarts
 

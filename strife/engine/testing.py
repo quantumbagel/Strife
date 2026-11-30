@@ -34,9 +34,29 @@ from strife.presentation.emoji import EmojiResolver
 
 log = get_logger("engine.testing")
 
+# Same cap as ``strife.session.types.BOT_TIMEOUT_RUN_LIMIT`` (engine code does
+# not import the live host; a test keeps the two equal).
+BOT_TIMEOUT_RUN_LIMIT = 128
+
 
 class ScriptExhausted(RuntimeError):
     """No scripted or interactive input is available for this request."""
+
+
+class MatchStalled(RuntimeError):
+    """Only failed bot moves, with no real move and no human able to act.
+
+    Raised from the request after ``BOT_TIMEOUT_RUN_LIMIT`` failed bot moves in
+    a row, once the last timeout is in ``recorded``. The live host abandons
+    the same match as ``stalled``.
+    """
+
+    def __init__(self, timeouts: int) -> None:
+        super().__init__(
+            f"Match stalled: {timeouts} bot moves in a row failed with no real "
+            "move and no human able to act (the live host abandons this match)"
+        )
+        self.timeouts = timeouts
 
 
 class MockContext:
@@ -58,7 +78,10 @@ class MockContext:
         self._interactive = interactive
         self._verbose = verbose
         self._rng = random.Random()
-        self.log = MatchLog()
+        self.log = MatchLog(on_append=self._on_log_append)
+        # Failed bot moves since the last real move (see ``_note_bot_timeout``).
+        self._bot_timeout_run = 0
+        self._humans_waiting: frozenset[int] = frozenset()
         self.updates: list[LayoutView] = []
         self.private: list[tuple[int, LayoutView]] = []
         self.queries: list[LayoutView] = []
@@ -84,6 +107,22 @@ class MockContext:
 
     def is_bot(self, seat: int) -> bool:
         return self._game.players[seat].is_bot
+
+    def _on_log_append(self, move: Move) -> None:
+        # A seat actually acted. System timeouts must not look like progress.
+        if move.is_game and move.actor_seat is not None:
+            self._bot_timeout_run = 0
+
+    def _note_bot_timeout(self) -> None:
+        """Count one failed bot move; raise ``MatchStalled`` at the live host's cap.
+
+        Mirrors ``GameSession.note_bot_timeout``: a real move clears the run,
+        and a human still waiting in the same request keeps the match going.
+        """
+        self._bot_timeout_run += 1
+        if self._bot_timeout_run < BOT_TIMEOUT_RUN_LIMIT or self._humans_waiting:
+            return
+        raise MatchStalled(self._bot_timeout_run)
 
     async def update(self, view: LayoutView) -> None:
         self.updates.append(view)
@@ -256,6 +295,11 @@ class MockContext:
         allowed: set[str] | None,
         description: str | None,
     ) -> Move | None:
+        # Yield once per bot turn, as the live host does when it edits the
+        # board. wait_for awaits the coroutine inline, so a bot that fails or
+        # answers without awaiting would otherwise never suspend, and a
+        # cancel of play() could not land.
+        await asyncio.sleep(0)
         request = make_bot_request(
             self._game.players,
             view,
@@ -271,8 +315,7 @@ class MockContext:
             raise
         except Exception:
             # Same as the live host: the turn becomes a system timeout, but say why.
-            # The live host abandons a match that never gets a real move.
-            # This context has no session and keeps going.
+            # A long enough run of these ends play (see ``_note_bot_timeout``).
             log.exception("Bot move failed for seat %s; logging a timeout", seat)
             return None
         return move
@@ -285,6 +328,7 @@ class MockContext:
         allowed: set[str] | None,
         description: str | None,
     ) -> Move:
+        bot_failed = False
         move = self._take_scripted(seat, allowed, view)
         if move is None and self.is_bot(seat):
             move = await self._bot_move(
@@ -294,6 +338,7 @@ class MockContext:
                 description=description,
             )
             if move is None:
+                bot_failed = True
                 move = Move(
                     actor_seat=seat,
                     source="timeout",
@@ -309,6 +354,8 @@ class MockContext:
                 )
 
         self.log.record(move)
+        if bot_failed:
+            self._note_bot_timeout()
         return move
 
     async def request_input(
@@ -411,6 +458,7 @@ class MockContext:
                             f"[system] {logged.source} {logged.args} "
                             f"seat={logged.actor_seat}"
                         )
+                    self._note_bot_timeout()
                     return {}
                 self.log.record(move)
                 return {bot_seat: move}
@@ -448,15 +496,22 @@ class MockContext:
 
             leftover_bots = sorted(seat for seat in remaining if self.is_bot(seat))
             if leftover_bots:
-                for seat in leftover_bots:
-                    move = await self._act(
-                        view,
-                        seat,
-                        allowed=_allowed(seat),
-                        description=_description(seat),
-                    )
-                    results[seat] = move
-                    remaining.discard(seat)
+                # Like the live host's pending humans: they can still act.
+                self._humans_waiting = frozenset(
+                    seat for seat in remaining if not self.is_bot(seat)
+                )
+                try:
+                    for seat in leftover_bots:
+                        move = await self._act(
+                            view,
+                            seat,
+                            allowed=_allowed(seat),
+                            description=_description(seat),
+                        )
+                        results[seat] = move
+                        remaining.discard(seat)
+                finally:
+                    self._humans_waiting = frozenset()
                 continue
 
             if self._interactive:

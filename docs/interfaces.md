@@ -227,6 +227,8 @@ Replay re-runs `play()` with log-driven `ReplayContext`; every input is logged w
 
 CLI and live share `MatchLog` semantics (`record` / `event` / `system`); `--replay` calls `run_replay` on the same `Move` stream as `recorded_moves`.
 
+Both stop a match whose only progress is failed bot moves at the same cap (`BOT_TIMEOUT_RUN_LIMIT`, 128 in a row with no real move and no human waiting in that request). Live abandons it as `stalled`. CLI logs the last timeout, then raises `MatchStalled` from the request, and `run_game.py` reports it and exits 1.
+
 `LiveContext` must not expose `_session` or Discord objects to game code.
 
 ### 5.6 Presentation

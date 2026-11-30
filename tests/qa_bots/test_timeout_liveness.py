@@ -1,17 +1,27 @@
-"""A failed bot move is a timeout for that turn. The match must still end."""
+"""A failed bot move is a timeout for that turn. The match must still end.
+
+When a timeout advances play (Liar's Dice, Spyfall) the game finishes. When it
+does not, nobody can ever move: like the live host, which abandons that match
+as stalled, ``MockContext`` stops at ``BOT_TIMEOUT_RUN_LIMIT`` failed bot moves
+and raises ``MatchStalled``.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import random
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from strife.config.emoji import load_emoji_config
-from strife.engine.players import Player
-from strife.engine.testing import MockContext
+from strife.engine.log import LogEntryKind
+from strife.engine.players import Move, Player
+from strife.engine.replay import run_replay
+from strife.engine.testing import BOT_TIMEOUT_RUN_LIMIT, MatchStalled, MockContext
 from strife.games.connectfour.game import ConnectFour
 from strife.games.coup.game import Coup
 from strife.games.liars_dice.game import LiarsDice
@@ -31,7 +41,23 @@ def _players(n: int, *, human_ok: bool = False) -> list[Player]:
     ]
 
 
+@dataclass
+class _Run:
+    outcome: object | None
+    error: Exception | None
+    prompts: list[object]
+    ctx: MockContext
+    elapsed: float
+
+
 async def _drive(game, key: str, *, seconds: float, boom_seats: set[int] | None):
+    run = await _run(game, key, seconds=seconds, boom_seats=boom_seats)
+    if run.error is not None:
+        raise run.error
+    return run.outcome, run.prompts
+
+
+async def _run(game, key: str, *, seconds: float, boom_seats: set[int] | None) -> _Run:
     original = game.bot_move
     stop = False
 
@@ -58,12 +84,18 @@ async def _drive(game, key: str, *, seconds: float, boom_seats: set[int] | None)
 
     ctx.request_input = _one
     ctx.request_inputs = _many
+    outcome = None
+    error: Exception | None = None
+    started = time.monotonic()
     task = asyncio.create_task(game.play(ctx))
     try:
         outcome = await asyncio.wait_for(asyncio.shield(task), seconds)
     except TimeoutError:
         outcome = None
+    except Exception as exc:
+        error = exc
     finally:
+        elapsed = time.monotonic() - started
         stop = True
         if not task.done():
             task.cancel()
@@ -71,7 +103,38 @@ async def _drive(game, key: str, *, seconds: float, boom_seats: set[int] | None)
                 await asyncio.wait_for(task, 2)
             except (asyncio.CancelledError, TimeoutError, Exception):
                 pass
-    return outcome, prompts
+    return _Run(outcome, error, prompts, ctx, elapsed)
+
+
+async def _assert_stalls(game, key: str, fresh) -> None:
+    """Every bot fails and no timeout moves play on: play stops at the cap."""
+    run = await _run(game, key, seconds=3, boom_seats=None)
+    state = f"prompts={len(run.prompts)} elapsed={run.elapsed:.2f}s"
+    assert run.outcome is None, f"a match nobody moved in finished: {run.outcome}"
+    assert isinstance(run.error, MatchStalled), f"error={run.error!r} {state}"
+    assert run.elapsed < 1.0, state
+    assert run.error.timeouts == BOT_TIMEOUT_RUN_LIMIT, state
+    recorded = run.ctx.recorded
+    timeouts = [m for m in recorded if m.is_system and m.source == "timeout"]
+    assert len(timeouts) == BOT_TIMEOUT_RUN_LIMIT, state
+    assert not [m for m in recorded if m.is_game and m.actor_seat is not None]
+    assert 0 < len(run.prompts) <= BOT_TIMEOUT_RUN_LIMIT, state
+
+    # The live host closes the same log with a stalled game_end; it replays.
+    stored = [
+        *recorded,
+        Move(
+            actor_seat=None,
+            source="game_end",
+            args={"reason": "stalled", "cancelled": True},
+            kind=LogEntryKind.SYSTEM,
+            turn_index=len(recorded),
+        ),
+    ]
+    frames = await asyncio.wait_for(
+        run_replay(fresh(), stored, emoji=ROOT.bind_game(key), started_at=None), 5
+    )
+    assert frames
 
 
 @pytest.fixture(autouse=True)
@@ -90,30 +153,24 @@ async def test_tictactoe_one_failing_bot_still_ends() -> None:
 
 
 async def test_tictactoe_every_bot_failing_still_ends() -> None:
-    game = TicTacToe(_players(2), {"first_move": "creator"}, random.Random(1))
-    outcome, prompts = await _drive(game, "tictactoe", seconds=1.5, boom_seats=None)
-    assert outcome is not None, (
-        f"still running after 1.5s prompts={len(prompts)} board={game.board} "
-        f"current={game.current}"
-    )
+    def fresh() -> TicTacToe:
+        return TicTacToe(_players(2), {"first_move": "creator"}, random.Random(1))
+
+    await _assert_stalls(fresh(), "tictactoe", fresh)
 
 
 async def test_connect_four_every_bot_failing_still_ends() -> None:
-    game = ConnectFour(_players(2), {}, random.Random(1))
-    outcome, prompts = await _drive(game, "connect_four", seconds=1.5, boom_seats=None)
-    assert outcome is not None, (
-        f"still running after 1.5s prompts={len(prompts)} "
-        f"filled={sum(cell is not None for cell in game.board)} current={game.current}"
-    )
+    def fresh() -> ConnectFour:
+        return ConnectFour(_players(2), {}, random.Random(1))
+
+    await _assert_stalls(fresh(), "connect_four", fresh)
 
 
 async def test_coup_every_bot_failing_still_ends() -> None:
-    game = Coup(_players(2), {}, random.Random(1))
-    outcome, prompts = await _drive(game, "coup", seconds=1.5, boom_seats=None)
-    assert outcome is not None, (
-        f"still running after 1.5s prompts={len(prompts)} alive={game.alive} "
-        f"coins={game.coins}"
-    )
+    def fresh() -> Coup:
+        return Coup(_players(2), {}, random.Random(1))
+
+    await _assert_stalls(fresh(), "coup", fresh)
 
 
 async def test_coup_one_failing_bot_still_ends() -> None:
@@ -137,17 +194,14 @@ async def test_spyfall_every_bot_failing_still_ends() -> None:
 
 
 async def test_mafia_every_bot_failing_still_ends() -> None:
-    game = Mafia(_players(4), {"mafia_count": 1}, random.Random(1))
-    outcome, prompts = await _drive(game, "mafia", seconds=1.5, boom_seats=None)
-    assert outcome is not None, (
-        f"still running after 1.5s prompts={len(prompts)} day={game.day} "
-        f"alive={sorted(game.alive)}"
-    )
+    def fresh() -> Mafia:
+        return Mafia(_players(4), {"mafia_count": 1}, random.Random(1))
+
+    await _assert_stalls(fresh(), "mafia", fresh)
 
 
 async def test_api_test_failing_bot_still_ends() -> None:
-    game = APITestGame(_players(2), {}, random.Random(1))
-    outcome, prompts = await _drive(game, "test", seconds=1.5, boom_seats=None)
-    assert outcome is not None, (
-        f"still running after 1.5s prompts={len(prompts)} phase={game.phase}"
-    )
+    def fresh() -> APITestGame:
+        return APITestGame(_players(2), {}, random.Random(1))
+
+    await _assert_stalls(fresh(), "test", fresh)

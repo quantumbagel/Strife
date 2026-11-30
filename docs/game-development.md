@@ -34,7 +34,7 @@ outcome = await game.play(ctx)
 assert ctx.recorded  # same Move log shape as a live match
 ```
 
-Use `interactive=True` to prompt on stdin when the script runs out; `verbose=True` mirrors `run_game.py` logging.
+Use `interactive=True` to prompt on stdin when the script runs out; `verbose=True` mirrors `run_game.py` logging. If every bot move keeps failing and no human can act, `play()` raises `MatchStalled` after `BOT_TIMEOUT_RUN_LIMIT` (128) timeouts in a row, where the live host would abandon the match.
 
 ## Turn-based games
 
