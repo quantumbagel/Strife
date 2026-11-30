@@ -446,6 +446,18 @@ def _write_bigreplay(dest: Path) -> None:
     _write_plugin(dest, toml=_BIG_TOML, init=_BIG_INIT, game=_BIG_GAME)
 
 
+def _write_bignav(dest: Path) -> None:
+    # Same game, but only frames after the first pass overflow the layout.
+    _write_plugin(
+        dest,
+        toml=_BIG_TOML.replace("bigreplay", "bignav"),
+        init=_BIG_INIT,
+        game=_BIG_GAME.replace('key="bigreplay"', 'key="bignav"').replace(
+            "for i in range(40):", "for i in range(40 if self.current else 0):"
+        ),
+    )
+
+
 def _write_slowreplay(dest: Path) -> None:
     _write_plugin(dest, toml=_SLOW_TOML, init=_SLOW_INIT, game=_SLOW_GAME)
 
@@ -845,11 +857,6 @@ async def test_oversize_live_layout_crashes_and_abandons_the_match(boot) -> None
     _assert_shows(harness, crash_blob, "match.session_crashed")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ReplayService.open compiles the first frame outside its try, so a "
-    "LayoutError reaches the generic handler (common.error)",
-)
 async def test_oversize_replay_frame_reports_load_failed(boot) -> None:
     harness = await boot(
         plugins={"bigreplay": _write_bigreplay}, games=_plugin_games("bigreplay")
@@ -857,6 +864,29 @@ async def test_oversize_replay_frame_reports_load_failed(boot) -> None:
     big = await _finish_pass(harness, game="bigreplay")
     huge = await _open_replay(harness.alice, big["code"])
     _assert_shows(harness, huge.text(), "common.replay_load_failed")
+
+
+async def test_replay_nav_to_oversize_frame_reports_load_failed(boot) -> None:
+    harness = await boot(
+        plugins={"bignav": _write_bignav}, games=_plugin_games("bignav")
+    )
+    big = await _finish_pass(harness, game="bignav")
+    opened = await _open_replay(harness.alice, big["code"])
+    assert big["code"] in opened.text()
+    stepped = await harness.alice.click(opened.view(), source="next")
+    _assert_shows(harness, stepped.text(), "common.replay_load_failed")
+
+
+async def test_cached_replay_after_uninstall_reports_load_failed(boot) -> None:
+    harness = await boot(
+        plugins={"passgame": _write_passgame}, games=_plugin_games("passgame")
+    )
+    passed = await _finish_pass(harness)
+    opened = await _open_replay(harness.alice, passed["code"])
+    await harness.owner.say(harness.games_channel_id, "strife/uninstall passgame confirm")
+    await harness.settle()
+    stepped = await harness.alice.click(opened.view(), source="next")
+    _assert_shows(harness, stepped.text(), "common.replay_load_failed")
 
 
 async def test_slow_replay_rebuild_times_out(boot, monkeypatch) -> None:

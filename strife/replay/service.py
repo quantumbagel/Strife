@@ -18,7 +18,8 @@ from strife.persistence.repositories import (
     MatchRepository,
     MoveRepository,
 )
-from strife.presentation.compiler import Compiler
+from strife.presentation.compiler import Compiler, LayoutError
+from strife.presentation.components import LayoutView
 from strife.presentation.emoji import EmojiResolver
 from strife.presentation.modals import PageJumpModal, edit_pager_message
 from strife.presentation.user_error import UserErrorPresenter
@@ -284,6 +285,60 @@ class ReplayService:
             if current is not None and current is asyncio.current_task():
                 self._inflight.pop(match_id, None)
 
+    async def _compile_frame(
+        self,
+        interaction: discord.Interaction,
+        entry: _ReplayCacheEntry,
+        frame: int,
+        *,
+        owner_id: int,
+    ) -> tuple[LayoutView, discord.ui.LayoutView] | None:
+        """Build and compile one replay frame.
+
+        Reports ``common.replay_load_failed`` and returns None when the frame
+        cannot be shown: the game is no longer registered (a cached replay can
+        outlive an uninstall) or the frame exceeds Discord's layout limits.
+        """
+        detail = entry.detail
+        try:
+            game_name = self.game_registry.metadata(detail.game_key).name
+        except KeyError:
+            log.warning(
+                "Replay for match %s: game %s is no longer registered",
+                detail.id,
+                detail.game_key,
+            )
+            await self.user_errors.send(interaction, "common.replay_load_failed")
+            return None
+        game_compiler = self.compiler.for_game(detail.game_key)
+        view = build_replay_view(
+            detail,
+            frame,
+            len(entry.frames),
+            owner_id=owner_id,
+            frame_view=entry.frames[frame].view,
+            takeover_info=entry.frames[frame].takeover_info,
+            timestamp=entry.frames[frame].timestamp,
+            turn_label=entry.frames[frame].turn_label,
+            text=self.text,
+            game_name=game_name,
+            emoji=game_compiler.emoji,
+        )
+        try:
+            compiled = game_compiler.compile(
+                view, resource_id=detail.id, prefix=P.R_NAV
+            )
+        except LayoutError:
+            log.exception(
+                "Replay frame %d of match %s (game=%s) does not fit Discord's layout limits",
+                frame,
+                detail.id,
+                detail.game_key,
+            )
+            await self.user_errors.send(interaction, "common.replay_load_failed")
+            return None
+        return view, compiled
+
     async def open(self, interaction: discord.Interaction, match: str | int) -> None:
         """Open a replay by code (user input) or id (signed buttons/selects).
 
@@ -320,24 +375,12 @@ class ReplayService:
                 )
             await self.user_errors.send(interaction, "common.replay_unavailable")
             return
-        game_name = self.game_registry.metadata(detail.game_key).name
-        game_compiler = self.compiler.for_game(detail.game_key)
-        view = build_replay_view(
-            entry.detail,
-            0,
-            len(entry.frames),
-            owner_id=interaction.user.id,
-            frame_view=entry.frames[0].view,
-            takeover_info=entry.frames[0].takeover_info,
-            timestamp=entry.frames[0].timestamp,
-            turn_label=entry.frames[0].turn_label,
-            text=self.text,
-            game_name=game_name,
-            emoji=game_compiler.emoji,
+        built = await self._compile_frame(
+            interaction, entry, 0, owner_id=interaction.user.id
         )
-        compiled = game_compiler.compile(
-            view, resource_id=entry.detail.id, prefix=P.R_NAV
-        )
+        if built is None:
+            return
+        view, compiled = built
         from strife.presentation.message import to_discord_files
 
         files = to_discord_files(getattr(view, "files", []))
@@ -373,22 +416,10 @@ class ReplayService:
             await self.user_errors.send(interaction, "common.replay_unavailable")
             return
         frame = max(0, min(frame, len(entry.frames) - 1))
-        game_name = self.game_registry.metadata(entry.detail.game_key).name
-        game_compiler = self.compiler.for_game(entry.detail.game_key)
-        view = build_replay_view(
-            entry.detail,
-            frame,
-            len(entry.frames),
-            owner_id=owner_id,
-            frame_view=entry.frames[frame].view,
-            takeover_info=entry.frames[frame].takeover_info,
-            timestamp=entry.frames[frame].timestamp,
-            turn_label=entry.frames[frame].turn_label,
-            text=self.text,
-            game_name=game_name,
-            emoji=game_compiler.emoji,
-        )
-        compiled = game_compiler.compile(view, resource_id=match_id, prefix=P.R_NAV)
+        built = await self._compile_frame(interaction, entry, frame, owner_id=owner_id)
+        if built is None:
+            return
+        view, compiled = built
         from strife.presentation.message import to_discord_files
 
         files = to_discord_files(getattr(view, "files", []))
