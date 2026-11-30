@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _ids(items: list | tuple) -> tuple[int, ...]:
+    # int(None) / int([]) raise TypeError, which pydantic does not turn into a validation error.
+    try:
+        return tuple(int(v) for v in items)
+    except TypeError:
+        raise ValueError("owner ids must be integers") from None
 
 
 class Settings(BaseSettings):
@@ -30,13 +39,20 @@ class Settings(BaseSettings):
     sync_plugin_deps: bool = True
     signing_key: str | None = None
 
+    @field_validator("log_level")
+    @classmethod
+    def _check_log_level(cls, value: str) -> str:
+        if value.upper() not in logging.getLevelNamesMapping():
+            raise ValueError("unknown log level")
+        return value
+
     @field_validator("owner_ids", mode="before")
     @classmethod
     def _parse_owner_ids(cls, value: object) -> tuple[int, ...]:
         if value is None or value == "":
             return ()
         if isinstance(value, (list, tuple)):
-            return tuple(int(v) for v in value)
+            return _ids(value)
         if isinstance(value, str):
             text = value.strip()
             if text.startswith("[") and text.endswith("]"):
@@ -45,10 +61,10 @@ class Settings(BaseSettings):
                 except json.JSONDecodeError:
                     parsed = None
                 if isinstance(parsed, list):
-                    return tuple(int(v) for v in parsed)
+                    return _ids(parsed)
             parts = [p.strip() for p in text.split(",") if p.strip()]
-            return tuple(int(p) for p in parts)
-        return (int(value),)
+            return _ids(parts)
+        return _ids([value])
 
 
 @lru_cache
