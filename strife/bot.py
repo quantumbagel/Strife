@@ -44,7 +44,7 @@ from strife.routing.cache import InMemoryPayloadCache
 from strife.routing.custom_id import CustomIdEncoder
 from strife.routing.router import InteractionRouter
 from strife.session.errors import SessionError
-from strife.session.resume import resume_live_matches
+from strife.session.resume import LiveMatchResumer, resume_live_matches
 from strife.settings import Settings
 
 log = get_logger("bot")
@@ -97,6 +97,7 @@ class StrifeBot(commands.AutoShardedBot):
         self._background_tasks: list[asyncio.Task] = []
         self._strife_close_task: asyncio.Task | None = None
         self._live_resume_done = asyncio.Event()
+        self.live_resumer: LiveMatchResumer | None = None
         self.matches: MatchRepository | None = None
         self.moves: MoveRepository | None = None
 
@@ -281,6 +282,7 @@ class StrifeBot(commands.AutoShardedBot):
             text=self.config.text,
             user_errors=user_errors,
             wait_until_live_resumed=self.wait_until_live_resumed,
+            live_resume_pending=self.live_resume_pending,
         )
 
         register_play(self.tree, self.lobby, self.game_registry)
@@ -333,8 +335,17 @@ class StrifeBot(commands.AutoShardedBot):
     async def wait_until_live_resumed(self) -> None:
         await self._live_resume_done.wait()
 
+    def live_resume_pending(self, thread_id: int) -> bool:
+        """True while the live match in *thread_id* is still waiting to resume."""
+        resumer = self.live_resumer
+        return resumer is not None and resumer.is_pending(thread_id)
+
     async def _resume_live_matches(self) -> None:
-        """Rebuild live matches after the gateway is ready, then open lobbies."""
+        """Rebuild live matches after the gateway is ready, then open lobbies.
+
+        Matches that Discord or the database could not answer for are left
+        live and retried in the background; lobbies open without them.
+        """
         try:
             await self.wait_until_ready()
             await resume_live_matches(self)

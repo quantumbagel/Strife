@@ -488,6 +488,9 @@ class FakeDiscord:
         self.bot: discord.Client | None = None
         self._closed_dms: set[int] = set()
         self._fail_next: list[tuple[str, str, int, int | None, str | None]] = []
+        self._sticky_faults: dict[tuple[str, str], tuple[int, dict[str, str]]] = {}
+        self.sticky_fault_hits: dict[tuple[str, str], int] = {}
+        self._auto_archived: set[int] = set()
         self.application_commands: list[dict[str, Any]] = []
         self.guild_commands: dict[int, list[dict[str, Any]]] = {}
         self.add_user(self.bot_user_id, self.bot_username, bot=True)
@@ -653,7 +656,9 @@ class FakeDiscord:
         threads = [
             ch.payload(self)
             for ch in self.channels.values()
-            if ch.guild_id == guild_id and ch.type in (10, 11, 12)
+            if ch.guild_id == guild_id
+            and ch.type in (10, 11, 12)
+            and not (ch.archived and ch.id in self._auto_archived)
         ]
         members = [
             self.members[(guild_id, uid)].payload(
@@ -814,6 +819,49 @@ class FakeDiscord:
     def unconsumed_faults(self) -> list[tuple[str, str, int]]:
         """``fail_next`` faults the bot never hit; teardown fails the test if any remain."""
         return [(method, path, status) for method, path, status, _, _ in self._fail_next]
+
+    def fail_until_cleared(
+        self, method: str, path_template: str, status: int = 500, **ids: int
+    ) -> None:
+        """Fail every matching REST call with *status* until ``clear_fault``.
+
+        *ids* narrows the fault to route ids, e.g. ``channel_id=thread.id``.
+        Hits are counted in ``sticky_fault_hits[(METHOD, path_template)]``.
+        """
+        key = (method.upper(), path_template)
+        self._sticky_faults[key] = (
+            int(status),
+            {name: str(int(value)) for name, value in ids.items()},
+        )
+        self.sticky_fault_hits.setdefault(key, 0)
+
+    def auto_archive_thread(self, thread_id: int) -> None:
+        """Thread auto-archived while the bot was down (no THREAD_UPDATE).
+
+        Like Discord, the next ``GUILD_CREATE`` leaves it out while it stays
+        archived, so the bot has to fetch it over REST.
+        """
+        channel = self.channels[int(thread_id)]
+        if channel.type not in (10, 11, 12):
+            raise AssertionError(f"channel {thread_id} is not a thread")
+        channel.archived = True
+        self._auto_archived.add(channel.id)
+
+    def clear_fault(self, method: str, path_template: str) -> None:
+        """Stop a ``fail_until_cleared`` fault."""
+        self._sticky_faults.pop((method.upper(), path_template), None)
+
+    def _raise_if_sticky_fault(
+        self, method: str, path: str, ids: dict[str, str]
+    ) -> None:
+        fault = self._sticky_faults.get((method, path))
+        if fault is None:
+            return
+        status, want = fault
+        if any(ids.get(name) != value for name, value in want.items()):
+            return
+        self.sticky_fault_hits[(method, path)] += 1
+        _http_error(status, _HTTP_REASONS.get(status, "Error"))
 
     def user_delete_message(self, message_id: int) -> None:
         """Moderator/user deleted a message: store as deleted and feed MESSAGE_DELETE."""
@@ -1191,6 +1239,7 @@ class FakeDiscord:
         body = raw_body if isinstance(raw_body, dict) else {}
         filenames = _filenames(files=files, form=form)
         self._consume_fail_next(method, path)
+        self._raise_if_sticky_fault(method, path, ids)
         self._raise_if_closed_dm(method, path, ids, body)
         self._raise_if_archived_thread(method, path, ids)
         key = (method, path)

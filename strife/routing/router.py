@@ -60,6 +60,7 @@ class InteractionRouter:
         text: TextConfig,
         user_errors: UserErrorPresenter,
         wait_until_live_resumed: Callable[[], Awaitable[None]] | None = None,
+        live_resume_pending: Callable[[int], bool] | None = None,
     ) -> None:
         self.sessions = sessions
         self.replay = replay
@@ -73,6 +74,7 @@ class InteractionRouter:
         self.text = text
         self.user_errors = user_errors
         self._wait_until_live_resumed = wait_until_live_resumed
+        self._live_resume_pending = live_resume_pending
 
     async def _error(
         self,
@@ -156,6 +158,15 @@ class InteractionRouter:
             await self._defer(interaction)
             await self._wait_until_live_resumed()
             session = self.sessions.get_game(route.resource_id)
+        if (
+            session is None
+            and self._live_resume_pending is not None
+            and self._live_resume_pending(route.resource_id)
+        ):
+            # Resume was deferred (Discord or the DB failed at boot); the
+            # match is still live, so keep its board enabled.
+            await self._error(interaction, "errors.match_resuming")
+            return
         if session is None:
             await self._disable_and_report_ended(interaction, "common.game_ended")
             return

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import TypeVar
 
+import aiohttp
 import discord
 
 from strife.engine.log import LogEntryKind
@@ -10,6 +14,7 @@ from strife.engine.log_cursor import log_ends_match
 from strife.engine.players import Move, Player
 from strife.engine.requests import TimeoutConsequence
 from strife.logging import get_logger
+from strife.persistence.pool import is_retryable_db_failure
 from strife.persistence.repositories import FinishedMatch, MatchDetail
 from strife.presentation.message import ViewSurface
 from strife.routing import prefixes as P
@@ -17,6 +22,62 @@ from strife.session import GameSession
 from strife.session.header import build_game_thread_header_view
 
 log = get_logger("session.resume")
+
+# Read at call time so tests can shorten them.
+# Tries per Discord/database call inside one resume attempt (discord.py has
+# already retried 5xx responses itself by the time it raises).
+_RETRY_ATTEMPTS = 3
+_RETRY_INITIAL_SECONDS = 1.0
+_RETRY_MAX_SECONDS = 5.0
+# Lobbies open after this long even if some matches are still mid-resume.
+_BOOT_PASS_BUDGET_SECONDS = 60.0
+# Backoff between attempts for a match deferred to background retry.
+_BACKGROUND_RETRY_INITIAL_SECONDS = 15.0
+_BACKGROUND_RETRY_MAX_SECONDS = 300.0
+# Matches resumed side by side. Each attempt is a few REST calls and one
+# moves query; catch-up runs on the session's own task after start().
+_RESUME_CONCURRENCY = 4
+
+_T = TypeVar("_T")
+
+
+class TransientResumeError(Exception):
+    """A resume step kept failing for a reason that may clear (5xx, 429, network, DB)."""
+
+
+def is_transient_failure(exc: BaseException) -> bool:
+    """True when *exc* says nothing definite about the match, so retrying may help."""
+    if isinstance(exc, (discord.NotFound, discord.Forbidden)):
+        return False
+    if isinstance(exc, discord.RateLimited):
+        return True
+    if isinstance(exc, discord.HTTPException):
+        return exc.status >= 500 or exc.status == 429
+    if isinstance(exc, (aiohttp.ClientError, TimeoutError, OSError)):
+        return True
+    return is_retryable_db_failure(exc)
+
+
+async def _retrying(what: str, call: Callable[[], Awaitable[_T]]) -> _T:
+    """Run *call*, retrying transient failures with backoff.
+
+    Definite failures propagate unchanged; transient ones that outlast the
+    retries become ``TransientResumeError``.
+    """
+    delay = _RETRY_INITIAL_SECONDS
+    attempt = 1
+    while True:
+        try:
+            return await call()
+        except Exception as exc:
+            if not is_transient_failure(exc):
+                raise
+            if attempt >= _RETRY_ATTEMPTS:
+                raise TransientResumeError(f"{what}: {exc!r}") from exc
+            log.warning("%s failed (%r); retrying in %.2fs", what, exc, delay)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, _RETRY_MAX_SECONDS)
+        attempt += 1
 
 
 def _players_from_match(detail: MatchDetail) -> list[Player]:
@@ -69,10 +130,16 @@ def _apply_host_bookkeeping(
 
 
 async def _fetch_thread(bot, thread_id: int) -> discord.Thread | None:
+    """The thread, or None when it is gone. Raises ``TransientResumeError`` if unsure."""
     try:
-        channel = bot.get_channel(thread_id) or await bot.fetch_channel(thread_id)
+        channel = bot.get_channel(thread_id) or await _retrying(
+            f"Fetching live match thread {thread_id}",
+            lambda: bot.fetch_channel(thread_id),
+        )
     except discord.NotFound, discord.Forbidden:
         return None
+    except TransientResumeError:
+        raise
     except Exception:
         log.exception("Failed to fetch live match thread %s", thread_id)
         return None
@@ -80,12 +147,18 @@ async def _fetch_thread(bot, thread_id: int) -> discord.Thread | None:
 
 
 async def _fetch_message(channel, message_id: int | None) -> discord.Message | None:
+    """The message, or None when it is gone. Raises ``TransientResumeError`` if unsure."""
     if channel is None or message_id is None:
         return None
     try:
-        return await channel.fetch_message(message_id)
+        return await _retrying(
+            f"Fetching message {message_id} in {getattr(channel, 'id', '?')}",
+            lambda: channel.fetch_message(message_id),
+        )
     except discord.NotFound, discord.Forbidden:
         return None
+    except TransientResumeError:
+        raise
     except Exception:
         log.exception(
             "Failed to fetch message %s in %s", message_id, getattr(channel, "id", "?")
@@ -155,31 +228,181 @@ async def abandon_unresumed(
         lobby_creator_id=live.lobby_creator_id,
     )
     try:
-        await matches.finish(finished)
+        await _retrying(
+            f"Marking live match {live.id} abandoned",
+            lambda: matches.finish(finished),
+        )
     except Exception:
         log.exception("Failed to mark live match %s abandoned", live.id)
 
 
+class LiveMatchResumer:
+    """Resumes live matches after boot and keeps retrying the ones Discord or the DB blocked.
+
+    Every match runs on its own task in ``bot._background_tasks`` (so
+    ``StrifeBot.close`` cancels it). ``run`` returns once each match has
+    resumed, been abandoned for a definite reason, or been deferred, or once
+    ``_BOOT_PASS_BUDGET_SECONDS`` pass; deferred matches stay live in the
+    database and are retried with backoff.
+    """
+
+    def __init__(self, bot) -> None:
+        self._bot = bot
+        self._slots = asyncio.Semaphore(max(1, _RESUME_CONCURRENCY))
+        self._pending_threads: set[int] = set()
+        self._listing = False
+        self._unsettled = 0
+        self._settled = asyncio.Event()
+
+    def is_pending(self, thread_id: int) -> bool:
+        """True while a match on *thread_id* may still resume (or live rows are unknown)."""
+        return self._listing or thread_id in self._pending_threads
+
+    def _spawn(self, coro) -> None:
+        self._bot._background_tasks.append(asyncio.create_task(coro))
+
+    async def run(self) -> None:
+        budget = _BOOT_PASS_BUDGET_SECONDS
+        deadline = asyncio.get_running_loop().time() + budget
+        try:
+            live_rows = await _retrying(
+                "Listing live matches for resume", self._bot.matches.list_live
+            )
+        except TransientResumeError as exc:
+            log.warning(
+                "Couldn't list live matches (%s); retrying in the background", exc
+            )
+            self._listing = True
+            self._spawn(self._list_in_background())
+            return
+        except Exception:
+            log.exception("Failed to list live matches for resume")
+            return
+        if not live_rows:
+            return
+        self._start(live_rows)
+        if self._unsettled:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+            try:
+                await asyncio.wait_for(self._settled.wait(), timeout=remaining)
+            except TimeoutError:
+                log.warning(
+                    "%s live match(es) still resuming after %.0fs; opening lobbies "
+                    "and finishing them in the background",
+                    self._unsettled,
+                    budget,
+                )
+                return
+        deferred = sum(1 for live in live_rows if self.is_pending(live.thread_id or 0))
+        log.info(
+            "Finished resume pass for %s live match(es); %s deferred to background retry",
+            len(live_rows),
+            deferred,
+        )
+
+    async def _list_in_background(self) -> None:
+        delay = _BACKGROUND_RETRY_INITIAL_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _BACKGROUND_RETRY_MAX_SECONDS)
+            try:
+                live_rows = await _retrying(
+                    "Listing live matches for resume", self._bot.matches.list_live
+                )
+            except TransientResumeError as exc:
+                log.warning("Still couldn't list live matches: %s", exc)
+                continue
+            except Exception:
+                log.exception("Failed to list live matches for resume")
+                self._listing = False
+                return
+            self._start(live_rows)
+            self._listing = False
+            return
+
+    def _start(self, live_rows: list[MatchDetail]) -> None:
+        for live in live_rows:
+            if live.thread_id is not None:
+                self._pending_threads.add(live.thread_id)
+            self._unsettled += 1
+            self._spawn(self._drive(live))
+
+    def _settle_one(self) -> None:
+        self._unsettled -= 1
+        if self._unsettled <= 0:
+            self._settled.set()
+
+    async def _drive(self, live: MatchDetail) -> None:
+        """Resume *live*, retrying in the background until a definite outcome."""
+        bot = self._bot
+        thread_id = live.thread_id
+        settled = False
+        delay = _BACKGROUND_RETRY_INITIAL_SECONDS
+        try:
+            while True:
+                try:
+                    async with self._slots:
+                        await _resume_one(
+                            bot, live, bot.matches, bot.moves, bot.game_registry
+                        )
+                    return
+                except TransientResumeError as exc:
+                    log.warning(
+                        "Couldn't resume match %s (%s) yet: %s; retrying in %.1fs",
+                        live.id,
+                        live.game_key,
+                        exc,
+                        delay,
+                    )
+                if not settled:
+                    settled = True
+                    self._settle_one()
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _BACKGROUND_RETRY_MAX_SECONDS)
+                try:
+                    fresh = await _retrying(
+                        f"Reloading live match {live.id}",
+                        lambda: bot.matches.get(live.id, include_live=True),
+                    )
+                except TransientResumeError as exc:
+                    log.warning("Couldn't reload live match %s: %s", live.id, exc)
+                    continue
+                if fresh is None or fresh.status != "live":
+                    log.info(
+                        "Live match %s ended while waiting to resume; dropping retry",
+                        live.id,
+                    )
+                    return
+                live = fresh
+        except Exception:
+            log.exception("Resume of live match %s failed", live.id)
+        finally:
+            if thread_id is not None:
+                self._pending_threads.discard(thread_id)
+            if not settled:
+                self._settle_one()
+
+
 async def resume_live_matches(bot) -> None:
-    matches = bot.matches
-    moves_repo = bot.moves
-    registry = bot.game_registry
-    try:
-        live_rows = await matches.list_live()
-    except Exception:
-        log.exception("Failed to list live matches for resume")
-        return
-    if not live_rows:
-        return
-    for live in live_rows:
-        await _resume_one(bot, live, matches, moves_repo, registry)
-    log.info("Finished resume pass for %s live match(es)", len(live_rows))
+    resumer = LiveMatchResumer(bot)
+    bot.live_resumer = resumer
+    await resumer.run()
 
 
 async def _resume_one(bot, live: MatchDetail, matches, moves_repo, registry) -> None:
+    """Resume or abandon *live*.
+
+    Raises ``TransientResumeError`` (before registering anything) when Discord
+    or the database could not give a definite answer.
+    """
     thread_id = live.thread_id
     try:
-        stored_moves = await moves_repo.list_for_match(live.id)
+        stored_moves = await _retrying(
+            f"Loading moves for live match {live.id}",
+            lambda: moves_repo.list_for_match(live.id),
+        )
+    except TransientResumeError:
+        raise
     except Exception:
         log.exception("Failed to load moves for live match %s", live.id)
         await abandon_unresumed(bot, matches, live, [])
@@ -207,7 +430,14 @@ async def _resume_one(bot, live: MatchDetail, matches, moves_repo, registry) -> 
         if skip_reason is None and log_ends_match(stored_moves):
             skip_reason = "log already ended"
 
-    thread = await _fetch_thread(bot, thread_id) if thread_id is not None else None
+    try:
+        thread = await _fetch_thread(bot, thread_id) if thread_id is not None else None
+    except TransientResumeError as exc:
+        if skip_reason is None:
+            raise
+        # Ending anyway; only the notice and the thread lock are lost.
+        log.warning("Abandoning match %s without its thread: %s", live.id, exc)
+        thread = None
     board_message = None
     header_message = None
     if skip_reason is None:
@@ -216,7 +446,12 @@ async def _resume_one(bot, live: MatchDetail, matches, moves_repo, registry) -> 
         else:
             if thread.archived or thread.locked:
                 try:
-                    await thread.edit(archived=False, locked=False)
+                    await _retrying(
+                        f"Unarchiving thread {thread.id}",
+                        lambda: thread.edit(archived=False, locked=False),
+                    )
+                except TransientResumeError:
+                    raise
                 except discord.Forbidden:
                     log.warning(
                         "Couldn't unarchive/unlock thread %s for live match %s",
@@ -290,12 +525,18 @@ async def _resume_one(bot, live: MatchDetail, matches, moves_repo, registry) -> 
     lobby_surface = None
     if live.lobby_channel_id and live.lobby_message_id:
         try:
-            channel = bot.get_channel(live.lobby_channel_id) or await bot.fetch_channel(
-                live.lobby_channel_id
+            channel = bot.get_channel(live.lobby_channel_id) or await _retrying(
+                f"Fetching lobby channel {live.lobby_channel_id}",
+                lambda: bot.fetch_channel(live.lobby_channel_id),
             )
         except Exception:  # noqa: BLE001
             channel = None
-        lobby_message = await _fetch_message(channel, live.lobby_message_id)
+        try:
+            lobby_message = await _fetch_message(channel, live.lobby_message_id)
+        except TransientResumeError as exc:
+            # The lobby card is cosmetic; don't hold the match back for it.
+            log.warning("Resuming match %s without its lobby card: %s", live.id, exc)
+            lobby_message = None
         if lobby_message is not None:
             lobby_surface = ViewSurface(
                 bot.lobby.compiler, prefix=P.LOBBY_JOIN, resource_id=thread.id

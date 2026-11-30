@@ -344,6 +344,7 @@ class BotHarness:
         _clear_process_caches()
         _assert_plugin_deps_fake_installed(sync_plugin_deps)
         cls._patch_lifecycle_clock(monkeypatch, tick_seconds)
+        cls._patch_resume_retry(monkeypatch)
 
         config_dir = tmp_path / "config"
         plugins_dir = tmp_path / "plugins"
@@ -456,6 +457,16 @@ class BotHarness:
         tick = float(tick_seconds)
         monkeypatch.setattr(lifecycle_mod, "_TICK_SECONDS", tick)
         monkeypatch.setattr(lifecycle_mod, "_MIN_WARNING_SECONDS", 2.0 * tick)
+
+    @staticmethod
+    def _patch_resume_retry(monkeypatch: Any) -> None:
+        import strife.session.resume as resume_mod
+
+        monkeypatch.setattr(resume_mod, "_RETRY_INITIAL_SECONDS", 0.02)
+        monkeypatch.setattr(resume_mod, "_RETRY_MAX_SECONDS", 0.05)
+        monkeypatch.setattr(resume_mod, "_BOOT_PASS_BUDGET_SECONDS", 6.0)
+        monkeypatch.setattr(resume_mod, "_BACKGROUND_RETRY_INITIAL_SECONDS", 0.1)
+        monkeypatch.setattr(resume_mod, "_BACKGROUND_RETRY_MAX_SECONDS", 0.4)
 
     @classmethod
     def _bind_custom_id_decoder(cls, bot: StrifeBot) -> None:

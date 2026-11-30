@@ -551,6 +551,10 @@ class FakeUser:
         }
         if channel.parent_id is not None:
             channel_payload["parent_id"] = str(channel.parent_id)
+        if channel.type in (10, 11, 12):
+            # Discord sends the whole thread; discord.py needs it when the
+            # thread isn't cached (e.g. archived and not yet fetched).
+            channel_payload = channel.payload(fake)
         payload: dict[str, Any] = {
             "id": str(ix.id),
             "application_id": str(fake.application_id),

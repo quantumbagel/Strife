@@ -14,6 +14,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     assert_released,
     click_tile,
+    occupancy,
     start_match,
     wait_resumed,
     wait_source,
@@ -22,6 +23,7 @@ from tests.harness.planting import insert_move
 from tests.harness.render import (
     all_public_text,
     buttons,
+    find_lobby,
     find_message,
     selects,
     text,
@@ -354,7 +356,28 @@ async def test_resume_missing_messages_header_send_500_still_plays(
     assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
 
 
-async def test_resume_message_fetch_500_recreates_board(harness: BotHarness) -> None:
+def _boards_in(harness: BotHarness, thread_id: int) -> list[int]:
+    return [
+        int(m["id"])
+        for m in harness.thread_messages(thread_id)
+        if any((b.source or "").startswith("tile_") for b in buttons(m))
+    ]
+
+
+async def _wait_board_clickable(harness: BotHarness, thread_id: int) -> None:
+    await harness.wait_for(
+        lambda: any(
+            (b.source or "").startswith("tile_") and not b.disabled
+            for m in harness.thread_messages(thread_id)
+            for b in buttons(m)
+        ),
+        message="board never became clickable after resume",
+    )
+
+
+async def test_resume_message_fetch_500_keeps_board_403_recreates(
+    harness: BotHarness,
+) -> None:
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
@@ -363,29 +386,238 @@ async def test_resume_message_fetch_500_recreates_board(harness: BotHarness) -> 
     match_id = int(row["id"])
     old_board = int(row["board_message_id"] or 0)
 
-    async def _fail_fetches(_url, _config, _plugins) -> None:
+    async def _fail_fetch_500(_url, _config, _plugins) -> None:
         harness.discord.fail_next(
             "GET", "/channels/{channel_id}/messages/{message_id}", status=500
         )
+
+    # A 5xx says nothing about the board: retry and keep it, don't post another.
+    await harness.restart(before_boot=_fail_fetch_500)
+    await wait_resumed(harness, thread.id)
+    await _wait_board_clickable(harness, thread.id)
+    assert _boards_in(harness, thread.id) == [old_board]
+    board = tictactoe_board(harness, thread.id)
+    assert int(board["id"]) == old_board
+    await click_tile(harness.alice, board, 0, 0)
+    assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
+
+    async def _fail_fetch_403(_url, _config, _plugins) -> None:
         harness.discord.fail_next(
             "GET", "/channels/{channel_id}/messages/{message_id}", status=403
         )
 
-    await harness.restart(before_boot=_fail_fetches)
+    # A 403 is definite: the board can't be read, so a fresh one is posted.
+    await harness.restart(before_boot=_fail_fetch_403)
     await harness.wait_for(
-        lambda: any(
-            (b.source or "").startswith("tile_") and not b.disabled
-            for m in harness.thread_messages(thread.id)
-            for b in buttons(m)
-        ),
-        message="board never appeared after message fetch faults",
+        lambda: len(_boards_in(harness, thread.id)) == 2,
+        message="board was not recreated after a 403 fetch",
     )
+    await _wait_board_clickable(harness, thread.id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
     board = tictactoe_board(harness, thread.id)
     assert int(board["id"]) != old_board
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
+
+
+_THREAD_FETCH = ("GET", "/channels/{channel_id}")
+
+
+async def _start_ttt_with_a_move(harness: BotHarness) -> tuple[Any, int, int]:
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    board = tictactoe_board(harness, thread.id)
     await click_tile(harness.alice, board, 0, 0)
-    assert any(m["source"] == "tile_00" for m in await harness.moves(match_id))
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    return thread, int(row["id"]), int(row["board_message_id"] or 0)
+
+
+async def _assert_still_live(
+    harness: BotHarness, match_id: int, thread_id: int
+) -> None:
+    row = await harness.match_row(match_id=match_id)
+    assert row is not None and row["status"] == "live", row and row["status"]
+    blob = all_public_text(harness, thread_id)
+    assert not harness.shows(blob, "match.interrupted"), blob
+
+
+async def _click_shows(user, board: dict[str, Any], source: str, key: str) -> bool:
+    result = await user.click(board, source=source)
+    blob = "\n".join([result.text(), *(text(p) for p in user.ephemerals() if p)])
+    return user.harness.shows(blob, key)
+
+
+async def test_resume_transient_thread_fetch_is_retried(harness: BotHarness) -> None:
+    thread, match_id, board_id = await _start_ttt_with_a_move(harness)
+
+    async def _flaky(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_next(*_THREAD_FETCH, status=503)
+        harness.discord.fail_next(*_THREAD_FETCH, status=429)
+
+    await harness.restart(before_boot=_flaky)
+    await wait_resumed(harness, thread.id)
+    await _assert_still_live(harness, match_id, thread.id)
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
+
+
+async def test_resume_outage_past_boot_defers_then_resumes(
+    harness: BotHarness,
+) -> None:
+    thread, match_id, board_id = await _start_ttt_with_a_move(harness)
+
+    async def _down(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_until_cleared(
+            *_THREAD_FETCH, status=502, channel_id=thread.id
+        )
+
+    # restart() waits for lobbies to open, so returning at all means the
+    # stuck match did not hold them closed.
+    await harness.restart(before_boot=_down)
+    assert harness.discord.sticky_fault_hits[_THREAD_FETCH] >= 3
+    await _assert_still_live(harness, match_id, thread.id)
+
+    await harness.carol.slash(
+        "play", game="tictactoe", channel=harness.games_channel_id
+    )
+    find_lobby(harness, source="join")
+
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    assert await _click_shows(harness.bob, board, "tile_10", "errors.match_resuming")
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    assert not tile_button(board, 1, 0).disabled, "waiting board was disabled"
+
+    hits = harness.discord.sticky_fault_hits[_THREAD_FETCH]
+    await harness.wait_for(
+        lambda: harness.discord.sticky_fault_hits[_THREAD_FETCH] > hits,
+        message="deferred match was not retried in the background",
+    )
+    await _assert_still_live(harness, match_id, thread.id)
+
+    harness.discord.clear_fault(*_THREAD_FETCH)
+    await wait_resumed(harness, thread.id)
+    await _assert_still_live(harness, match_id, thread.id)
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
+
+
+async def test_resume_late_with_player_in_another_lobby(harness: BotHarness) -> None:
+    thread, match_id, board_id = await _start_ttt_with_a_move(harness)
+
+    async def _down(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_until_cleared(
+            *_THREAD_FETCH, status=500, channel_id=thread.id
+        )
+
+    await harness.restart(before_boot=_down)
+    await _assert_still_live(harness, match_id, thread.id)
+    # Bob isn't held by the waiting match, so he can queue elsewhere.
+    await harness.bob.slash("play", game="tictactoe", channel=harness.games_channel_id)
+    lobby = find_lobby(harness, source="join")
+    lobby_loc = occupancy(harness, harness.bob.id)
+    assert lobby_loc is not None and lobby_loc.kind == "lobby"
+
+    harness.discord.clear_fault(*_THREAD_FETCH)
+    await wait_resumed(harness, thread.id)
+    await _assert_still_live(harness, match_id, thread.id)
+    # The late resume holds Alice but doesn't pull Bob out of his lobby.
+    alice_loc = occupancy(harness, harness.alice.id)
+    assert alice_loc is not None and alice_loc.thread_id == thread.id
+    bob_loc = occupancy(harness, harness.bob.id)
+    assert bob_loc is not None and bob_loc.kind == "lobby", bob_loc
+    assert bob_loc.thread_id == lobby_loc.thread_id
+    assert find_lobby(harness, source="join")["id"] == lobby["id"]
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
+
+
+async def test_resume_thread_deleted_while_deferred_abandons(
+    harness: BotHarness,
+) -> None:
+    thread, match_id, _board_id = await _start_ttt_with_a_move(harness)
+
+    async def _down(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_until_cleared(
+            *_THREAD_FETCH, status=500, channel_id=thread.id
+        )
+
+    await harness.restart(before_boot=_down)
+    await _assert_still_live(harness, match_id, thread.id)
+    harness.discord.user_delete_channel(thread.id)
+    harness.discord.clear_fault(*_THREAD_FETCH)
+    abandoned = await _wait_abandoned(harness, match_id)
+    assert abandoned["status"] == "abandoned"
+    await assert_released(harness, harness.alice, harness.bob)
+    await harness.alice.slash(
+        "play", game="tictactoe", channel=harness.games_channel_id
+    )
+    find_lobby(harness, source="join")
+
+
+async def test_resume_db_failure_loading_moves_does_not_abandon(
+    harness: BotHarness,
+) -> None:
+    thread, match_id, board_id = await _start_ttt_with_a_move(harness)
+    lock = harness.db.transaction()
+
+    async def _lock_moves(_url, _config, _plugins) -> None:
+        # Resume-after-crash fixture: hold the moves table so the bot's
+        # resume query blocks until the test kills its connection.
+        await lock.start()
+        await harness.db.execute("LOCK TABLE moves IN ACCESS EXCLUSIVE MODE")
+
+    async def _waiting() -> bool:
+        # pg_stat_activity is a per-transaction snapshot; the lock holds one open.
+        await harness.db.execute("SELECT pg_stat_clear_snapshot()")
+        return await _bot_waiting_on_lock(harness)
+
+    try:
+        # Returns once the boot-pass budget runs out: a stuck match must not
+        # keep lobbies closed.
+        await harness.restart(before_boot=_lock_moves)
+        await harness.wait_for(
+            _waiting,
+            message="bot never queried moves for resume",
+        )
+        await _assert_still_live(harness, match_id, thread.id)
+        board = harness.discord.get_message(board_id)
+        assert board is not None
+        assert await _click_shows(
+            harness.bob, board, "tile_10", "errors.match_resuming"
+        )
+
+        killed = await harness.terminate_bot_backends()
+        assert killed >= 1
+        await harness.wait_for(
+            _waiting,
+            message="bot did not retry loading moves after the connection drop",
+        )
+        await _assert_still_live(harness, match_id, thread.id)
+    finally:
+        with suppress(Exception):
+            await lock.rollback()
+
+    await wait_resumed(harness, thread.id)
+    await _assert_still_live(harness, match_id, thread.id)
+    board = harness.discord.get_message(board_id)
+    assert board is not None
+    await click_tile(harness.bob, board, 1, 0)
+    assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
 async def test_resume_version_mismatch_abandons(harness: BotHarness) -> None:
