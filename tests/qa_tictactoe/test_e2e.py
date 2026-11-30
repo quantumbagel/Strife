@@ -550,23 +550,30 @@ async def test_player_count_rejects_one_and_three(harness: BotHarness) -> None:
 
 
 async def test_member_leave_does_not_crash_the_match(harness: BotHarness) -> None:
+    """Leaving the guild forfeits the live seat (commit b9fe0c2).
+
+    Same rule as tests/e2e/test_match_lifecycle.py::test_leaving_the_guild_forfeits_the_live_seat.
+    The match ends cleanly for the player who stayed, and the old board refuses clicks.
+    """
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     harness.discord.member_leave(harness.guild_id, harness.bob.id)
-    board = await click_tile(
-        harness.alice,
-        find_board(harness, thread.id, source_prefix="tile_", count=9),
-        0,
-        0,
-    )
     row = await harness.match_row(thread_id=thread.id)
-    assert row is not None and row["status"] == "live"
-    assert [t["source"] for t in await _tile_moves(harness, int(row["id"]))] == [
-        "tile_00"
-    ]
+    assert row is not None
+    finished = await harness.wait_status(int(row["id"]), "abandoned")
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.bob.id] == "loss", results
+    assert results[harness.alice.id] == "win", results
+    await _wait_free(harness)
+    stale = await harness.alice.click(board, source="tile_00", allow_disabled=True)
+    assert harness.t("common.game_ended") in stale.text()
+    assert await _tile_moves(harness, int(finished["id"])) == []
+    board = find_board(harness, thread.id, source_prefix="tile_", count=9)
+    assert all(b.disabled for b in _tile_buttons(board))
     blob = text(board)
-    assert "to act" in blob
+    assert "to act" not in blob
     assert harness.bob.mention in blob or harness.bob.name in blob
 
 
@@ -782,8 +789,13 @@ async def test_forfeit_during_bot_search_does_not_paint_unlogged_marks(
     await asyncio.wait_for(started.wait(), timeout=15)
     session = harness.bot.sessions.get_game(thread.id)
     assert session is not None
+    # The search is mid-flight with a trial mark placed. Since commit 7f8d677
+    # that mark lives on a private copy, so the live board holds only Alice's
+    # logged mark.
+    search = getattr(session.game, "_search_board", None)
+    assert search is not None and sum(cell is not None for cell in search) >= 2, search
     dirty = list(session.game.board)
-    assert sum(cell is not None for cell in dirty) >= 2, dirty
+    assert sum(cell is not None for cell in dirty) == 1, dirty
     began = time.monotonic()
     await forfeit(harness.alice, thread.id)
     elapsed = time.monotonic() - began
