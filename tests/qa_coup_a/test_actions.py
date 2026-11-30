@@ -433,7 +433,11 @@ async def test_coup_cannot_target_self_or_a_dead_seat_and_does_not_spend() -> No
     assert_table(game)
 
 
-async def test_lowest_human_challenge_beats_a_lower_bot() -> None:
+async def test_lowest_seat_challenge_beats_a_human_even_from_a_bot() -> None:
+    """Commit 654a23c: the lowest seat wins a challenge tie, bot or not.
+
+    Same rule as tests/e2e/test_coup_rules.py::test_lowest_seat_wins_a_challenge_tie_against_a_bot.
+    """
     game = make_game(3, seed=21)
     game.players[0].is_bot = True
     game.players[0].bot_difficulty = "hard"
@@ -449,12 +453,15 @@ async def test_lowest_human_challenge_beats_a_lower_bot() -> None:
             (2, "submit_action", {"action": "tax"}),
             (0, "challenge", {}),
             (1, "challenge", {}),
-            (1, "lose_influence_select", {"value": "0"}),
+            (0, "lose_influence_select", {"value": "0"}),
         ],
     )
     loser = next(p for p in ctx.prompts if p["phase"] == "lose_influence")
-    # Seat 0 is the lower seat and also challenged, but the human at seat 1 is chosen.
-    assert loser["seat"] == 1
+    # The human at seat 1 also challenged, but the bot at seat 0 is the lower seat.
+    assert loser["seat"] == 0
+    assert game.revealed[0] == ["captain"]
+    assert game.revealed[1] == []
+    assert sorted(game.hands[1]) == ["ambassador", "contessa"]
     assert_table(game)
 
 
@@ -534,6 +541,9 @@ async def test_claimant_who_leaves_during_a_challenge_is_called_a_liar() -> None
             (0, "forfeit", {"removed": True}),
             (1, "challenge", {}),
             (2, "pass", {}),
+            # The challenger holds two cards, so they choose which one to lose
+            # (tests/e2e/test_coup_rules.py::test_truthful_claim_stands_if_the_claimant_forfeits).
+            (1, "lose_influence_select", {"value": "0"}),
         ],
     )
     # Leaving reveals the Duke, so the claim is proved. The challenger loses
@@ -541,6 +551,7 @@ async def test_claimant_who_leaves_during_a_challenge_is_called_a_liar() -> None
     assert "duke" in game.revealed[0]
     assert "lied" not in _history(game), _history(game)
     assert len(game.hands[1]) == 1
+    assert game.revealed[1] == ["assassin"]
     assert_table(game)
     assert ctx.prompts
 
