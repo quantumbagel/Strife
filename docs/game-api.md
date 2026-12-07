@@ -17,7 +17,7 @@ Talk to the host through `GameContext`: input, board updates, DMs, `record_event
 
 `ctx.paused_seconds(start, end)` returns how many seconds of `[start, end]` the host had the match's clocks paused (gateway outages). It counts only `outage` rows logged before the move `request_input(s)` last returned, so live play, catch-up after a restart and replay agree. Compare it with `Move.created_at`; naive datetimes are UTC. Games that time turns from `created_at` subtract it so players are not charged for an outage.
 
-`GameOutcome.results` is `dict[int, Result]` (`WIN` / `LOSS` / `DRAW`). `Result` is a `StrEnum`, so string comparisons still work.
+`GameOutcome.results` is `dict[int, Result]` (`WIN` / `LOSS` / `DRAW`). `Result` is a `StrEnum`, so string comparisons still work. When a bot took over a seat (AFK), the host stores that seat as the human's `LOSS` whatever the game reports, even if the match completes, in `player_results`, stats and the results card ("Loss (AFK, a bot finished)"). Other seats keep the result the game reports. Games report the seat's real result and need not special-case it.
 
 `player.mention` / `str(player)` is the display name (bots append ` (difficulty)`). The Discord host installs mention markup at startup.
 
@@ -29,10 +29,10 @@ Talk to the host through `GameContext`: input, board updates, DMs, `record_event
 
 ## Randomness
 
-| RNG | Use |
-|-----|-----|
-| `self.rng` | Rules: shuffles, dice, setup, tie-breaks. Seeded from the match seed |
-| `self.bot_rng` | Bot decision heuristics only (not seeded) |
+| RNG            | Use                                                                  |
+| -------------- | -------------------------------------------------------------------- |
+| `self.rng`     | Rules: shuffles, dice, setup, tie-breaks. Seeded from the match seed |
+| `self.bot_rng` | Bot decision heuristics only (not seeded)                            |
 
 The host never consumes `self.rng` for bot scheduling; `until="any"` bot picks use a separate host RNG.
 
@@ -42,10 +42,10 @@ All rules randomness must come from `self.rng`. `play()` must not read wall-cloc
 
 This host is **platform 3.3.0**.
 
-| Field | Meaning |
-|-------|---------|
-| `version` | This plugin’s semver (Tic-Tac-Toe 1.0.0 vs Coup 1.0.0 are unrelated) |
-| `platform_version` | The game API this plugin was written for |
+| Field              | Meaning                                                              |
+| ------------------ | -------------------------------------------------------------------- |
+| `version`          | This plugin’s semver (Tic-Tac-Toe 1.0.0 vs Coup 1.0.0 are unrelated) |
+| `platform_version` | The game API this plugin was written for                             |
 
 `parse_version(value)` reads `major.minor.patch` (minor/patch optional). `platform_satisfies(required, host=PLATFORM_VERSION)` is true when majors match and the host is ≥ the target. A 3.0.0 game runs on 3.1.0 through 3.3.0; a 3.3.0 game does not run on 3.2.0; a 4.0.0 game does not run on 3.x.
 
@@ -53,27 +53,27 @@ This host is **platform 3.3.0**.
 
 ## Required methods
 
-| Method | When | Does |
-|--------|------|------|
-| `play(ctx)` | Always | Game loop; return `GameOutcome` (`results: dict[int, Result]`) when finished |
-| `bot_move(request)` | `metadata.bots` | Pick a move for a bot (`BotRequest`: `seat`, `difficulty`, `sources`, `description`, `form`, `form_fields`) |
-| `remove_player(seat)` | Inferred when you override this method | Engine calls this **once** per mid-match removal. Do not call it from `play()` |
+| Method                | When                                   | Does                                                                                                        |
+| --------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `play(ctx)`           | Always                                 | Game loop; return `GameOutcome` (`results: dict[int, Result]`) when finished                                |
+| `bot_move(request)`   | `metadata.bots`                        | Pick a move for a bot (`BotRequest`: `seat`, `difficulty`, `sources`, `description`, `form`, `form_fields`) |
+| `remove_player(seat)` | Inferred when you override this method | Engine calls this **once** per mid-match removal. Do not call it from `play()`                              |
 
 Missing a required method **skips the game** (error log). The registry also skips a class that does not implement `play()`.
 
 ## Optional hooks
 
-| Method | Does |
-|--------|------|
-| `render_replay(ctx, live_view)` | Replay frame for the current state. Default: last board `play()` showed. Hidden-info games override to reveal secrets. Return `None` to skip a frame |
-| `replay_label()` | Optional per-frame label in the replay UI |
-| `final_view(ctx, outcome)` | End-state UI |
-| `handle_query(seat, source, ctx)` | Peek / extra UI. Return `True` if handled |
-| `forfeit_end_outcome(forfeiter_seat, reason)` | Results when the host ends the match on a forfeit |
-| `on_timeout(move)` | `TurnBasedGame`: called by `take_turn` on `Interrupt.TIMEOUT` instead of `apply_move`. Default: `advance()` |
-| `on_forfeit(move)` | `TurnBasedGame`: called by `take_turn` on `Interrupt.FORFEIT`. Default: `advance()` if the forfeiter is `current` |
-| `is_active(seat)` | `TurnBasedGame`: whether `seat` still takes turns. Default: `seat` in `active_seats()` |
-| `advance()` | `TurnBasedGame`: move `current` to the next active seat in seat order |
+| Method                                        | Does                                                                                                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `render_replay(ctx, live_view)`               | Replay frame for the current state. Default: last board `play()` showed. Hidden-info games override to reveal secrets. Return `None` to skip a frame |
+| `replay_label()`                              | Optional per-frame label in the replay UI                                                                                                            |
+| `final_view(ctx, outcome)`                    | End-state UI                                                                                                                                         |
+| `handle_query(seat, source, ctx)`             | Peek / extra UI. Return `True` if handled                                                                                                            |
+| `forfeit_end_outcome(forfeiter_seat, reason)` | Results when the host ends the match on a forfeit                                                                                                    |
+| `on_timeout(move)`                            | `TurnBasedGame`: called by `take_turn` on `Interrupt.TIMEOUT` instead of `apply_move`. Default: `advance()`                                          |
+| `on_forfeit(move)`                            | `TurnBasedGame`: called by `take_turn` on `Interrupt.FORFEIT`. Default: `advance()` if the forfeiter is `current`                                    |
+| `is_active(seat)`                             | `TurnBasedGame`: whether `seat` still takes turns. Default: `seat` in `active_seats()`                                                               |
+| `advance()`                                   | `TurnBasedGame`: move `current` to the next active seat in seat order                                                                                |
 
 `TurnBasedGame.take_turn(ctx, sources=None, *, lead=None, prefix_emoji=None, description=None, timeout_seconds=None, timeout_consequence=None)` renders, waits for `self.current`, and `apply_move`s a game move.
 
@@ -89,13 +89,13 @@ Matches persisted before log format 3 / platform 3.0 cannot be replayed.
 
 ## Moves vs queries vs links
 
-| Kind | How | In the log? | Replay? |
-|------|-----|-------------|---------|
-| Solo move | `request_input(..., sources={...})` | Yes (`game`) | Yes |
-| Group input | `request_inputs(...)` then one `record_event` | One event per input + one event row | Yes |
-| Form select | `Select(..., form=True)` | No (value rides on the next move) | No |
-| Query | `Button(..., query=True)` + `handle_query` | No | No |
-| Link | `Button(style=ButtonStyle.LINK, url=...)` | No | No |
+| Kind        | How                                           | In the log?                         | Replay? |
+| ----------- | --------------------------------------------- | ----------------------------------- | ------- |
+| Solo move   | `request_input(..., sources={...})`           | Yes (`game`)                        | Yes     |
+| Group input | `request_inputs(...)` then one `record_event` | One event per input + one event row | Yes     |
+| Form select | `Select(..., form=True)`                      | No (value rides on the next move)   | No      |
+| Query       | `Button(..., query=True)` + `handle_query`    | No                                  | No      |
+| Link        | `Button(style=ButtonStyle.LINK, url=...)`     | No                                  | No      |
 
 `query=True` is enough — not a move even if listed in `sources`. Hide live rows in replay with `add_controls(container, ctx, row)`.
 
@@ -120,10 +120,10 @@ Button(label="Rules", style=ButtonStyle.LINK, url="https://example.com/rules")
 
 ## Move log
 
-| Kind | Who writes it | Examples | Replay |
-|------|---------------|----------|--------|
-| `game` | Every `request_input` / `request_inputs` answer, plus `record_event` | tile click, `day_outcome` | Consumed in order by replay |
-| `system` | Host | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`, `outage` | Metadata, banners, early end |
+| Kind     | Who writes it                                                        | Examples                                                                     | Replay                       |
+| -------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------- |
+| `game`   | Every `request_input` / `request_inputs` answer, plus `record_event` | tile click, `day_outcome`                                                    | Consumed in order by replay  |
+| `system` | Host                                                                 | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`, `outage` | Metadata, banners, early end |
 
 Seat events (system `bot_takeover`, and system `forfeit` with `args.removed`) are applied by the engine at the position of their log row — when `play()` next calls `request_input` / `request_inputs` / `record_event`, or before the move that follows them is returned. The game owns its own `Player` copies (`role_key`, `is_bot`); the session keeps a separate list. A non-removed `forfeit` can be a pending seat’s answer (it ends the match). `timeout_strike` is a host system row (count only; it does not call `remove_player`).
 
@@ -131,13 +131,13 @@ Games only emit **`game`** via `record_event`. `record_event` rejects the six sy
 
 Every player input is logged exactly once by the host when accepted. `record_event` rows are checkpoints your `play()` must emit identically on replay (`source` + `args`). `total_turns` counts **game** rows with `actor_seat is not None` (player inputs only).
 
-| Pattern | Recording |
-|---------|-----------|
-| Solo `request_input` | Auto, `game` |
-| Group `request_inputs` | One `game` row per seat answer, then your `record_event` |
-| Phase change | `record_event("day_outcome", {...})` |
-| Peek | Not recorded |
-| Forfeit / timeout / cancel / strike | Host → `system` |
+| Pattern                             | Recording                                                |
+| ----------------------------------- | -------------------------------------------------------- |
+| Solo `request_input`                | Auto, `game`                                             |
+| Group `request_inputs`              | One `game` row per seat answer, then your `record_event` |
+| Phase change                        | `record_event("day_outcome", {...})`                     |
+| Peek                                | Not recorded                                             |
+| Forfeit / timeout / cancel / strike | Host → `system`                                          |
 
 Don’t `record_event` the same click that `request_input` already logged. For votes, log each ballot via `request_inputs`, then one combined `record_event`.
 
@@ -149,11 +149,11 @@ Stable names and keys so replay can validate them. Ignore sources that were neve
 
 ## Args
 
-| Component | `Move.args` |
-|-----------|-------------|
-| Button | `{}` |
-| Single select | `{"value": "choice_id"}` |
-| Multi select | `{"values": ["a", "b"]}` |
+| Component                 | `Move.args`                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| Button                    | `{}`                                                                                           |
+| Single select             | `{"value": "choice_id"}`                                                                       |
+| Multi select              | `{"values": ["a", "b"]}`                                                                       |
 | Form select (`form=True`) | Not a move. Next move gets `args[select.source]`: `str` if `max_values == 1`, else `list[str]` |
 
 `select_value(move, *keys)` reads a select/button argument: each `key`, then `value`, then `values[0]`.
@@ -170,14 +170,14 @@ Invalid submit (missing target, etc.): set a notice and `request_input` again. W
 
 ## BotRequest
 
-| Field | Meaning |
-|-------|---------|
-| `seat` | Seat to move |
-| `difficulty` | Declared bot difficulty |
-| `sources` | Resolved allowed move sources (`frozenset`, possibly empty). Never “any” |
-| `description` | Text from `request_input(s)` |
-| `form` | Field source → legal choice values (empty if the view has no form selects) |
-| `form_fields` | Field source → `FormSpec` (cardinality and default) |
+| Field         | Meaning                                                                    |
+| ------------- | -------------------------------------------------------------------------- |
+| `seat`        | Seat to move                                                               |
+| `difficulty`  | Declared bot difficulty                                                    |
+| `sources`     | Resolved allowed move sources (`frozenset`, possibly empty). Never “any”   |
+| `description` | Text from `request_input(s)`                                               |
+| `form`        | Field source → legal choice values (empty if the view has no form selects) |
+| `form_fields` | Field source → `FormSpec` (cardinality and default)                        |
 
 Bots must return `kind` GAME moves and never host/system sources. `validate_bot_move` rejects a form-field arg whose value is not in `form[source]`. `apply_bot_form` merges defaults first. A crash or invalid move is a system timeout for that turn, not a match end. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
 
@@ -233,20 +233,20 @@ The returned dict is in the order the answers were accepted (log order), live, a
 
 Exported from `strife.engine`:
 
-| Type / helper | Fields / values |
-|---------------|-----------------|
-| `TimeoutConsequence` | `ABANDON`, `SKIP`, `AUTO_PASS`, `GAME_ENDS`, `STRIKE` |
-| `ParamType` | `STRING`, `INT`, `CHOICE` |
-| `OptionType` | `BOOL`, `INT`, `CHOICE` |
-| `PlayerOrder` | `RANDOM`, `JOINED`, `CREATOR_FIRST`, `REVERSED` |
-| `PlayerCount` | `fixed`, `allowed`, `minimum`, `maximum` |
-| `SlashMove` | `name`, `description`, `params` |
-| `MoveParam` | `name`, `type`, `description`, `required`, `choices`, `autocomplete` (`async def autocomplete(current: str) -> list[str]`), `reload_state` |
-| `FormSpec` | `choices`, `multi`, `min_values`, `max_values`, `default` |
-| `ReplayFrame` | `index`, `turn_label`, `actor_seat`, `view`, `takeover_info`, `timestamp` |
-| `select_value(move, *keys)` | First matching arg, else `value`, else `values[0]` |
-| `freeze_view(view)` | Deep-copy and disable controls |
-| `parse_version` / `platform_satisfies` | Version parse and host compatibility |
+| Type / helper                          | Fields / values                                                                                                                            |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TimeoutConsequence`                   | `ABANDON`, `SKIP`, `AUTO_PASS`, `GAME_ENDS`, `STRIKE`                                                                                      |
+| `ParamType`                            | `STRING`, `INT`, `CHOICE`                                                                                                                  |
+| `OptionType`                           | `BOOL`, `INT`, `CHOICE`                                                                                                                    |
+| `PlayerOrder`                          | `RANDOM`, `JOINED`, `CREATOR_FIRST`, `REVERSED`                                                                                            |
+| `PlayerCount`                          | `fixed`, `allowed`, `minimum`, `maximum`                                                                                                   |
+| `SlashMove`                            | `name`, `description`, `params`                                                                                                            |
+| `MoveParam`                            | `name`, `type`, `description`, `required`, `choices`, `autocomplete` (`async def autocomplete(current: str) -> list[str]`), `reload_state` |
+| `FormSpec`                             | `choices`, `multi`, `min_values`, `max_values`, `default`                                                                                  |
+| `ReplayFrame`                          | `index`, `turn_label`, `actor_seat`, `view`, `takeover_info`, `timestamp`                                                                  |
+| `select_value(move, *keys)`            | First matching arg, else `value`, else `values[0]`                                                                                         |
+| `freeze_view(view)`                    | Deep-copy and disable controls                                                                                                             |
+| `parse_version` / `platform_satisfies` | Version parse and host compatibility                                                                                                       |
 
 ## Also
 

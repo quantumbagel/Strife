@@ -164,7 +164,8 @@ async def test_resume_and_replay_when_creator_is_seat_one(harness: BotHarness) -
     assert seated, "creator was never shuffled into seat 1"
 
 
-async def test_afk_takeover_board_matches_stored_results(boot) -> None:
+async def test_afk_takeover_stores_a_loss_for_the_afk_player(boot) -> None:
+    """The board shows what the bot played; card, results and stats say alice lost."""
     harness = await boot(
         games={
             "tictactoe": {
@@ -192,11 +193,26 @@ async def test_afk_takeover_board_matches_stored_results(boot) -> None:
     )
     await _finish_as_bob(harness, thread.id)
     finished = await harness.wait_status(match_id, "completed", "abandoned")
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, harness.games_channel_id),
+            "match.result_taken_over",
+        ),
+        message="results card never showed the AFK loss",
+    )
     results = await harness.player_results(match_id)
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     blob = text(board)
     cells = _grid(board)
     line = _winner_mark(cells)
+    assert "x" in cells, cells  # alice moves first; the bot played her X
+    if "won" in blob.lower():
+        assert line is not None, f"board claims a win with no line: {blob!r} {cells}"
+    assert results[harness.alice.id] == "loss", results
+    if finished["status"] == "completed":
+        # Bob keeps the result the game reports for his seat.
+        expected_bob = {"o": "win", "x": "loss", None: "draw"}[line]
+        assert results[harness.bob.id] == expected_bob, (results, cells)
     stats = {
         int(item["user_id"]): item
         for item in await harness.db.fetch(
@@ -204,37 +220,11 @@ async def test_afk_takeover_board_matches_stored_results(boot) -> None:
             "WHERE game_key = 'tictactoe'"
         )
     }
-    outcome = finished["outcome"]
-    description = ""
-    if isinstance(outcome, dict):
-        description = str(outcome.get("description") or "")
-    problems = []
-    if "won" in blob.lower() and line is None:
-        problems.append(f"board claims a win with no line: {blob!r} cells={cells}")
-    if harness.alice.mention in blob and "won" in blob.lower():
-        if results.get(harness.alice.id) != "win":
-            problems.append(
-                f"board says alice won but stored {results} description={description!r}"
-            )
-    if "draw" in blob.lower() and results.get(harness.alice.id) == "loss":
-        problems.append(f"board is a draw but alice stored as loss: {results}")
-    card = all_public_text(harness, harness.games_channel_id)
-    alice_stats = stats.get(harness.alice.id)
-    bob_stats = stats.get(harness.bob.id)
-    if alice_stats and bob_stats:
-        wins = int(alice_stats["wins"]) + int(bob_stats["wins"])
-        losses = int(alice_stats["losses"]) + int(bob_stats["losses"])
-        if wins != losses and int(alice_stats["draws"]) == int(bob_stats["draws"]):
-            problems.append(
-                f"status={finished['status']} board={blob!r} cells={cells} "
-                f"description={description!r} results={results} "
-                f"wins={wins} losses={losses} "
-                f"alice={dict(alice_stats)} bob={dict(bob_stats)} "
-                f"card={card[:500]!r}"
-            )
-    if "Loss (AFK" in card and "won" in blob.lower() and harness.alice.mention in blob:
-        problems.append(f"results card contradicts the board\nboard={blob!r}\ncard={card!r}")
-    assert not problems, problems
+    for user_id, result in results.items():
+        row = stats[user_id]
+        counts = (int(row["wins"]), int(row["losses"]), int(row["draws"]))
+        expected = {"win": (1, 0, 0), "loss": (0, 1, 0), "draw": (0, 0, 1)}[result]
+        assert counts == expected, (user_id, result, dict(row), cells)
 
 
 async def _at_least_one_tile(harness: BotHarness, match_id: int) -> bool:
@@ -266,9 +256,7 @@ async def test_both_players_timing_out_does_not_invent_a_win(boot) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
-    finished = await harness.wait_status(
-        match_id, "completed", "abandoned", timeout=25
-    )
+    finished = await harness.wait_status(match_id, "completed", "abandoned", timeout=25)
     results = await harness.player_results(match_id)
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     blob = text(board)
@@ -281,7 +269,10 @@ async def test_both_players_timing_out_does_not_invent_a_win(boot) -> None:
         problems.append(
             f"status={finished['status']} results={results} board={blob!r} cells={cells}"
         )
-    if results.get(harness.alice.id) == "loss" and results.get(harness.bob.id) == "loss":
+    if (
+        results.get(harness.alice.id) == "loss"
+        and results.get(harness.bob.id) == "loss"
+    ):
         if "won" in blob.lower():
             problems.append(
                 f"both stored as losses while the board says won: {blob!r} {results}"
