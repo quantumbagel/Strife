@@ -247,6 +247,9 @@ class LiveMatchResumer:
         self._bot = bot
         self._slots = asyncio.Semaphore(max(1, _RESUME_CONCURRENCY))
         self._pending_threads: set[int] = set()
+        # Humans seated in each pending match, so user-scoped commands can
+        # tell "waiting to resume" from "not in a game".
+        self._pending_users: dict[int, frozenset[int]] = {}
         self._listing = False
         self._unsettled = 0
         self._settled = asyncio.Event()
@@ -254,6 +257,16 @@ class LiveMatchResumer:
     def is_pending(self, thread_id: int) -> bool:
         """True while a match on *thread_id* may still resume (or live rows are unknown)."""
         return self._listing or thread_id in self._pending_threads
+
+    def pending_thread_for_user(self, user_id: int) -> int | None:
+        """The thread of a pending match *user_id* is seated in, if any.
+
+        Unknown while live matches can't be listed yet: answers None then.
+        """
+        for thread_id, users in self._pending_users.items():
+            if user_id in users:
+                return thread_id
+        return None
 
     def _spawn(self, coro) -> None:
         self._bot._background_tasks.append(asyncio.create_task(coro))
@@ -321,6 +334,9 @@ class LiveMatchResumer:
         for live in live_rows:
             if live.thread_id is not None:
                 self._pending_threads.add(live.thread_id)
+                self._pending_users[live.thread_id] = frozenset(
+                    p.user_id for p in live.players if p.user_id is not None
+                )
             self._unsettled += 1
             self._spawn(self._drive(live))
 
@@ -378,6 +394,7 @@ class LiveMatchResumer:
         finally:
             if thread_id is not None:
                 self._pending_threads.discard(thread_id)
+                self._pending_users.pop(thread_id, None)
             if not settled:
                 self._settle_one()
 

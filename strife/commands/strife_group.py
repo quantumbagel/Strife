@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import discord
 from discord import app_commands
 
@@ -41,6 +43,7 @@ def register_strife_group(
     about: AboutService,
     server_settings: ServerSettingsService,
     registry,
+    live_resume_user_pending: Callable[[int], bool] | None = None,
 ) -> None:
     group = app_commands.Group(
         name="strife",
@@ -127,6 +130,15 @@ def register_strife_group(
     @group.command(name="forfeit", description="Forfeit your current game")
     async def forfeit_cmd(interaction: discord.Interaction) -> None:
         loc = lobby.registries.location_of(interaction.user.id)
+        if (
+            (loc is None or loc.kind == "lobby")
+            and live_resume_user_pending is not None
+            and live_resume_user_pending(interaction.user.id)
+        ):
+            # Seated in a match deferred at boot: it isn't registered yet,
+            # but it is still live, so "not in a game" would be wrong.
+            await lobby.user_errors.send(interaction, "errors.match_resuming")
+            return
         if loc is None:
             await lobby.user_errors.send(
                 interaction,

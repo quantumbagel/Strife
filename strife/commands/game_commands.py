@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable
 from typing import Any
 
 import discord
@@ -99,12 +100,22 @@ def create_slash_command(
     sessions: SessionRegistries,
     user_errors: UserErrorPresenter,
     user_success: UserSuccessPresenter,
+    live_resume_pending: Callable[[int], bool] | None = None,
 ) -> app_commands.Command:
     async def callback(interaction: discord.Interaction, **kwargs: Any) -> None:
         channel = interaction.channel
         session = sessions.get_game(channel.id) if channel is not None else None
         if session is None:
-            await user_errors.send(interaction, "errors.no_game_in_channel")
+            # A match deferred at boot is still live; it just isn't registered yet.
+            resuming = (
+                channel is not None
+                and live_resume_pending is not None
+                and live_resume_pending(channel.id)
+            )
+            await user_errors.send(
+                interaction,
+                "errors.match_resuming" if resuming else "errors.no_game_in_channel",
+            )
             return
         if session.game_key != game_key:
             await user_errors.send(interaction, "errors.wrong_game_command")
@@ -185,6 +196,7 @@ def slash_group_for_game(
     sessions: SessionRegistries,
     user_errors: UserErrorPresenter,
     user_success: UserSuccessPresenter,
+    live_resume_pending: Callable[[int], bool] | None = None,
 ) -> app_commands.Group | None:
     if not meta.slash_moves:
         return None
@@ -196,7 +208,12 @@ def slash_group_for_game(
     )
     for slash_move in meta.slash_moves:
         cmd = create_slash_command(
-            meta.key, slash_move, sessions, user_errors, user_success
+            meta.key,
+            slash_move,
+            sessions,
+            user_errors,
+            user_success,
+            live_resume_pending=live_resume_pending,
         )
         group.add_command(cmd)
     return group
@@ -208,8 +225,15 @@ def register_slash_group_for_game(
     sessions: SessionRegistries,
     user_errors: UserErrorPresenter,
     user_success: UserSuccessPresenter,
+    live_resume_pending: Callable[[int], bool] | None = None,
 ) -> bool:
-    group = slash_group_for_game(meta, sessions, user_errors, user_success)
+    group = slash_group_for_game(
+        meta,
+        sessions,
+        user_errors,
+        user_success,
+        live_resume_pending=live_resume_pending,
+    )
     if group is None:
         return False
     if tree.get_command(meta.key) is not None:
@@ -230,8 +254,16 @@ def register_game_slash_commands(
     user_errors: UserErrorPresenter,
     user_success: UserSuccessPresenter,
     games_config: GamesConfig | None = None,
+    live_resume_pending: Callable[[int], bool] | None = None,
 ) -> None:
     for meta in registry.all():
         if games_config is not None and not games_config.for_game(meta.key).enabled:
             continue
-        register_slash_group_for_game(tree, meta, sessions, user_errors, user_success)
+        register_slash_group_for_game(
+            tree,
+            meta,
+            sessions,
+            user_errors,
+            user_success,
+            live_resume_pending=live_resume_pending,
+        )

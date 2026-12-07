@@ -326,6 +326,10 @@ class StrifeBot(commands.AutoShardedBot):
             about=self.about,
             server_settings=self.server_settings,
             registry=self.game_registry,
+            live_resume_user_pending=lambda user_id: (
+                self.live_resumer is not None
+                and self.live_resumer.pending_thread_for_user(user_id) is not None
+            ),
         )
         from strife.commands.game_commands import register_game_slash_commands
 
@@ -336,6 +340,7 @@ class StrifeBot(commands.AutoShardedBot):
             user_errors,
             user_success,
             games_config=self.config.games,
+            live_resume_pending=self.live_resume_pending,
         )
 
         await self.add_cog(AdminCommands(self, self.settings))

@@ -553,6 +553,7 @@ def _register_slash(bot, registry, key: str) -> str:
             bot.sessions,
             lobby.user_errors,
             lobby.user_success,
+            live_resume_pending=getattr(bot, "live_resume_pending", None),
         )
     return extra
 

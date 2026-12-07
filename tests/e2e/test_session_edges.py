@@ -14,6 +14,7 @@ from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     assert_released,
     click_tile,
+    forfeit,
     occupancy,
     start_match,
     wait_resumed,
@@ -528,6 +529,9 @@ async def test_resume_late_with_player_in_another_lobby(harness: BotHarness) -> 
     lobby = find_lobby(harness, source="join")
     lobby_loc = occupancy(harness, harness.bob.id)
     assert lobby_loc is not None and lobby_loc.kind == "lobby"
+    # His waiting match is what /strife forfeit is about, not the lobby.
+    waiting = await forfeit(harness.bob, harness.games_channel_id)
+    assert harness.shows(waiting, "errors.match_resuming"), waiting
 
     harness.discord.clear_fault(*_THREAD_FETCH)
     await wait_resumed(harness, thread.id)
@@ -545,6 +549,107 @@ async def test_resume_late_with_player_in_another_lobby(harness: BotHarness) -> 
     assert any(m["source"] == "tile_10" for m in await harness.moves(match_id))
 
 
+async def test_resume_deferred_forfeit_says_resuming_until_resumed(
+    harness: BotHarness,
+) -> None:
+    thread, match_id, _board_id = await _start_ttt_with_a_move(harness)
+    busy = await harness.alice.slash(
+        "play", game="connect_four", channel=harness.games_channel_id
+    )
+    assert harness.shows(busy.text(), "errors.already_in_session")
+    assert any(b.source == "forfeit" and not b.disabled for b in buttons(busy.view()))
+
+    async def _down(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_until_cleared(
+            *_THREAD_FETCH, status=502, channel_id=thread.id
+        )
+
+    await harness.restart(before_boot=_down)
+    await _assert_still_live(harness, match_id, thread.id)
+
+    clicked = await harness.alice.click(busy.view(), source="forfeit")
+    assert harness.shows(clicked.text(), "errors.match_resuming"), clicked.text()
+    assert any(b.source == "forfeit" and not b.disabled for b in buttons(busy.view()))
+    for user, channel in (
+        (harness.alice, thread.id),
+        (harness.bob, harness.games_channel_id),
+    ):
+        reply = await forfeit(user, channel)
+        assert harness.shows(reply, "errors.match_resuming"), reply
+    # Someone with no match still hears they aren't in one.
+    reply = await forfeit(harness.carol, harness.games_channel_id)
+    assert harness.shows(reply, "errors.not_in_game"), reply
+    await _assert_still_live(harness, match_id, thread.id)
+
+    harness.discord.clear_fault(*_THREAD_FETCH)
+    await wait_resumed(harness, thread.id)
+    clicked = await harness.alice.click(busy.view(), source="forfeit")
+    assert harness.shows(clicked.text(), "match.forfeited"), clicked.text()
+    await harness.wait_status(match_id, "abandoned", "completed")
+    results = await harness.player_results(match_id)
+    assert results[harness.alice.id] == "loss"
+    assert results[harness.bob.id] == "win"
+    await assert_released(harness, harness.alice, harness.bob)
+    reply = await forfeit(harness.bob, harness.games_channel_id)
+    assert harness.shows(reply, "errors.not_in_game"), reply
+
+
+async def test_resume_deferred_slash_move_says_resuming(harness: BotHarness) -> None:
+    thread = await start_match(
+        harness,
+        "chess",
+        creator=harness.alice,
+        joiners=[harness.bob],
+        settings={"color": "white"},
+    )
+    await harness.alice.slash("chess", "move", channel=thread.id, move="e2e4")
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    match_id = int(row["id"])
+
+    async def _played() -> list[str]:
+        return [
+            m["arguments"].get("move")
+            for m in await harness.moves(match_id)
+            if m["kind"] == "game" and m["actor_seat"] is not None
+        ]
+
+    assert await _played() == ["e2e4"]
+
+    async def _down(_url, _config, _plugins) -> None:
+        harness.discord.auto_archive_thread(thread.id)
+        harness.discord.fail_until_cleared(
+            *_THREAD_FETCH, status=502, channel_id=thread.id
+        )
+
+    await harness.restart(before_boot=_down)
+    await _assert_still_live(harness, match_id, thread.id)
+
+    waiting = await harness.bob.slash("chess", "move", channel=thread.id, move="e7e5")
+    assert harness.shows(waiting.text(), "errors.match_resuming"), waiting.text()
+    elsewhere = await harness.bob.slash(
+        "chess", "move", channel=harness.games_channel_id, move="e7e5"
+    )
+    assert harness.shows(elsewhere.text(), "errors.no_game_in_channel")
+    assert await _played() == ["e2e4"]
+
+    harness.discord.clear_fault(*_THREAD_FETCH)
+    await wait_resumed(harness, thread.id)
+    await _assert_still_live(harness, match_id, thread.id)
+
+    async def _bob_moves() -> bool:
+        # The resume notice can land just before the turn reopens.
+        reply = await harness.bob.slash("chess", "move", channel=thread.id, move="e7e5")
+        if harness.shows(reply.text(), "common.cannot_act"):
+            return False
+        assert harness.shows(reply.text(), "game.move_submitted"), reply.text()
+        return True
+
+    await harness.wait_for(_bob_moves, message="resumed match never took the move")
+    assert await _played() == ["e2e4", "e7e5"]
+
+
 async def test_resume_thread_deleted_while_deferred_abandons(
     harness: BotHarness,
 ) -> None:
@@ -558,11 +663,15 @@ async def test_resume_thread_deleted_while_deferred_abandons(
 
     await harness.restart(before_boot=_down)
     await _assert_still_live(harness, match_id, thread.id)
+    waiting = await forfeit(harness.alice, harness.games_channel_id)
+    assert harness.shows(waiting, "errors.match_resuming"), waiting
     harness.discord.user_delete_channel(thread.id)
     harness.discord.clear_fault(*_THREAD_FETCH)
     abandoned = await _wait_abandoned(harness, match_id)
     assert abandoned["status"] == "abandoned"
     await assert_released(harness, harness.alice, harness.bob)
+    gone = await forfeit(harness.alice, harness.games_channel_id)
+    assert harness.shows(gone, "errors.not_in_game"), gone
     await harness.alice.slash(
         "play", game="tictactoe", channel=harness.games_channel_id
     )

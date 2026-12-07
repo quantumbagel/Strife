@@ -374,6 +374,15 @@ class InteractionRouter:
         if self.lifecycle is None:
             await self._error(interaction, "common.error")
             return
+        if (
+            self.sessions.get_game(route.resource_id) is None
+            and self._live_resume_pending is not None
+            and self._live_resume_pending(route.resource_id)
+        ):
+            # Keep the button: the match is live and the forfeit works once
+            # it resumes.
+            await self._error(interaction, "errors.match_resuming")
+            return
 
         await disable_feedback_actions(interaction)
         if not interaction.response.is_done():
