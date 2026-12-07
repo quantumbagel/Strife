@@ -393,6 +393,10 @@ class SessionInputMixin:
         allowed = resolve_sources(view, sources)
         check_timeout_consequence(timeout_consequence, allowed)
         if self.players[actor].is_bot:
+            # A bot may answer without suspending and _update_surface is a
+            # no-op without a thread, so yield once per bot turn: a loop of
+            # only bot turns must stay cancellable and let heartbeats run.
+            await asyncio.sleep(0)
             request = make_bot_request(
                 self.players,
                 view,
@@ -489,6 +493,8 @@ class SessionInputMixin:
 
         if until == "any" and not humans:
             # All actors are bots: pick one at random and return only that move.
+            # Nothing below need suspend, so yield once per bot turn.
+            await asyncio.sleep(0)
             bot_seat = self._host_rng.choice(sorted(bots))
             request = make_bot_request(
                 self.players,
@@ -668,6 +674,8 @@ class SessionInputMixin:
 
             # until == "all": collect bot moves alongside human futures.
             for seat in bots:
+                # Yield once per bot turn, as above.
+                await asyncio.sleep(0)
                 request = make_bot_request(
                     self.players,
                     view,
