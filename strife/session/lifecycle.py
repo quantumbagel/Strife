@@ -252,7 +252,7 @@ class SessionLifecycleMixin:
                 persist_ok = True
             if not persist_ok:
                 await self._notify_thread(self.text.get("match.save_failed"))
-            if persist_ok:
+            if persist_ok and not self._guild_gone:
                 try:
                     self._finalizer.notify_match_end(
                         self.thread_id, match_id, outcome, self.players
@@ -266,6 +266,8 @@ class SessionLifecycleMixin:
 
             await self._finalizer.session_complete(self)
             released = True
+            if self._guild_gone:
+                return
 
             try:
                 final = await asyncio.wait_for(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from tests.harness.bot import BotHarness
@@ -50,7 +52,7 @@ async def test_removed_from_server_closes_its_lobbies(
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["kicked", "server_deleted"])
 async def test_removed_from_server_abandons_its_live_matches(
-    harness: BotHarness, deleted: bool
+    harness: BotHarness, deleted: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     other = await harness.add_guild(
         "Elsewhere", users=[harness.alice, harness.bob, harness.carol, harness.dave]
@@ -68,12 +70,20 @@ async def test_removed_from_server_abandons_its_live_matches(
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
 
-    harness.discord.remove_bot_from_guild(other.guild_id, deleted=deleted)
-    await assert_released(harness, harness.alice, harness.bob)
-    finished = await harness.wait_status(row, "abandoned")
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        harness.discord.remove_bot_from_guild(other.guild_id, deleted=deleted)
+        await assert_released(harness, harness.alice, harness.bob)
+        finished = await harness.wait_status(row, "abandoned")
+        await harness.settle()
     results = await harness.player_results(int(finished["id"]))
     assert set(results) == {harness.alice.id, harness.bob.id}
     assert set(results.values()) == {"None"}, results
+    # Its channels are unreachable now: ending the match there is expected, not an error.
+    tracebacks = [
+        f"{r.name}: {r.getMessage()}" for r in caplog.records if r.exc_info
+    ]
+    assert not tracebacks, tracebacks
 
     home_row = await harness.match_row(thread_id=home.id)
     assert home_row is not None and home_row["status"] == "live"

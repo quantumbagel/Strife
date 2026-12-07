@@ -15,8 +15,15 @@ _THREAD_ARCHIVED_CODE = 50083
 
 
 class SessionIOMixin:
+    # Set once Strife has left the match's server: its channels answer 403/404,
+    # so nothing is posted or edited there any more.
+    _guild_gone = False
+
     def set_bot(self, bot) -> None:
         self._bot = bot
+
+    def mark_guild_removed(self) -> None:
+        self._guild_gone = True
 
     async def _respond_query(
         self, interaction: discord.Interaction, view: LayoutView
@@ -43,7 +50,7 @@ class SessionIOMixin:
         return None
 
     async def _notify_thread(self, content: str) -> None:
-        if self._bot is None or not content:
+        if self._bot is None or not content or self._guild_gone:
             return
         thread = await self._game_thread()
         if thread is None:
@@ -92,6 +99,8 @@ class SessionIOMixin:
         await self._persist_board_message()
 
     async def _update_surface(self, view: LayoutView) -> None:
+        if self._guild_gone:
+            return
         retried_unarchive = False
         while True:
             try:
@@ -148,7 +157,7 @@ class SessionIOMixin:
             )
 
     async def refresh_header(self) -> None:
-        if self.header_surface is None or self._finalized:
+        if self.header_surface is None or self._finalized or self._guild_gone:
             return
         self._header_dirty = True
         if self._header_refreshing:

@@ -525,8 +525,10 @@ class StrifeBot(commands.AutoShardedBot):
             closed,
             len(doomed),
         )
-        # Each cancel saves the match as abandoned and releases its players;
-        # its Discord edits fail against the unreachable channels.
+        # Each cancel saves the match as abandoned and releases its players.
+        # Its channels are unreachable now, so the sessions skip Discord edits.
+        for session in doomed:
+            session.mark_guild_removed()
         results = await asyncio.gather(
             *(session.cancel("guild_removed") for session in doomed),
             return_exceptions=True,
