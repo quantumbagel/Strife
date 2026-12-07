@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakKeyDictionary
 
 from strife.engine.log_cursor import LogCursor, LogEnded
+from strife.engine.pauses import PauseLog
 from strife.engine.players import Move
 from strife.engine.requests import SeatPrompt, TimeoutConsequence
 from strife.engine.seat_events import apply_seat_event, is_seat_event
@@ -52,6 +53,7 @@ class LiveContext:
         self._log: LogCursor | None = None
         self._deferred_board: LayoutView | None = None
         self._deferred_dms: dict[int, tuple[LayoutView, bool]] = {}
+        self._pauses = PauseLog()
 
     def _host(self) -> GameSession:
         return _HOSTS[self]
@@ -63,7 +65,7 @@ class LiveContext:
         """Answer play() from stored rows until they run out, then go live."""
         self._catching_up = True
         self._applied = len(moves)
-        self._log = LogCursor(moves, self._host().game)
+        self._log = LogCursor(moves, self._host().game, on_metadata=self._pauses.note)
         self._deferred_board = None
         self._deferred_dms = {}
 
@@ -158,6 +160,7 @@ class LiveContext:
             move = entries[self._applied]
             if through is not None and move.turn_index > through:
                 break
+            self._pauses.note(move)
             if (
                 is_seat_event(move)
                 and move.source == "forfeit"
@@ -203,6 +206,9 @@ class LiveContext:
     @property
     def turn_timeout_seconds(self) -> float | None:
         return float(self._host().turn_timeout_seconds)
+
+    def paused_seconds(self, start: datetime, end: datetime) -> float:
+        return self._pauses.seconds(start, end)
 
     async def update(self, view: LayoutView) -> None:
         self._touch()

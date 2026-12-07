@@ -12,8 +12,11 @@ class LogEntryKind(StrEnum):
     SYSTEM = "system"
 
 
+# The host paused the match's clocks (a gateway outage); see ``engine.pauses``.
+PAUSE_SOURCE = "outage"
+
 SYSTEM_SOURCES = frozenset(
-    {"forfeit", "game_end", "bot_takeover", "timeout", "timeout_strike"}
+    {"forfeit", "game_end", "bot_takeover", "timeout", "timeout_strike", PAUSE_SOURCE}
 )
 
 

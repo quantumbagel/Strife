@@ -4,6 +4,7 @@ import asyncio
 import json
 import random
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Literal
 
 from strife.engine.context import noop_turn_deadline
@@ -25,6 +26,7 @@ from strife.engine.log_cursor import (
     is_match_ending,
 )
 from strife.engine.match_log import MatchLog
+from strife.engine.pauses import PauseLog, is_pause
 from strife.engine.players import Move
 from strife.engine.requests import SeatPrompt, TimeoutConsequence
 from strife.engine.seat_events import apply_seat_event, is_seat_event
@@ -85,6 +87,7 @@ class MockContext:
         self.updates: list[LayoutView] = []
         self.private: list[tuple[int, LayoutView]] = []
         self.queries: list[LayoutView] = []
+        self._pauses = PauseLog()
 
     @property
     def recorded(self) -> list[Move]:
@@ -104,6 +107,9 @@ class MockContext:
 
     def turn_deadline(self, seconds: float | None = None):
         return noop_turn_deadline(seconds)
+
+    def paused_seconds(self, start: datetime, end: datetime) -> float:
+        return self._pauses.seconds(start, end)
 
     def is_bot(self, seat: int) -> bool:
         return self._game.players[seat].is_bot
@@ -208,6 +214,9 @@ class MockContext:
                     return
                 self._log_scripted_system(source, args, seat)
                 raise LogEnded(match_ended=True)
+            if is_pause(move):
+                self._pauses.note(self._log_scripted_system(source, args, seat))
+                continue
             if kind != LogEntryKind.SYSTEM or not is_seat_event(move):
                 return
             if source == "forfeit" and seat is not None and seat in waiting:

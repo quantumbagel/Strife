@@ -37,6 +37,15 @@ class GameContext(Protocol):
         """Bound inner ``request_input(s)`` to one clock. ``seconds=None`` is the host turn timeout."""
         ...
 
+    def paused_seconds(self, start: datetime, end: datetime) -> float:
+        """Seconds of ``[start, end]`` the host had the match's clocks paused.
+
+        Counts the ``outage`` rows logged before the move ``request_input(s)``
+        last returned, so live play, catch-up and replay agree. Compare with
+        ``Move.created_at`` stamps; naive datetimes are UTC.
+        """
+        ...
+
     def is_bot(self, seat: int) -> bool: ...
 
     async def update(self, view: LayoutView) -> None: ...

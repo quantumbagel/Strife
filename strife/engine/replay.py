@@ -15,6 +15,7 @@ from strife.engine.log_cursor import (
     is_match_ending,
     log_ends_match,
 )
+from strife.engine.pauses import PauseLog
 from strife.engine.players import GameOutcome, Move, Player
 from strife.engine.requests import SeatPrompt, TimeoutConsequence
 from strife.logging import get_logger
@@ -91,6 +92,7 @@ class ReplayContext:
         frames: list[ReplayFrame],
     ) -> None:
         self._game = game
+        self._pauses = PauseLog()
         self._log = LogCursor(moves, game, on_metadata=self._on_metadata)
         self.emoji = emoji
         self._started_at = started_at
@@ -118,10 +120,14 @@ class ReplayContext:
     def turn_deadline(self, seconds: float | None = None):
         return noop_turn_deadline(seconds)
 
+    def paused_seconds(self, start: datetime, end: datetime) -> float:
+        return self._pauses.seconds(start, end)
+
     def is_bot(self, seat: int) -> bool:
         return self._game.players[seat].is_bot
 
     def _on_metadata(self, move: Move) -> None:
+        self._pauses.note(move)
         info = system_replay_info(self._game.players, move)
         if info:
             self._pending_banner = info

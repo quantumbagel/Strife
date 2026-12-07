@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
 from strife.engine.game import Game
+from strife.engine.pauses import is_pause
 from strife.engine.players import Move
 from strife.engine.seat_events import apply_seat_event, is_seat_event
 
@@ -98,6 +99,10 @@ class LogCursor:
 
     def apply_metadata(self, move: Move, waiting: set[int]) -> bool:
         """Apply one metadata row. Returns True if consumed."""
+        if is_pause(move):
+            if self._on_metadata is not None:
+                self._on_metadata(move)
+            return True
         if not is_seat_event(move):
             return False
         if (

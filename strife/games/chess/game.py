@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-from datetime import UTC
+from datetime import UTC, timedelta
 
 import chess
 import chess.svg
@@ -93,7 +93,9 @@ _LOWER_PIECES = frozenset("nbrqk")
 _MOVE_ECHO_LIMIT = 80
 # A submit this far past zero still loses on time. A larger gap is not
 # thinking time: resume rewinds the previous timestamp, and the host
-# re-arms the deadline from the moment the match goes live again.
+# re-arms the deadline from the moment the match goes live again. Gateway
+# outages are logged and credited before this check (``_credit_pauses``);
+# a restart writes no such row, so its downtime still relies on this.
 _LATE_FLAG_GRACE = 30.0
 
 
@@ -392,6 +394,24 @@ class Chess(TurnBasedGame):
             self._naive_utc(move.created_at) - self._naive_utc(self.last_move_time)
         ).total_seconds()
 
+    def _credit_pauses(self, ctx: GameContext, move: Move) -> None:
+        """Start the mover's clock later by the time the host was paused.
+
+        The host logs each gateway outage; the part inside this stretch of
+        the turn is not thinking time.
+        """
+        if (
+            not self.time_control_active
+            or self.last_move_time is None
+            or move.created_at is None
+        ):
+            return
+        paused = ctx.paused_seconds(
+            self.last_move_time, self._naive_utc(move.created_at)
+        )
+        if paused > 0:
+            self.last_move_time += timedelta(seconds=paused)
+
     def _is_past_flag(self, move: Move) -> bool:
         """True when this move arrived after the mover's clock hit zero.
 
@@ -594,6 +614,7 @@ class Chess(TurnBasedGame):
                         break
                     if move.is_system:
                         break
+                    self._credit_pauses(ctx, move)
 
                     if move.source == "move":
                         move_text = move.args.get("move", "")

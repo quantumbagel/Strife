@@ -4,12 +4,14 @@ import asyncio
 import random
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from strife.config.text import TextConfig
 from strife.engine.game import Game
+from strife.engine.log import PAUSE_SOURCE
 from strife.engine.match_log import MatchLog
+from strife.engine.pauses import pause_args
 from strife.engine.players import GameOutcome, Move, Player
 from strife.engine.requests import TimeoutConsequence
 from strife.persistence.repositories import FinishedMatch, LiveMatchStart, MoveConflict
@@ -172,6 +174,10 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         started at ``t`` gets ``up - max(t, down)``. A deadline that had
         already passed before ``down`` gets nothing. Synchronous, so the
         scheduler never sees a half-credited session.
+
+        The outage is also logged as a system ``outage`` row (wall-clock UTC)
+        so games that time turns from ``Move.created_at`` can give the same
+        time back, identically on catch-up and replay.
         """
 
         def lost(since: float) -> float:
@@ -187,6 +193,18 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
             armed = pending.armed_at if pending.armed_at is not None else down
             pending.deadline_at += lost(armed)
         self.ctx._credit_outage(down, up)
+        if self._move_writer is None:
+            # Not started: no clock has run, and the row would not be stored.
+            return
+        mono, wall = time.monotonic(), datetime.now(UTC)
+
+        def at(moment: float) -> datetime:
+            return wall - timedelta(seconds=mono - moment)
+
+        # A host row is not a move; keep the turn clock where the credit put it.
+        last_move_at = self.last_move_at
+        self.log.system(PAUSE_SOURCE, pause_args(at(down), at(up)))
+        self.last_move_at = last_move_at
 
     async def _wait_for_gateway(self) -> bool:
         """Wait out a gateway outage on this match's shard. True if there was one."""

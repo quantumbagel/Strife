@@ -188,6 +188,9 @@ class _ClockFeed:
     def turn_deadline(self, seconds: float | None = None):
         return noop_turn_deadline(seconds)
 
+    def paused_seconds(self, start: datetime, end: datetime) -> float:
+        return 0.0
+
     def is_bot(self, seat: int) -> bool:
         return False
 

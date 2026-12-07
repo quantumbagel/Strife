@@ -13,11 +13,24 @@ import time
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import pytest
 
 from tests.harness.bot import BotHarness
-from tests.harness.driver import click_tile, start_match, wait_source
-from tests.harness.render import all_public_text, find_board, text, tile_button
+from tests.harness.driver import (
+    click_tile,
+    live_game,
+    start_match,
+    wait_resumed,
+    wait_source,
+)
+from tests.harness.render import (
+    all_public_text,
+    find_board,
+    refresh_message,
+    text,
+    tile_button,
+)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
@@ -419,3 +432,114 @@ async def test_bot_waits_for_the_gateway_in_a_first_to_act_window(boot) -> None:
     seats = await harness.player_seats(match_id)
     goes = [m for m in await harness.moves(match_id) if m["source"] == "go"]
     assert [m["actor_seat"] for m in goes] == [seats[harness.alice.id]], goes
+
+
+# Chess keeps its own clocks, computed from the stored move timestamps, so the
+# outage has to reach the game through the log as well as the host deadline.
+_CHESS_CLOCK = 60.0
+_BLACK_CLOCK = re.compile(r"Black: `(\d+):(\d+)`")
+
+
+async def _clocked_chess(harness: BotHarness) -> tuple[Any, int]:
+    thread = await start_match(
+        harness,
+        "chess",
+        creator=harness.alice,
+        joiners=[harness.bob],
+        settings={"color": "white", "clock": 1},
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None and row["status"] == "live"
+    assert int(row["settings"]["clock_minutes"]) == 1
+    return thread, int(row["id"])
+
+
+async def _chess_move(user: Any, thread_id: int, notation: str) -> None:
+    await user.slash("chess", "move", channel=thread_id, move=notation)
+
+
+def _clocks_by_color(harness: BotHarness, thread_id: int) -> tuple[float, float]:
+    game = live_game(harness, thread_id)
+    return game.clocks[game.white_seat], game.clocks[1 - game.white_seat]
+
+
+def _black_seconds(body: str) -> int:
+    match = _BLACK_CLOCK.search(body)
+    assert match is not None, body
+    return int(match.group(1)) * 60 + int(match.group(2))
+
+
+async def test_chess_clock_is_not_charged_for_a_short_outage(
+    harness: BotHarness,
+) -> None:
+    outage = 6.0
+    thread, match_id = await _clocked_chess(harness)
+    await _chess_move(harness.alice, thread.id, "f3")
+
+    # Bob is on the clock with far more than the outage left.
+    await harness.gateway_disconnect()
+    await asyncio.sleep(outage)
+    await harness.gateway_resume()
+    await _chess_move(harness.bob, thread.id, "e5")
+
+    white, black = _clocks_by_color(harness, thread.id)
+    assert black >= _CHESS_CLOCK - outage / 2, (white, black)
+    assert white > _CHESS_CLOCK - outage / 2, (white, black)
+
+    # The credit is in the log, so catch-up after a restart rebuilds it.
+    await harness.restart()
+    await wait_resumed(harness, thread.id)
+    assert _clocks_by_color(harness, thread.id) == pytest.approx(
+        (white, black), abs=1e-3
+    )
+
+    await _chess_move(harness.alice, thread.id, "g4")
+    await _chess_move(harness.bob, thread.id, "Qh4")
+    finished = await harness.wait_status(match_id, "completed")
+
+    # And so does the replay of the finished match.
+    replay = await harness.alice.slash(
+        "strife", subcommand="replay", match=finished["code"]
+    )
+    view = replay.view()
+    await harness.alice.click(view, source="last")
+    shown = _black_seconds(text(refresh_message(harness, view)))
+    assert shown >= _CHESS_CLOCK - outage / 2, shown
+
+
+async def _rewind_live_start(db_url: str, _config_dir, _plugins_dir) -> None:
+    """Stand-in for a white player who already spent most of the clock."""
+    conn = await asyncpg.connect(db_url)
+    try:
+        await conn.execute(
+            """
+            UPDATE matches
+            SET started_at = started_at - interval '45 seconds'
+            WHERE status = 'live'
+            """
+        )
+    finally:
+        await conn.close()
+
+
+async def test_chess_outage_longer_than_the_clock_does_not_flag(
+    harness: BotHarness,
+) -> None:
+    outage = 20.0
+    thread, match_id = await _clocked_chess(harness)
+    await harness.restart(before_boot=_rewind_live_start)
+    await wait_resumed(harness, thread.id)
+
+    # About 15s of Alice's clock is left; the outage is longer than that.
+    await harness.gateway_disconnect()
+    await asyncio.sleep(outage)
+    await harness.gateway_resume()
+    await _chess_move(harness.alice, thread.id, "e4")
+
+    row = await harness.match_row(match_id=match_id)
+    assert row is not None and row["status"] == "live", row["outcome"]
+    game = live_game(harness, thread.id)
+    assert [move.uci() for move in game.board.move_stack] == ["e2e4"]
+    white, black = _clocks_by_color(harness, thread.id)
+    assert 0 < white < _CHESS_CLOCK - 40, (white, black)
+    assert black == _CHESS_CLOCK
