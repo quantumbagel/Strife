@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import os
 import re
 import shutil
 import string
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from strife.engine.workers import shutdown_workers
 from strife.persistence.pool import _init_connection
 from strife.settings import Settings, get_settings
 from tests.harness.fake_discord import FakeDiscord
+from tests.harness.postgres import _admin_connect_url
 from tests.harness.render import set_custom_id_decoder
 from tests.harness.users import FakeUser
 
@@ -791,6 +793,28 @@ class BotHarness:
             """
         )
         return sum(1 for row in rows if row["killed"])
+
+    @contextlib.asynccontextmanager
+    async def database_down(self) -> AsyncIterator[int]:
+        """Take the test database away from the bot until the block exits.
+
+        New connections are refused first, then every other backend is killed,
+        so a pooled connection is either dead or cannot be replaced. Unlike
+        ``terminate_bot_backends`` alone, the outcome does not depend on
+        whether the pool has noticed the closed sockets yet. Yields the number
+        of backends killed.
+        """
+        # Postgres will not disallow connections to the database you are on.
+        name = await self.db.fetchval("SELECT quote_ident(current_database())")
+        admin = await asyncpg.connect(_admin_connect_url(self.database_url))
+        try:
+            await admin.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS false")
+            try:
+                yield await self.terminate_bot_backends()
+            finally:
+                await admin.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS true")
+        finally:
+            await admin.close()
 
     def game_name(self, key: str) -> str:
         """Display name for *key* from the running registry."""

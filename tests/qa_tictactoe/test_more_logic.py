@@ -5,13 +5,14 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
+import pytest
+
 from strife.config.emoji import load_emoji_config
 from strife.engine.log import LogEntryKind
 from strife.engine.players import Move, Player, Result
 from strife.engine.replay import run_replay
 from strife.engine.requests import BotRequest
 from strife.engine.testing import MockContext
-from strife.games.tictactoe.bot import _minimax
 from strife.games.tictactoe.game import TicTacToe
 from strife.presentation.components import Button, TextDisplay
 from strife.presentation.emoji import EmojiResolver
@@ -141,12 +142,19 @@ async def test_replay_of_a_cancelled_match_stays_on_to_act() -> None:
     assert _painted(frames[-1].view) == ["tile_00", "tile_11"]
 
 
-async def test_minimax_search_exposes_trial_marks_to_render() -> None:
+async def test_minimax_search_exposes_trial_marks_to_render(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     game = _game()
     game.board = [0, None, None, None, None, None, None, None, None]
     game.current = 1
     seen: dict[str, object] = {}
-    original = _minimax
+    # Plugin uninstall/reload (e2e tests in the same worker) replaces the
+    # strife.games.tictactoe.* entries in sys.modules, so importing the bot
+    # module here could yield a different module than the one this TicTacToe
+    # class calls into. Patch the namespace its choose_move really runs in.
+    bot_globals = TicTacToe.bot_move.__globals__["choose_move"].__globals__
+    original = bot_globals["_minimax"]
 
     def spy(board_game, seat, bot, maximizing):
         if "painted" not in seen:
@@ -155,28 +163,24 @@ async def test_minimax_search_exposes_trial_marks_to_render() -> None:
             seen["painted"] = _painted(board_game.render(ctx))
         return original(board_game, seat, bot, maximizing)
 
-    import strife.games.tictactoe.bot as botmod
-
-    botmod._minimax = spy
-    try:
-        move = await game.bot_move(
-            BotRequest(
-                seat=1,
-                difficulty="hard",
-                sources=frozenset(
-                    f"tile_{col}{row}"
-                    for row in range(3)
-                    for col in range(3)
-                    if game.board[row * 3 + col] is None
-                ),
-            )
+    monkeypatch.setitem(bot_globals, "_minimax", spy)
+    move = await game.bot_move(
+        BotRequest(
+            seat=1,
+            difficulty="hard",
+            sources=frozenset(
+                f"tile_{col}{row}"
+                for row in range(3)
+                for col in range(3)
+                if game.board[row * 3 + col] is None
+            ),
         )
-    finally:
-        botmod._minimax = original
+    )
 
     assert game.board == [0, None, None, None, None, None, None, None, None]
     assert move.source.startswith("tile_")
     # Search must not publish uncommitted marks. Only Alice's logged X exists.
+    assert "painted" in seen, "minimax spy never ran: patched the wrong module"
     painted = seen["painted"]
     assert painted == ["tile_00"], (seen.get("board"), painted)
 

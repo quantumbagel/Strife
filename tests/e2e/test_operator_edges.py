@@ -693,14 +693,17 @@ async def test_leftover_wipe_fails_when_bot_backends_die(harness: BotHarness) ->
         """,
         harness.guild_id,
     )
-    killed = await harness.terminate_bot_backends()
-    assert killed >= 1
-    reply = await owner_command(
-        harness,
-        "strife/uninstall spyfall confirm",
-        contains="Could not delete match history",
-        timeout=20.0,
-    )
+    # Killing the backends alone is a race: a pool that has already seen its
+    # sockets close reconnects and the wipe succeeds. Refuse new connections
+    # too, so the wipe fails whichever way the pool reacts.
+    async with harness.database_down() as killed:
+        assert killed >= 1
+        reply = await owner_command(
+            harness,
+            "strife/uninstall spyfall confirm",
+            contains="Could not delete match history",
+            timeout=20.0,
+        )
     assert "spyfall" in reply
     leftover = await harness.db.fetchval(
         "SELECT count(*) FROM matches WHERE game_key = 'spyfall'"
