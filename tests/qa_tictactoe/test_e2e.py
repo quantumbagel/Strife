@@ -740,7 +740,11 @@ async def test_takeover_places_one_mark_for_the_afk_player(boot) -> None:
     assert len(marks) == 1
     assert _mark(marks[0].emoji) == "x", marks[0].emoji
     assert _to_act(harness, thread.id, [harness.alice, harness.bob]).id == harness.bob.id
-    denied = await harness.alice.click(board, source="tile_02")
+    # The bot picks among equally good squares at random, so click one that is
+    # still free instead of assuming which square it took.
+    free = [b.source for b in _tile_buttons(board) if not b.emoji]
+    assert len(free) == 8 and tiles[0]["source"] not in free, free
+    denied = await harness.alice.click(board, source=free[0])
     assert (
         harness.t("errors.not_a_player") in denied.text()
         or harness.t("common.cannot_act") in denied.text()
