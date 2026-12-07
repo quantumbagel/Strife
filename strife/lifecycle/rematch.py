@@ -50,8 +50,6 @@ class RematchOffer:
     result_players: list = field(default_factory=list)
     removed_seats: frozenset[int] = frozenset()
     taken_over_seats: frozenset[int] = frozenset()
-    # Redrawn result cards show taken-over seats the way the match was saved.
-    match_status: str = "completed"
     role_keys: dict[int, str | None] = field(default_factory=dict)
     blacklist: set[int] = field(default_factory=set)
     denied: set[int] = field(default_factory=set)
@@ -121,7 +119,6 @@ class RematchManager:
             result_players=list(session.players),
             removed_seats=removed,
             taken_over_seats=taken_over,
-            match_status=getattr(session, "_end_status", None) or "completed",
             role_keys={
                 p.seat: session.game.players[p.seat].role_key for p in session.players
             },
@@ -178,7 +175,6 @@ class RematchManager:
                 rematch_count=len(offer.votes),
                 rematch_disabled=True,
                 rematch_restarting=restarting,
-                match_status=offer.match_status,
             )
             await lobby_surface.update(results_view)
         except Exception:
@@ -200,7 +196,6 @@ class RematchManager:
             emoji=offer.emoji,
             rematch_count=len(offer.votes),
             rematch_expires_at=expires_at,
-            match_status=offer.match_status,
         )
 
     async def vote(self, thread_id: int, user_id: int) -> None:
@@ -422,7 +417,6 @@ class RematchManager:
                     emoji=offer.emoji,
                     rematch_count=len(offer.eligible),
                     rematch_disabled=True,
-                    match_status=offer.match_status,
                 )
                 await offer.lobby_surface.update(results_view)
             except Exception:

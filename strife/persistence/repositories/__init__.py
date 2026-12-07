@@ -895,8 +895,7 @@ class UserRepository:
         ``user_game_stats`` is global, so count the stored seats instead, with
         the same rows ``apply_results`` counts: human seats whose result is
         ``win``, ``loss``, or ``draw``.
-        An AFK seat a bot finished keeps the bot's result when the match
-        completed, and is stored as the human's loss when it was abandoned.
+        AFK seats a bot finished are stored as a human loss.
         """
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(

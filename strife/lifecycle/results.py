@@ -34,26 +34,6 @@ def rematch_eligible(
     ]
 
 
-def afk_seat_lost(
-    seat: int,
-    outcome: GameOutcome,
-    *,
-    match_status: str,
-    taken_over_seats: set[int] | frozenset[int],
-) -> bool:
-    """True when *seat* is stored as its AFK human's loss, whatever the game reported.
-
-    A bot took the seat over and the match did not complete (abandoned:
-    someone forfeited or the last human went AFK). A completed match keeps
-    the result the game reported for the seat, the bot's win, loss or draw.
-    """
-    return (
-        match_status != "completed"
-        and seat in taken_over_seats
-        and bool(outcome.results.get(seat))
-    )
-
-
 def build_results_view(
     *,
     game_name: str,
@@ -127,12 +107,9 @@ def build_results_view(
         )
         role = f" ({role_key})" if role_key else ""
 
-        if afk_seat_lost(
-            player.seat,
-            outcome,
-            match_status=match_status,
-            taken_over_seats=taken_over_seats,
-        ):
+        if player.seat in taken_over_seats and outcome.results.get(player.seat):
+            # Matches the stored row: a bot finished this AFK seat, so the
+            # result (even a win) isn't the player's.
             res_emoji = emoji.get("error")
             res_text = text.get("match.result_taken_over")
         elif result == "win":

@@ -12,7 +12,7 @@ import pytest
 
 from strife.routing import prefixes as P
 from tests.harness.bot import BotHarness
-from tests.harness.driver import click_tile, forfeit, is_finished_status, start_match
+from tests.harness.driver import click_tile, is_finished_status, start_match
 from tests.harness.render import (
     all_public_text,
     buttons,
@@ -851,91 +851,6 @@ async def test_taken_over_seat_cannot_vote_rematch(boot) -> None:
     assert not vote.disabled
 
 
-async def test_completed_match_keeps_the_taken_over_seats_result(boot) -> None:
-    """A bot finished Alice's seat and the game gave that seat the win: she wins."""
-    seconds = 3
-    harness = await _boot_paths(
-        boot, mode="all", consequence="abandon", seconds=seconds
-    )
-    thread = await start_match(
-        harness, "paths", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    assert (await harness.player_seats(match_id))[harness.alice.id] == 0
-    await harness.wait_for(
-        lambda: any(
-            b.source == "vote" and not b.disabled
-            for m in harness.thread_messages(thread.id)
-            for b in buttons(m)
-        ),
-        message="until=all vote never appeared",
-    )
-    # Bob answers; Alice sits out, a bot answers for her, and "all" mode
-    # reports seat 0 (Alice) as the winner.
-    board = _find_source(harness.thread_messages(thread.id), "vote")
-    await harness.bob.click(board, source="vote")
-    finished = await harness.wait_status(
-        match_id, "completed", "abandoned", timeout=_wait_budget(seconds) + 10
-    )
-    assert finished["status"] == "completed"
-    assert "bot_takeover" in [m["source"] for m in await harness.moves(match_id)]
-    results = await harness.player_results(match_id)
-    assert results == {harness.alice.id: "win", harness.bob.id: "loss"}, results
-    stats = {
-        int(r["user_id"]): (r["wins"], r["losses"], r["draws"])
-        for r in await harness.db.fetch(
-            "SELECT user_id, wins, losses, draws FROM user_game_stats "
-            "WHERE game_key = 'paths'"
-        )
-    }
-    assert stats[harness.alice.id] == (1, 0, 0), stats
-    assert stats[harness.bob.id] == (0, 1, 0), stats
-    card = await harness.wait_live_rematch()
-    blob = text(card)
-    assert not harness.shows(blob, "match.result_taken_over"), blob
-    alice_line = next(
-        line for line in blob.splitlines() if str(harness.alice.id) in line
-    )
-    assert "Won" in alice_line, blob
-
-
-async def test_abandoned_match_stores_the_taken_over_seat_as_a_loss(boot) -> None:
-    """A match that ends abandoned keeps an AFK seat a loss, even if the game says win."""
-    seconds = 3
-    harness = await _boot_paths(
-        boot, mode="pass", consequence="abandon", seconds=seconds
-    )
-    thread = await start_match(
-        harness, "paths", creator=harness.alice, joiners=[harness.bob]
-    )
-    row = await harness.match_row(thread_id=thread.id)
-    assert row is not None
-    match_id = int(row["id"])
-    await _wait_move(harness, match_id, "bot_takeover")
-    # Bob quits: the game reports Alice's (bot-held) seat as the winner.
-    await forfeit(harness.bob, thread.id)
-    finished = await harness.wait_status(match_id, "abandoned", "completed")
-    assert finished["status"] == "abandoned"
-    results = await harness.player_results(match_id)
-    assert results == {harness.alice.id: "loss", harness.bob.id: "loss"}, results
-    stats = {
-        int(r["user_id"]): (r["wins"], r["losses"], r["draws"])
-        for r in await harness.db.fetch(
-            "SELECT user_id, wins, losses, draws FROM user_game_stats "
-            "WHERE game_key = 'paths'"
-        )
-    }
-    assert stats[harness.alice.id] == (0, 1, 0), stats
-    card = await harness.wait_live_rematch()
-    assert harness.shows(text(card), "match.result_taken_over"), text(card)
-    # Bob's vote redraws the card from the rematch offer: still the AFK loss.
-    await harness.bob.click(card, source="vote")
-    card = refresh_message(harness, card)
-    assert harness.shows(text(card), "match.result_taken_over"), text(card)
-
-
 # ---------------------------------------------------------------------------
 # writer.py / pool.py: serialization retry, blocked stop, post-fail click
 # ---------------------------------------------------------------------------
@@ -1015,3 +930,4 @@ async def test_writer_stop_during_blocked_append(boot, monkeypatch) -> None:
     assert harness.bot.is_closed()
     stored = await harness.match_row(match_id=match_id)
     assert stored is not None and stored["status"] == "live"
+
