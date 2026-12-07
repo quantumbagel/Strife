@@ -10,6 +10,7 @@ from strife.engine.metadata import (
     SettingOption,
 )
 from strife.games.mafia.game import Mafia
+from strife.games.mafia.roles import dealt_setup
 
 META = GameMetadata(
     key="mafia",
@@ -61,6 +62,7 @@ META = GameMetadata(
             emoji="hmm",
         ),
     ),
+    effective_settings=dealt_setup,
     slash_moves=(),
     roles=(
         RoleSpec("villager", "Villager", "No night action. Find and lynch the mafia."),

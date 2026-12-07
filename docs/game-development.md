@@ -101,6 +101,15 @@ SettingOption(
 
 Missing `choice_emojis` fall back to the option’s `emoji`, then `"pointing"`.
 
+If the player count changes what a setting really does (Mafia caps its mafia count and drops the doctor below five players), set `effective_settings` on the metadata so the lobby card shows what the current table will play. It gets every option’s saved value and the player count, and returns the values that table plays; keys it leaves out are shown as saved. Changed lines read like `Mafia Count: 1 (set to 4; adjusted for a table of 4)`. Have the game’s own setup call the same function so the card and the deal cannot drift.
+
+```python
+def dealt_setup(settings, player_count):
+    return {"mafia_count": min(int(settings["mafia_count"]), max(1, (player_count - 2) // 2))}
+
+META = GameMetadata(..., effective_settings=dealt_setup)
+```
+
 Capabilities:
 
 - `bots=(BotSpec(...),)` — implement `bot_move()`

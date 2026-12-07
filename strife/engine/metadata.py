@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -131,6 +131,11 @@ class GameMetadata:
 
     ``version`` and ``platform_version`` are stamped from ``plugin.toml`` at
     load. Authors set ``key`` (must match the manifest) and listing fields.
+
+    ``effective_settings(settings, player_count)`` is optional: given every
+    option's saved value, return the values a table of ``player_count``
+    actually plays (keys left out are played as saved). The lobby card shows
+    those. It must be pure and cheap; the card calls it on every refresh.
     """
 
     key: str
@@ -154,6 +159,9 @@ class GameMetadata:
     roles: tuple[RoleSpec, ...] = ()
     supports_player_removal: bool | None = None
     how_to_play_link: str | None = None
+    effective_settings: (
+        Callable[[Mapping[str, Any], int], Mapping[str, Any]] | None
+    ) = None
 
     @property
     def supports_bots(self) -> bool:

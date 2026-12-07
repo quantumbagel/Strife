@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from strife.engine.metadata import OptionType, SettingOption
@@ -31,7 +32,7 @@ def choice_emoji_for(
     return default
 
 
-def format_setting_display(
+def format_setting_value(
     option: SettingOption,
     value: Any,
     *,
@@ -39,27 +40,53 @@ def format_setting_display(
     off_label: str = "Off",
 ) -> str:
     if option.type == OptionType.BOOL:
-        display_value = on_label if bool(value) else off_label
-    elif option.type == OptionType.CHOICE:
-        display_value = str(value).capitalize()
-    else:
-        display_value = str(value)
+        return on_label if bool(value) else off_label
+    if option.type == OptionType.CHOICE:
+        return str(value).capitalize()
+    return str(value)
+
+
+def format_setting_display(
+    option: SettingOption,
+    value: Any,
+    *,
+    on_label: str = "On",
+    off_label: str = "Off",
+) -> str:
+    display_value = format_setting_value(
+        option, value, on_label=on_label, off_label=off_label
+    )
     return f"{option.title}: {display_value}"
 
 
 def format_settings_rules(
     options: tuple[SettingOption, ...],
-    settings: dict[str, Any],
+    settings: Mapping[str, Any],
     *,
     on_label: str,
     off_label: str,
+    effective: Mapping[str, Any] | None = None,
+    adjusted: Callable[[str, str], str] | None = None,
 ) -> list[str]:
-    return [
-        format_setting_display(
-            option,
-            settings.get(option.key, option.default),
-            on_label=on_label,
-            off_label=off_label,
+    """One ``Title: value`` line per option.
+
+    With ``effective`` (what the table actually plays), each line shows that
+    value; where it differs from ``settings``, ``adjusted(line, requested)``
+    rewrites the line to name the requested value.
+    """
+    lines: list[str] = []
+    for option in options:
+        requested = settings.get(option.key, option.default)
+        value = requested if effective is None else effective.get(option.key, requested)
+        line = format_setting_display(
+            option, value, on_label=on_label, off_label=off_label
         )
-        for option in options
-    ]
+        if adjusted is not None and value != requested:
+            line = adjusted(
+                line,
+                format_setting_value(
+                    option, requested, on_label=on_label, off_label=off_label
+                ),
+            )
+        lines.append(line)
+    return lines

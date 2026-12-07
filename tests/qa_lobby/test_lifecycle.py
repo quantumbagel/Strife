@@ -84,6 +84,24 @@ def _limit_issues(message: dict[str, Any]) -> list[str]:
     return issues
 
 
+def _card_shows_setting(
+    harness: BotHarness, card: str, title: str, value: object, *, players: int
+) -> bool:
+    """The card's line for *title* shows the saved *value*.
+
+    Either as played, or named as the saved value the table overrides.
+    """
+    lines = card.splitlines()
+    if f"{title}: {value}" in lines:
+        return True
+    suffix = harness.t(
+        "lobby.rule_adjusted", rule="", requested=value, players=players
+    )
+    return any(
+        line.startswith(f"{title}: ") and line.endswith(suffix) for line in lines
+    )
+
+
 async def _end_lobby(user: FakeUser) -> None:
     if occupancy(user.harness, user.id) is None:
         return
@@ -243,13 +261,25 @@ async def test_leaving_the_guild_releases_the_player(harness: BotHarness) -> Non
 
 
 async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> None:
-    """The card shows the requested settings; the thread states the real deal.
+    """The card and the thread both state the deal for the current table.
 
     Mafia are capped at ``max(1, (players - 2) // 2)``, a doctor needs five
-    players and a detective six.
+    players and a detective six. The card names the saved value it overrides.
     """
     on = harness.t("lobby.on_label")
+    off = harness.t("lobby.off_label")
     problems: list[str] = []
+
+    def _adjusted(rule: str, requested: str, players: int) -> str:
+        return harness.t(
+            "lobby.rule_adjusted", rule=rule, requested=requested, players=players
+        )
+
+    def _expect_card_lines(card: str, label: str, lines: list[str]) -> None:
+        shown = card.splitlines()
+        for line in lines:
+            if line not in shown:
+                problems.append(f"{label} card did not show {line!r}\n{card[-700:]}")
 
     async def _dealt_setup(thread_id: int) -> str:
         await harness.wait_for(
@@ -288,12 +318,15 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
         four,
         {"mafia_count": 4, "enable_doctor": True, "enable_detective": True},
     )
-    if f"Mafia Count: 4" not in card:
-        problems.append(f"4p card did not advertise Mafia Count: 4\n{card[-700:]}")
-    if f"Doctor: {on}" not in card:
-        problems.append(f"4p card did not advertise Doctor: {on}\n{card[-700:]}")
-    if f"Detective: {on}" not in card:
-        problems.append(f"4p card did not advertise Detective: {on}\n{card[-700:]}")
+    _expect_card_lines(
+        card,
+        "4p",
+        [
+            _adjusted("Mafia Count: 1", "4", 4),
+            _adjusted(f"Doctor: {off}", on, 4),
+            _adjusted(f"Detective: {off}", on, 4),
+        ],
+    )
     expected = {"mafia": 1, "doctor": 0, "detective": 0, "villager": 3}
     if _counts(roles) != expected:
         problems.append(f"4p with 4 mafia requested should deal {expected}, dealt {roles}")
@@ -315,12 +348,15 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
 
     five = [*four, harness.eve]
     card, roles, thread = await _scenario(five, None)
-    if "Mafia Count: 2" not in card:
-        problems.append(f"5p card did not advertise Mafia Count: 2\n{card[-700:]}")
-    if f"Doctor: {on}" not in card:
-        problems.append(f"5p card did not advertise Doctor: {on}\n{card[-700:]}")
-    if f"Detective: {on}" not in card:
-        problems.append(f"5p card did not advertise Detective: {on}\n{card[-700:]}")
+    _expect_card_lines(
+        card,
+        "5p",
+        [
+            _adjusted("Mafia Count: 1", "2", 5),
+            f"Doctor: {on}",
+            _adjusted(f"Detective: {off}", on, 5),
+        ],
+    )
     expected = {"mafia": 1, "doctor": 1, "detective": 0, "villager": 3}
     if _counts(roles) != expected:
         problems.append(f"5p with default settings should deal {expected}, dealt {roles}")
@@ -634,7 +670,7 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                         )
                         await harness.alice.select(view, [raw], custom_id=sel.custom_id)
                         card = text(refresh_message(harness, lobby))
-                        if f"{title}: {label}" not in card:
+                        if not _card_shows_setting(harness, card, title, label, players=1):
                             problems.append(f"{key} {title} did not stick at {label}: {card[-300:]}")
                     view = await _rules(lobby)
                     sel = next(
@@ -644,7 +680,9 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                     )
                     forged = await harness.bob.select(view, ["false"], custom_id=sel.custom_id)
                     card = text(refresh_message(harness, lobby))
-                    if f"{title}: {off}" in card and f"{title}: {on}" not in card:
+                    if _card_shows_setting(
+                        harness, card, title, off, players=1
+                    ) and not _card_shows_setting(harness, card, title, on, players=1):
                         if not harness.shows(forged.text(), "lobby.creator_only"):
                             problems.append(f"{key} non-creator changed {title}")
                     view = await _rules(lobby)
@@ -655,7 +693,9 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                     )
                     forged = await harness.alice.select(view, ["yes"], custom_id=sel.custom_id)
                     card = text(refresh_message(harness, lobby))
-                    if f"{title}: {off}" in card and not harness.shows(forged.text(), "common.error"):
+                    if _card_shows_setting(
+                        harness, card, title, off, players=1
+                    ) and not harness.shows(forged.text(), "common.error"):
                         problems.append(f"{key} forged bool 'yes' stored {title} as off")
                     rejected = await harness.alice.slash(
                         "strife", subcommand="lobby option", key=option.key, value="yes"
@@ -687,7 +727,7 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                                 opened, **modal_fields(opened.modal, str(bound))
                             )
                         card = text(refresh_message(harness, lobby))
-                        if f"{title}: {bound}" not in card:
+                        if not _card_shows_setting(harness, card, title, bound, players=1):
                             problems.append(f"{key} {title} did not stick at {bound}: {card[-300:]}")
                     for bad in (str(minimum_i - 1), str(maximum_i + 1), "abc"):
                         rejected = await harness.alice.slash(
@@ -732,7 +772,9 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                         )
                         await harness.alice.select(view, [value], custom_id=sel.custom_id)
                         card = text(refresh_message(harness, lobby))
-                        if f"{title}: {value.capitalize()}" not in card:
+                        if not _card_shows_setting(
+                            harness, card, title, value.capitalize(), players=1
+                        ):
                             problems.append(f"{key} {title} did not stick at {value}: {card[-300:]}")
                     rejected = await harness.alice.slash(
                         "strife",

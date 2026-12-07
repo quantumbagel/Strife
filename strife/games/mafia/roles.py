@@ -1,20 +1,37 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from strife.engine.metadata import GameMetadata
+
+
+def dealt_setup(settings: Mapping[str, Any], player_count: int) -> dict[str, Any]:
+    """The setup a table of ``player_count`` is actually dealt.
+
+    Mafia are capped so town still outnumbers them after one night kill; a
+    doctor needs five players and a detective six. The lobby card and the deal
+    both read this.
+    """
+    mafia_count = int(settings.get("mafia_count", 2))
+    max_mafia = max(1, (player_count - 2) // 2)
+    return {
+        "mafia_count": min(mafia_count, max_mafia),
+        "enable_doctor": bool(settings.get("enable_doctor", True))
+        and player_count >= 5,
+        "enable_detective": bool(settings.get("enable_detective", True))
+        and player_count >= 6,
+    }
 
 
 def compose_roles(
     meta: GameMetadata, player_count: int, settings: dict, rng
 ) -> list[str]:
-    mafia_count = int(settings.get("mafia_count", 2))
-    # Town still outnumbers mafia after one night kill. The lobby card shows
-    # the requested count; the match states the count that is actually dealt.
-    max_mafia = max(1, (player_count - 2) // 2)
-    mafia_count = min(mafia_count, max_mafia)
-    roles: list[str] = ["mafia"] * mafia_count
-    if settings.get("enable_doctor", True) and player_count >= 5:
+    setup = dealt_setup(settings, player_count)
+    roles: list[str] = ["mafia"] * setup["mafia_count"]
+    if setup["enable_doctor"]:
         roles.append("doctor")
-    if settings.get("enable_detective", True) and player_count >= 6:
+    if setup["enable_detective"]:
         roles.append("detective")
     while len(roles) < player_count:
         roles.append("villager")

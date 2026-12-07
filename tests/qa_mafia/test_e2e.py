@@ -17,6 +17,7 @@ from tests.harness.driver import (
     assert_released,
     create_lobby,
     forfeit,
+    join_lobby,
     live_game,
     start_match,
     wait_finished,
@@ -26,7 +27,9 @@ from tests.harness.render import (
     buttons,
     find_lobby,
     private_blob,
+    refresh_message,
     selects,
+    shows_user,
     text,
 )
 from tests.harness.users import FakeUser
@@ -236,22 +239,48 @@ async def _move(harness: BotHarness, thread_id: int, source: str) -> dict[str, A
 
 @pytest.mark.timeout(90)
 async def test_small_table_lobby_rules_match_the_deal(harness: BotHarness) -> None:
-    """Default card says 2 mafia, Doctor On, Detective On. The deal must match or say so."""
+    """Defaults are 2 mafia, Doctor On, Detective On. A small table's card shows the
+    smaller deal it gets, naming the saved value, and the deal matches the card."""
     problems: list[str] = []
+    on, off = harness.t("lobby.on_label"), harness.t("lobby.off_label")
+
+    def adjusted(rule: str, requested: str, players: int) -> str:
+        return harness.t(
+            "lobby.rule_adjusted", rule=rule, requested=requested, players=players
+        )
+
     groups = (
-        [harness.alice, harness.bob, harness.carol, harness.dave],
-        [harness.alice, harness.bob, harness.carol, harness.dave, harness.eve],
+        (
+            [harness.alice, harness.bob, harness.carol, harness.dave],
+            [
+                adjusted("Mafia Count: 1", "2", 4),
+                adjusted(f"Doctor: {off}", on, 4),
+                adjusted(f"Detective: {off}", on, 4),
+            ],
+            {"mafia": 1, "doctor": 0, "detective": 0},
+        ),
+        (
+            [harness.alice, harness.bob, harness.carol, harness.dave, harness.eve],
+            [
+                adjusted("Mafia Count: 1", "2", 5),
+                f"Doctor: {on}",
+                adjusted(f"Detective: {off}", on, 5),
+            ],
+            {"mafia": 1, "doctor": 1, "detective": 0},
+        ),
     )
-    for humans in groups:
+    for humans, card_lines, card_deal in groups:
         lobby = await _open_lobby(harness, humans)
-        rules = text(lobby)
-        assert "Mafia Count: 2" in rules, rules
-        assert "Doctor: On" in rules, rules
-        assert "Detective: On" in rules, rules
+        rules = text(lobby).splitlines()
+        for line in card_lines:
+            assert line in rules, (line, rules)
         thread = await _ready_and_thread(harness, lobby, humans)
         try:
             roles = list((await _user_roles(harness, thread.id, humans)).values())
             counts = Counter(roles)
+            dealt = {role: counts[role] for role in card_deal}
+            if dealt != card_deal:
+                problems.append(f"n={len(humans)} card={card_deal} dealt={dict(counts)}")
             row = await harness.match_row(thread_id=thread.id)
             assert row is not None
             stored = _as_dict(row["settings"])
@@ -277,6 +306,46 @@ async def test_small_table_lobby_rules_match_the_deal(harness: BotHarness) -> No
 
 
 @pytest.mark.timeout(90)
+async def test_lobby_card_follows_the_table_as_players_join_and_leave(
+    harness: BotHarness,
+) -> None:
+    """With 4 mafia saved, the card shows the deal for each table size."""
+    on, off = harness.t("lobby.on_label"), harness.t("lobby.off_label")
+
+    def adjusted(rule: str, requested: str, players: int) -> str:
+        return harness.t(
+            "lobby.rule_adjusted", rule=rule, requested=requested, players=players
+        )
+
+    def expected(players: int) -> list[str]:
+        mafia = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 2}[players]
+        return [
+            adjusted(f"Mafia Count: {mafia}", "4", players),
+            f"Doctor: {on}" if players >= 5 else adjusted(f"Doctor: {off}", on, players),
+            f"Detective: {on}"
+            if players >= 6
+            else adjusted(f"Detective: {off}", on, players),
+        ]
+
+    def assert_card(lobby: dict[str, Any], players: int) -> None:
+        rules = text(refresh_message(harness, lobby)).splitlines()
+        for line in expected(players):
+            assert line in rules, (players, line, rules)
+
+    lobby = await create_lobby(harness, harness.alice, "mafia")
+    lobby = await apply_lobby_settings(harness.alice, lobby, {"mafia_count": 4})
+    assert_card(lobby, 1)
+    joiners = [harness.bob, harness.carol, harness.dave, harness.eve, harness.owner]
+    for players, joiner in enumerate(joiners, start=2):
+        lobby = await join_lobby(harness, lobby, joiner)
+        assert_card(lobby, players)
+    await harness.owner.click(refresh_message(harness, lobby), source="leave")
+    lobby = refresh_message(harness, lobby)
+    assert not shows_user(lobby, harness.owner)
+    assert_card(lobby, 5)
+
+
+@pytest.mark.timeout(90)
 async def test_six_player_default_deal_matches_the_lobby(harness: BotHarness) -> None:
     humans = [
         harness.alice,
@@ -287,10 +356,10 @@ async def test_six_player_default_deal_matches_the_lobby(harness: BotHarness) ->
         harness.owner,
     ]
     lobby = await _open_lobby(harness, humans)
-    rules = text(lobby)
-    assert "Mafia Count: 2" in rules
-    assert "Doctor: On" in rules
-    assert "Detective: On" in rules
+    on = harness.t("lobby.on_label")
+    rules = text(lobby).splitlines()
+    for line in ("Mafia Count: 2", f"Doctor: {on}", f"Detective: {on}"):
+        assert line in rules, (line, rules)
     thread = await _ready_and_thread(harness, lobby, humans)
     try:
         counts = Counter((await _user_roles(harness, thread.id, humans)).values())

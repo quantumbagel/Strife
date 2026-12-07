@@ -176,11 +176,25 @@ def build_lobby_view(
     container.add_separator()
 
     if meta.settings:
+        requested = {
+            option.key: lobby.settings.get(option.key, option.default)
+            for option in meta.settings
+        }
+        players = lobby.total_players
+        effective = (
+            meta.effective_settings(requested, players)
+            if meta.effective_settings is not None
+            else None
+        )
         rule_lines = format_settings_rules(
             meta.settings,
-            lobby.settings,
+            requested,
             on_label=text.get("lobby.on_label"),
             off_label=text.get("lobby.off_label"),
+            effective=effective,
+            adjusted=lambda line, value: text.get(
+                "lobby.rule_adjusted", rule=line, requested=value, players=players
+            ),
         )
         container.add_text(
             TextDisplay(

@@ -3,12 +3,14 @@
 ``compose_roles`` is what a match actually deals. The saved settings are a
 request: mafia are capped at ``max(1, (players - 2) // 2)`` so town still
 outnumbers them after one night kill, a doctor needs five players and a
-detective six. ``describe_deal`` is the thread line that states the real deal.
+detective six. ``describe_deal`` is the thread line that states the real deal,
+and ``META.effective_settings`` is what the lobby card shows for a table size.
 """
 
 from __future__ import annotations
 
 import random
+from collections import Counter
 
 from strife.games.mafia import META
 from strife.games.mafia.roles import compose_roles, describe_deal
@@ -47,3 +49,26 @@ def test_five_players_deal_two_mafia_and_a_detective() -> None:
         assert "1 mafia (capped from 2)" in line, line
         assert "no doctor" not in line, line
         assert "no detective" in line, line
+
+
+def test_lobby_card_settings_match_the_deal_at_every_table_size() -> None:
+    """The card's per-table settings are exactly what ``compose_roles`` deals."""
+    assert META.effective_settings is not None
+    for players in range(1, 13):
+        for mafia_count in range(1, 5):
+            for doctor in (True, False):
+                for detective in (True, False):
+                    saved = {
+                        "mafia_count": mafia_count,
+                        "enable_doctor": doctor,
+                        "enable_detective": detective,
+                    }
+                    shown = META.effective_settings(saved, players)
+                    dealt = Counter(
+                        compose_roles(META, players, saved, random.Random(players))
+                    )
+                    assert shown == {
+                        "mafia_count": dealt["mafia"],
+                        "enable_doctor": dealt["doctor"] == 1,
+                        "enable_detective": dealt["detective"] == 1,
+                    }, (players, saved, dealt)
