@@ -11,7 +11,9 @@ from pathlib import Path
 import asyncpg
 import pytest
 
+import strife.matchmaking.finalizer as finalizer_mod
 import strife.session.lifecycle as lifecycle_mod
+import strife.session.writer as writer_mod
 from strife.persistence.migrator import _MIGRATION_LOCK_KEY, Migrator
 from strife.persistence.pool import (
     create_pool,
@@ -27,7 +29,13 @@ from strife.persistence.repositories import (
     UserRepository,
 )
 from tests.harness.bot import REPO_ROOT, BotHarness
-from tests.harness.driver import assert_released, click_tile, start_match
+from tests.harness.driver import (
+    assert_released,
+    click_tile,
+    forfeit,
+    start_match,
+    wait_resumed,
+)
 from tests.harness.postgres import PostgresProvider
 from tests.harness.render import all_public_text, tictactoe_board
 
@@ -52,6 +60,43 @@ CREATE TRIGGER strife_db_restarting
 BEFORE UPDATE ON matches
 FOR EACH ROW EXECUTE FUNCTION strife_db_restarting();
 """
+
+# Every write the bot makes fails as if Postgres were restarting: new move
+# rows and any update of a match row (status flip, board message id).
+_WRITES_DOWN = """
+CREATE OR REPLACE FUNCTION strife_db_down() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'the database system is starting up' USING ERRCODE = '57P03';
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER strife_db_down_moves
+BEFORE INSERT ON moves FOR EACH ROW EXECUTE FUNCTION strife_db_down();
+CREATE TRIGGER strife_db_down_matches
+BEFORE UPDATE ON matches FOR EACH ROW EXECUTE FUNCTION strife_db_down();
+"""
+_WRITES_UP = """
+DROP TRIGGER strife_db_down_moves ON moves;
+DROP TRIGGER strife_db_down_matches ON matches;
+"""
+
+
+def _short_save_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seconds instead of minutes: writer drain, final-save window, later retries."""
+    monkeypatch.setattr(lifecycle_mod, "_FINAL_SAVE_RETRY_SECONDS", 1.0)
+    monkeypatch.setattr(lifecycle_mod, "_FINAL_SAVE_FIRST_DELAY_SECONDS", 0.2)
+    monkeypatch.setattr(lifecycle_mod, "_FINAL_SAVE_MAX_DELAY_SECONDS", 0.5)
+    monkeypatch.setattr(writer_mod, "_STOP_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(writer_mod, "_CANCEL_APPEND_SECONDS", 0.5)
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_FIRST_DELAY_SECONDS", 0.2)
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_MAX_DELAY_SECONDS", 0.5)
+
+
+async def _tile_sources(harness: BotHarness, match_id: int) -> list[str]:
+    return [
+        m["source"]
+        for m in await harness.moves(match_id)
+        if str(m["source"]).startswith("tile_")
+    ]
 
 
 async def _play_to_last_move(harness: BotHarness, thread_id: int) -> dict:
@@ -319,10 +364,13 @@ async def test_final_save_outlasts_a_database_restart_longer_than_four_seconds(
     await assert_released(harness, harness.alice, harness.bob)
 
 
-async def test_final_save_blocked_by_a_lock_gives_up_instead_of_hanging(
+async def test_final_save_blocked_by_a_lock_frees_players_and_lands_later(
     boot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(lifecycle_mod, "_FINAL_SAVE_RETRY_SECONDS", 3.0)
+    monkeypatch.setattr(writer_mod, "_STOP_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_FIRST_DELAY_SECONDS", 0.2)
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_MAX_DELAY_SECONDS", 0.5)
     harness: BotHarness = await boot(
         settings_overrides={"database_command_timeout": 1.0}
     )
@@ -343,17 +391,173 @@ async def test_final_save_blocked_by_a_lock_gives_up_instead_of_hanging(
         await click_tile(harness.alice, board, *_WIN[-1])
         await harness.wait_for(
             lambda: harness.shows(
-                all_public_text(harness, thread.id), "match.save_failed"
+                all_public_text(harness, thread.id), "match.save_pending"
             ),
             timeout=45.0,
-            message="final save hung on a locked row instead of giving up",
+            message="final save hung on a locked row instead of moving on",
         )
         await assert_released(harness, harness.alice, harness.bob)
+        live = await harness.match_row(match_id=match_id)
+        assert live is not None and live["status"] == "live"
         await lock.rollback()
     finally:
         await holder.close()
+    finished = await harness.wait_status(match_id, "completed", timeout=20.0)
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.alice.id] == "win"
+    assert results[harness.bob.id] == "loss"
+    assert not harness.shows(all_public_text(harness, thread.id), "match.save_failed")
+
+
+async def _finish_during_outage(harness: BotHarness) -> tuple[int, int]:
+    """Win a match whose last three moves and result hit a database outage.
+
+    Returns (thread id, match id) once the final-save window has passed.
+    """
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    board = tictactoe_board(harness, thread.id)
+    actors = (harness.alice, harness.bob)
+    for i, (col, row_i) in enumerate(_WIN[:2]):
+        board = await click_tile(actors[i % 2], board, col, row_i)
+
+    async def _first_two_stored() -> bool:
+        return len(await _tile_sources(harness, match_id)) == 2
+
+    await harness.wait_for(_first_two_stored, message="opening moves never stored")
+
+    await harness.db.execute(_WRITES_DOWN)
+    for i, (col, row_i) in enumerate(_WIN[2:], start=2):
+        board = await click_tile(actors[i % 2], board, col, row_i)
+    # Past the final-save window: players go free, the result waits in memory.
+    await harness.wait_for(
+        lambda: harness.shows(all_public_text(harness, thread.id), "match.save_pending"),
+        timeout=15.0,
+        message="no save_pending notice after the final-save window",
+    )
+    await assert_released(harness, harness.alice, harness.bob)
+    during = await harness.match_row(match_id=match_id)
+    assert during is not None and during["status"] == "live"
+    assert len(await _tile_sources(harness, match_id)) == 2
+    return thread.id, match_id
+
+
+async def test_final_save_after_a_long_outage_stores_the_result_and_every_move(
+    harness: BotHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_save_windows(monkeypatch)
+    thread_id, match_id = await _finish_during_outage(harness)
+
+    await harness.db.execute(_WRITES_UP)
+    finished = await harness.wait_status(match_id, "completed", timeout=15.0)
+    results = await harness.player_results(match_id)
+    assert results[harness.alice.id] == "win"
+    assert results[harness.bob.id] == "loss"
+    assert await _tile_sources(harness, match_id) == [
+        f"tile_{col}{row_i}" for col, row_i in _WIN
+    ]
+    assert int(finished["total_turns"]) == len(_WIN)
+    await harness.wait_for(
+        lambda: harness.shows(
+            all_public_text(harness, thread_id), "match.save_recovered"
+        ),
+        message="no notice once the result was saved",
+    )
+    assert not harness.shows(all_public_text(harness, thread_id), "match.save_failed")
+
+
+async def test_shutdown_makes_a_last_attempt_at_a_pending_final_save(
+    harness: BotHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_save_windows(monkeypatch)
+    # Only shutdown's attempt can save it.
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_FIRST_DELAY_SECONDS", 600.0)
+    thread_id, match_id = await _finish_during_outage(harness)
+
+    await harness.db.execute(_WRITES_UP)
+    await asyncio.wait_for(harness.restart(), timeout=30.0)
+    finished = await harness.match_row(match_id=match_id)
+    assert finished is not None and finished["status"] == "completed"
+    results = await harness.player_results(match_id)
+    assert results[harness.alice.id] == "win"
+    assert results[harness.bob.id] == "loss"
+    assert await _tile_sources(harness, match_id) == [
+        f"tile_{col}{row_i}" for col, row_i in _WIN
+    ]
+    await harness.settle()
+    assert not harness.shows(
+        all_public_text(harness, thread_id), "match.session_resumed"
+    )
+    await assert_released(harness, harness.alice, harness.bob)
+
+
+async def test_restart_before_the_database_is_back_resumes_from_the_last_stored_move(
+    harness: BotHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The known limit: a pending result lives in memory only."""
+    _short_save_windows(monkeypatch)
+    monkeypatch.setattr(finalizer_mod, "_PENDING_SAVE_FIRST_DELAY_SECONDS", 600.0)
+    thread_id, match_id = await _finish_during_outage(harness)
+
+    async def _database_back(database_url: str, *_: object) -> None:
+        conn = await asyncpg.connect(database_url)
+        try:
+            await conn.execute(_WRITES_UP)
+        finally:
+            await conn.close()
+
+    await asyncio.wait_for(harness.restart(before_boot=_database_back), timeout=30.0)
+    await wait_resumed(harness, thread_id)
     live = await harness.match_row(match_id=match_id)
     assert live is not None and live["status"] == "live"
+    assert await _tile_sources(harness, match_id) == [
+        f"tile_{col}{row_i}" for col, row_i in _WIN[:2]
+    ]
+
+
+async def test_forfeit_during_a_long_outage_is_recorded_once_the_database_is_back(
+    harness: BotHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_save_windows(monkeypatch)
+    thread = await start_match(
+        harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    board = tictactoe_board(harness, thread.id)
+    board = await click_tile(harness.alice, board, *_WIN[0])
+
+    async def _first_stored() -> bool:
+        return len(await _tile_sources(harness, match_id)) == 1
+
+    await harness.wait_for(_first_stored, message="opening move never stored")
+
+    await harness.db.execute(_WRITES_DOWN)
+    await click_tile(harness.bob, board, *_WIN[1])
+    await forfeit(harness.bob, thread.id)
+    await harness.wait_for(
+        lambda: harness.shows(all_public_text(harness, thread.id), "match.save_pending"),
+        timeout=15.0,
+        message="no save_pending notice after the forfeit's final-save window",
+    )
+    await assert_released(harness, harness.alice, harness.bob)
+    during = await harness.match_row(match_id=match_id)
+    assert during is not None and during["status"] == "live"
+
+    await harness.db.execute(_WRITES_UP)
+    finished = await harness.wait_status(match_id, "abandoned", "completed", timeout=15.0)
+    results = await harness.player_results(int(finished["id"]))
+    assert results[harness.alice.id] == "win"
+    assert results[harness.bob.id] == "loss"
+    moves = await harness.moves(match_id)
+    sources = [m["source"] for m in moves]
+    assert sources[:2] == [f"tile_{col}{row_i}" for col, row_i in _WIN[:2]], sources
+    assert {"forfeit", "game_end"} & set(sources[2:]), sources
 
 
 async def test_boot_migrates_past_a_short_command_timeout(boot, tmp_path: Path) -> None:

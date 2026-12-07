@@ -21,6 +21,9 @@ _PAUSE_TASK_TIMEOUT_SECONDS = 10.0
 _FINAL_SAVE_RETRY_SECONDS = 60.0
 _FINAL_SAVE_FIRST_DELAY_SECONDS = 0.5
 _FINAL_SAVE_MAX_DELAY_SECONDS = 8.0
+# _finish_with_retry: the database is still away after the window, and the
+# finalizer keeps the result to save once it is back.
+_SAVE_PENDING = object()
 
 
 class SessionLifecycleMixin:
@@ -125,41 +128,78 @@ class SessionLifecycleMixin:
 
     async def _finish_with_retry(
         self, finished: FinishedMatch, outcome: GameOutcome
-    ) -> tuple[int, str] | None:
+    ) -> tuple[int, str] | object | None:
         """Save the result, riding out a short database outage.
 
         Failures ``is_retryable_db_failure`` accepts are retried with backoff
         for ``_FINAL_SAVE_RETRY_SECONDS``; anything else gives up at once.
+        A longer outage hands the result to the finalizer, which keeps trying
+        after the players are released, and returns ``_SAVE_PENDING``.
         Returns None when the result could not be saved.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _FINAL_SAVE_RETRY_SECONDS
         delay = _FINAL_SAVE_FIRST_DELAY_SECONDS
         attempt = 0
-        while True:
-            attempt += 1
-            try:
-                return await self._finalizer.finish(finished, outcome)
-            except Exception as exc:  # noqa: BLE001
-                remaining = deadline - loop.time()
-                if not is_retryable_db_failure(exc) or remaining <= 0:
-                    log.exception(
-                        "Failed to persist match for thread %s (attempt %s); giving up",
+        try:
+            while True:
+                attempt += 1
+                try:
+                    return await self._finalizer.finish(finished, outcome)
+                except Exception as exc:  # noqa: BLE001
+                    remaining = deadline - loop.time()
+                    retryable = is_retryable_db_failure(exc)
+                    if (
+                        retryable
+                        and remaining <= 0
+                        and self._defer_final_save(finished, outcome)
+                    ):
+                        log.warning(
+                            "Failed to persist match for thread %s (attempt %s): %r; "
+                            "saving it in the background once the database is back",
+                            self.thread_id,
+                            attempt,
+                            exc,
+                        )
+                        return _SAVE_PENDING
+                    if not retryable or remaining <= 0:
+                        log.exception(
+                            "Failed to persist match for thread %s (attempt %s); "
+                            "giving up",
+                            self.thread_id,
+                            attempt,
+                        )
+                        return None
+                    wait = min(delay, remaining)
+                    log.warning(
+                        "Failed to persist match for thread %s (attempt %s): %r; "
+                        "retrying in %.1fs",
                         self.thread_id,
                         attempt,
+                        exc,
+                        wait,
                     )
-                    return None
-                wait = min(delay, remaining)
-                log.warning(
-                    "Failed to persist match for thread %s (attempt %s): %r; "
-                    "retrying in %.1fs",
-                    self.thread_id,
-                    attempt,
-                    exc,
-                    wait,
-                )
-                await asyncio.sleep(wait)
-                delay = min(delay * 2, _FINAL_SAVE_MAX_DELAY_SECONDS)
+                    await asyncio.sleep(wait)
+                    delay = min(delay * 2, _FINAL_SAVE_MAX_DELAY_SECONDS)
+        except asyncio.CancelledError:
+            # Shutdown cut the window short: the finalizer makes the last attempt.
+            self._defer_final_save(finished, outcome)
+            raise
+
+    def _defer_final_save(self, finished: FinishedMatch, outcome: GameOutcome) -> bool:
+        try:
+            return self._finalizer.defer_finish(
+                finished, outcome, on_saved=self._announce_late_save
+            )
+        except Exception:  # noqa: BLE001
+            log.exception(
+                "Failed to keep the result of thread %s for a later save",
+                self.thread_id,
+            )
+            return False
+
+    async def _announce_late_save(self, saved: tuple[int, str]) -> None:
+        await self._notify_thread(self.text.get("match.save_recovered"))
 
     async def _finalize(self, outcome: GameOutcome, *, status: str) -> None:
         async with self.lock:
@@ -247,10 +287,12 @@ class SessionLifecycleMixin:
                 log.exception("Failed to flush moves for thread %s", self.thread_id)
             match_id, code = 0, self._match_code or ""
             saved = await self._finish_with_retry(finished, outcome)
-            if saved is not None:
+            if isinstance(saved, tuple):
                 match_id, code = saved
                 persist_ok = True
-            if not persist_ok:
+            elif saved is _SAVE_PENDING:
+                await self._notify_thread(self.text.get("match.save_pending"))
+            else:
                 await self._notify_thread(self.text.get("match.save_failed"))
             if persist_ok and not self._guild_gone:
                 try:

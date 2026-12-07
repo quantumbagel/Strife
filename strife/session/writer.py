@@ -13,6 +13,9 @@ log = get_logger("session.writer")
 _RETRY_INITIAL_SECONDS = 0.5
 _RETRY_MAX_SECONDS = 30.0
 _CANCEL_APPEND_SECONDS = 5.0
+# stop() waits this long for queued moves. A tail it gives up on is not lost:
+# finish() and pause() write the whole in-memory log again.
+_STOP_TIMEOUT_SECONDS = 10.0
 
 
 class MoveWriter:
@@ -44,7 +47,9 @@ class MoveWriter:
     async def flush(self) -> None:
         await self._queue.join()
 
-    async def stop(self, timeout: float = 10.0) -> None:
+    async def stop(self, timeout: float | None = None) -> None:
+        if timeout is None:
+            timeout = _STOP_TIMEOUT_SECONDS
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         if not self._failed:

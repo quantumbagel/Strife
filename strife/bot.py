@@ -93,6 +93,7 @@ class StrifeBot(commands.AutoShardedBot):
         self.config = None
         self.lifecycle: LifecycleService | None = None
         self.lobby: LobbyService | None = None
+        self.finalizer: SessionFinalizer | None = None
         self.changelogs: ChangelogCatalog | None = None
         self.about: AboutService | None = None
         self._background_tasks: list[asyncio.Task] = []
@@ -128,6 +129,8 @@ class StrifeBot(commands.AutoShardedBot):
                 # write first; close() then skips its usual cleanup.
                 if self.pool is not None:
                     self.pool.terminate()
+                if self.finalizer is not None:
+                    self.finalizer.abort()
                 # A session that is "pausing" ignores input and, when its task is
                 # cancelled, returns instead of finalizing the match.
                 if self.sessions is not None:
@@ -238,7 +241,9 @@ class StrifeBot(commands.AutoShardedBot):
             matches=self.matches,
             users=users,
             guilds=guilds,
+            may_write=self._holds_database,
         )
+        self.finalizer = finalizer
 
         self.lobby = LobbyService(
             self,
@@ -366,6 +371,11 @@ class StrifeBot(commands.AutoShardedBot):
             self.shard_count or 1,
             len(self.guilds),
         )
+
+    def _holds_database(self) -> bool:
+        """False while the single-instance lock is lost: writes could clobber another process."""
+        lock = getattr(self, "instance_lock", None)
+        return lock is None or lock.held
 
     async def wait_until_live_resumed(self) -> None:
         await self._live_resume_done.wait()
@@ -599,6 +609,8 @@ class StrifeBot(commands.AutoShardedBot):
             if lock is not None and lock.fenced is not None:
                 # Another process serves the live matches now. Pausing sessions or
                 # closing lobbies would write over its work, so just stop them.
+                if self.finalizer is not None:
+                    self.finalizer.abort()
                 if self.lifecycle:
                     await self.lifecycle.stop()
                 stopping = [
@@ -651,6 +663,9 @@ class StrifeBot(commands.AutoShardedBot):
                         )
                 # Abandoned matches just registered offers of their own.
                 await self._close_rematch_offers()
+            # Results still waiting for the database get one last attempt.
+            if self.finalizer is not None:
+                await self.finalizer.close()
             # Matches are paused: a process waiting for the lock may take over now.
             if lock is not None:
                 await lock.release()

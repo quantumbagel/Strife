@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import random
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -44,6 +45,14 @@ class MatchFinalizer(Protocol):
     async def start_live(self, record: LiveMatchStart) -> tuple[int, str]: ...
 
     async def append_moves(self, match_id: int, moves: list[Move]) -> None: ...
+
+    def defer_finish(
+        self,
+        finished: FinishedMatch,
+        outcome: GameOutcome,
+        *,
+        on_saved: Callable[[tuple[int, str]], Awaitable[None]] | None = None,
+    ) -> bool: ...
 
     async def set_board_message(self, match_id: int, message_id: int) -> None: ...
 
@@ -268,7 +277,7 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         if writer is None:
             return
         try:
-            await writer.stop(timeout=10.0)
+            await writer.stop()
         except Exception:  # noqa: BLE001
             log.exception("Failed to flush move writer for thread %s", self.thread_id)
 

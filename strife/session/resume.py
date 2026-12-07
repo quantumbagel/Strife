@@ -353,6 +353,15 @@ class LiveMatchResumer:
         delay = _BACKGROUND_RETRY_INITIAL_SECONDS
         try:
             while True:
+                finalizer = getattr(bot, "finalizer", None)
+                if finalizer is not None and finalizer.has_pending_save(live.id):
+                    # It finished in this process; its result is waiting for
+                    # the database, and resuming would replay a shorter log.
+                    log.info(
+                        "Live match %s finished here and awaits its save; not resuming",
+                        live.id,
+                    )
+                    return
                 try:
                     async with self._slots:
                         await _resume_one(
