@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from typing import Any
@@ -14,6 +15,7 @@ from strife.games.spyfall.game import Spyfall as SpyfallRules
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     apply_lobby_settings,
+    assert_released,
     create_lobby,
     forfeit,
     join_lobby,
@@ -227,7 +229,10 @@ async def test_leaving_the_guild_releases_the_player(harness: BotHarness) -> Non
     await _wait_live(harness, thread.id)
     assert occupancy(harness, harness.dave.id) is not None
     harness.discord.member_leave(harness.guild_id, harness.dave.id)
-    await harness.settle()
+    # The forfeit writes to the database before any REST call, so settle()
+    # can return while the gateway handler is still running.
+    with contextlib.suppress(AssertionError):
+        await assert_released(harness, harness.dave)
     row = await harness.match_row(thread_id=thread.id)
     if occupancy(harness, harness.dave.id) is not None:
         status = None if row is None else row["status"]

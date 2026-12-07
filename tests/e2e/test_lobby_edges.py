@@ -18,6 +18,7 @@ from tests.harness.driver import (
     open_settings,
     open_settings_tab,
     set_default_channel,
+    wait_source,
 )
 from tests.harness.fake_discord import StoredChannel
 from tests.harness.operator import owner_command
@@ -899,6 +900,9 @@ async def test_creator_leaving_the_guild_starts_a_ready_lobby_like_leave(
         message="the unready creator leaving the guild did not autostart",
     )
     thread = harness.thread_for(harness.games_channel_id, name_contains="Liar")
+    # No click awaits this start: the gateway event's handler is still
+    # launching after the thread opens, so wait for the board like a player.
+    await wait_source(harness, thread.id, "bid")
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     seats = await harness.player_seats(row["id"])
