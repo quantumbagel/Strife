@@ -15,6 +15,8 @@ Live clicks and replay log rows are the same `Move` (`args`, `source`, `kind`).
 
 Talk to the host through `GameContext`: input, board updates, DMs, `record_event`, query replies. `ctx.turn_timeout_seconds` is the host’s per-turn budget when the match has a clock (`None` on CLI and replay). `async with ctx.turn_deadline(seconds=None)` spans that budget (or an explicit `seconds`) across several `request_input` / `request_inputs` calls — re-asking after an invalid submit does not reset the clock, even after the deadline has expired. After a restart, catch-up keeps the same budget and arms it when play goes live again. Replay and CLI are no-ops (`timeout_seconds` is accepted but not enforced).
 
+`ctx.paused_seconds(start, end)` returns how many seconds of `[start, end]` the host had the match's clocks paused (gateway outages). It counts only `outage` rows logged before the move `request_input(s)` last returned, so live play, catch-up after a restart and replay agree. Compare it with `Move.created_at`; naive datetimes are UTC. Games that time turns from `created_at` subtract it so players are not charged for an outage.
+
 `GameOutcome.results` is `dict[int, Result]` (`WIN` / `LOSS` / `DRAW`). `Result` is a `StrEnum`, so string comparisons still work.
 
 `player.mention` / `str(player)` is the display name (bots append ` (difficulty)`). The Discord host installs mention markup at startup.
@@ -79,6 +81,8 @@ Missing a required method **skips the game** (error log). The registry also skip
 
 Replays **re-run `play()`** against a `GameContext` that answers `request_input`, `request_inputs`, and `record_event` from the stored log (same seed and players). The engine snapshots frames at `update` / `request_*` boundaries via `render_replay`. Divergence between what `play()` asks for and the log raises `ReplayDivergence`. A replay whose log ends before the match does is unavailable. Live matches resume the same way after a restart (catch-up, then continue); they are not replayable until they end. Plugin updates while a match is live abandon it at the next boot unless the plugin **build** fingerprint (content hash of `*.py` and `plugin.toml`) is unchanged.
 
+**Final save during a database outage.** When a match ends, Strife retries saving the result for up to a minute while players stay seated. If the database is still unavailable, players are released and the thread says the result will be saved later. Strife keeps the full result and move log in memory and keeps retrying in the background, then posts a confirmation once it's saved. On a graceful shutdown it tries once more. If the process stops before the database returns, the next boot resumes the match from its last stored move. A process that loses the single-instance lock never writes a pending result.
+
 `ReplayFrame` is one snapshot: `index`, `turn_label`, `actor_seat`, `view`, `takeover_info`, `timestamp`. `freeze_view(view)` deep-copies a layout and disables every control.
 
 Matches persisted before log format 3 / platform 3.0 cannot be replayed.
@@ -119,11 +123,11 @@ Button(label="Rules", style=ButtonStyle.LINK, url="https://example.com/rules")
 | Kind | Who writes it | Examples | Replay |
 |------|---------------|----------|--------|
 | `game` | Every `request_input` / `request_inputs` answer, plus `record_event` | tile click, `day_outcome` | Consumed in order by replay |
-| `system` | Host | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike` | Metadata, banners, early end |
+| `system` | Host | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`, `outage` | Metadata, banners, early end |
 
 Seat events (system `bot_takeover`, and system `forfeit` with `args.removed`) are applied by the engine at the position of their log row — when `play()` next calls `request_input` / `request_inputs` / `record_event`, or before the move that follows them is returned. The game owns its own `Player` copies (`role_key`, `is_bot`); the session keeps a separate list. A non-removed `forfeit` can be a pending seat’s answer (it ends the match). `timeout_strike` is a host system row (count only; it does not call `remove_player`).
 
-Games only emit **`game`** via `record_event`. `record_event` rejects the five system names. Args must be JSON-serializable (`TypeError` otherwise).
+Games only emit **`game`** via `record_event`. `record_event` rejects the six system names. Args must be JSON-serializable (`TypeError` otherwise).
 
 Every player input is logged exactly once by the host when accepted. `record_event` rows are checkpoints your `play()` must emit identically on replay (`source` + `args`). `total_turns` counts **game** rows with `actor_seat is not None` (player inputs only).
 
@@ -181,6 +185,8 @@ Bots must return `kind` GAME moves and never host/system sources. `validate_bot_
 
 `async with ctx.turn_deadline(seconds=None):` — every inner `request_input` / `request_inputs` that omits `timeout_seconds` uses time remaining until the deadline set on entry (`seconds=None` → host turn timeout). An explicit `timeout_seconds` uses the smaller of the two. Replay and CLI: no-op (timeouts are accepted but not enforced).
 
+`ctx.paused_seconds(start, end)` — seconds of host pause inside `[start, end]`, from `outage` rows logged before the move just returned (0 when there are none).
+
 ## Settings
 
 ```python
@@ -188,6 +194,8 @@ mode = self.setting("first_move", "random")
 ```
 
 Falls back to the metadata default, then the argument.
+
+`GameMetadata.effective_settings` (optional) is `(settings: Mapping[str, Any], player_count: int) -> Mapping[str, Any]`. `settings` has every option's saved value (defaults filled in). Return the values a table of `player_count` actually plays; keys you leave out are played as saved. The lobby card shows these for the current player count and names the saved value where one differs (`lobby.rule_adjusted`). Keep it pure and cheap — it runs on every card refresh — and call the same function from your setup so the card and the deal cannot drift. Mafia uses it to show its capped mafia count and missing doctor/detective at small tables.
 
 ## Roles
 
@@ -205,6 +213,7 @@ Seat events are applied by the engine (see Move log). `remove_player` is called 
 - `pass` — AUTO_PASS (requires `"pass"` in that seat’s resolved sources) and strike when `pass` is allowed
 - `game_end` — cancelled or timed out
 - `bot_takeover` — **system** row, then the bot’s **game** move
+- `outage` — host system row `{"down": iso, "up": iso}` (UTC), logged when a gateway outage ends on every live match it paused; the engine skips it during catch-up and replay and feeds it to `ctx.paused_seconds`.
 
 `TurnBasedGame.take_turn` calls `on_timeout(move)` on `Interrupt.TIMEOUT` and `on_forfeit(move)` on `Interrupt.FORFEIT` instead of `apply_move`.
 
