@@ -40,14 +40,14 @@ All rules randomness must come from `self.rng`. `play()` must not read wall-cloc
 
 ## Versions
 
-This host is **platform 3.3.0**.
+This host is **platform 3.4.0**.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
 | `version`          | This plugin’s semver (Tic-Tac-Toe 1.0.0 vs Coup 1.0.0 are unrelated) |
 | `platform_version` | The game API this plugin was written for                             |
 
-`parse_version(value)` reads `major.minor.patch` (minor/patch optional). `platform_satisfies(required, host=PLATFORM_VERSION)` is true when majors match and the host is ≥ the target. A 3.0.0 game runs on 3.1.0 through 3.3.0; a 3.3.0 game does not run on 3.2.0; a 4.0.0 game does not run on 3.x.
+`parse_version(value)` reads `major.minor.patch` (minor/patch optional). `platform_satisfies(required, host=PLATFORM_VERSION)` is true when majors match and the host is ≥ the target. A 3.0.0 game runs on 3.1.0 through 3.4.0; a 3.4.0 game does not run on 3.3.0; a 4.0.0 game does not run on 3.x.
 
 `changelog.toml` is not a load gate. Players see it in `/strife about` → Changes. Keep the latest `[[release]].version` in sync with `plugin.toml`. Host notes: `changelog/bot.toml`, `changelog/platform.toml`.
 

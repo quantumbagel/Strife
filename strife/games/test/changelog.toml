@@ -1,23 +1,28 @@
 [[release]]
+version = "1.1.2"
+date = "2026-12-06"
+summary = "A forfeit that leaves one player ends the test."
+fixed = [
+    "A forfeit that leaves one player ends the match instead of waiting for that player to time out",
+    "Replay steps before phase 3 show the phase and last interaction instead of collapsing into one",
+]
+
+[[release]]
 version = "1.1.1"
 date = "2026-10-04"
 summary = "A silent confirm window no longer loops forever."
 fixed = [
-  "If nobody confirms a secret before the window closes, the test moves on",
+    "If nobody confirms a secret before the window closes, the test moves on",
 ]
 
 [[release]]
 version = "1.1.0"
 date = "2026-10-04"
 summary = "Shows the 2.0 game API."
-changed = [
-  "Demonstrates render_replay and replay labels",
-]
+changed = ["Demonstrates render_replay and replay labels"]
 
 [[release]]
 version = "1.0.0"
 date = "2026-09-07"
 summary = "Kitchen sink for the game API."
-added = [
-  "Layouts, group input, peeks, DMs, and settings",
-]
+added = ["Layouts, group input, peeks, DMs, and settings"]

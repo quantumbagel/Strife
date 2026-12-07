@@ -1,12 +1,23 @@
 [[release]]
+version = "1.1.4"
+date = "2026-12-06"
+summary = "No spy, no game."
+changed = [
+    "Replays of older matches that kept going after the spy left can no longer be opened",
+]
+fixed = [
+    "If the spy leaves between turns, the other players win right away instead of playing on without a spy",
+]
+
+[[release]]
 version = "1.1.3"
 date = "2026-10-17"
 summary = "Votes count the way they were cast."
 fixed = [
-  "A guilty vote still counts if that player leaves after voting",
-  "Timing out on a vote is not counted as voting innocent",
-  "Players who already left no longer show up as pending voters",
-  "A bot spy's name is bold once on the final board",
+    "A guilty vote still counts if that player leaves after voting",
+    "Timing out on a vote is not counted as voting innocent",
+    "Players who already left no longer show up as pending voters",
+    "A bot spy's name is bold once on the final board",
 ]
 
 [[release]]
@@ -14,7 +25,7 @@ version = "1.1.2"
 date = "2026-10-05"
 summary = "Internal cleanup."
 changed = [
-  "Removed code no game could reach; play is unchanged. Matches live during the update end instead of resuming",
+    "Removed code no game could reach; play is unchanged. Matches live during the update end instead of resuming",
 ]
 
 [[release]]
@@ -22,31 +33,29 @@ version = "1.1.1"
 date = "2026-10-04"
 summary = "Invalid clicks share the discussion clock."
 fixed = [
-  "An empty or illegal accuse or guess no longer restarts the discussion timer",
-  "Bots only pick from the allowed actions and form choices",
+    "An empty or illegal accuse or guess no longer restarts the discussion timer",
+    "Bots only pick from the allowed actions and form choices",
 ]
 
 [[release]]
 version = "1.1.0"
 date = "2026-10-04"
 summary = "Replays reveal the spy."
-changed = [
-  "Replays show the location and who the spy is",
-]
+changed = ["Replays show the location and who the spy is"]
 
 [[release]]
 version = "1.0.3"
 date = "2026-10-04"
 summary = "One accusation each. Leaving keeps the table going."
 changed = [
-  "Each player may make one accusation per game, and a failed one no longer uses up a turn",
-  "A player who leaves is out; the spy leaving hands villagers the win",
-  "A player who leaves always takes a loss, even if their side wins",
-  "Vote results show on the board, and the final screen names the location",
+    "Each player may make one accusation per game, and a failed one no longer uses up a turn",
+    "A player who leaves is out; the spy leaving hands villagers the win",
+    "A player who leaves always takes a loss, even if their side wins",
+    "Vote results show on the board, and the final screen names the location",
 ]
 fixed = [
-  "Spy bots vote guilty on villagers and no longer guess the location at random",
-  "Bot descriptions match what the bots do",
+    "Spy bots vote guilty on villagers and no longer guess the location at random",
+    "Bot descriptions match what the bots do",
 ]
 
 [[release]]
@@ -54,7 +63,7 @@ version = "1.0.2"
 date = "2026-10-03"
 summary = "Bots act during mixed discussion."
 fixed = [
-  "Spy bots can guess and villager bots can accuse when humans are at the table",
+    "Spy bots can guess and villager bots can accuse when humans are at the table",
 ]
 
 [[release]]
@@ -62,14 +71,11 @@ version = "1.0.1"
 date = "2026-09-10"
 summary = "Accuse and guess explain invalid clicks."
 changed = [
-  "Self-accusing, guessing without a location, and non-spy guesses now say why they failed",
+    "Self-accusing, guessing without a location, and non-spy guesses now say why they failed",
 ]
 
 [[release]]
 version = "1.0.0"
 date = "2026-09-07"
 summary = "One spy. Everyone else knows the location."
-added = [
-  "Timed discussion, accusations, spy can guess the location",
-  "Peek",
-]
+added = ["Timed discussion, accusations, spy can guess the location", "Peek"]

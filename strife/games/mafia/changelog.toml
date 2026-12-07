@@ -1,17 +1,26 @@
 [[release]]
+version = "1.4.0"
+date = "2026-12-06"
+summary = "The lobby shows the deal you will get."
+changed = [
+    "The lobby card shows the mafia count, doctor and detective the current table will actually be dealt, and notes when that differs from the setting",
+]
+fixed = ["The last replay frame shows who won instead of the night screen"]
+
+[[release]]
 version = "1.3.0"
 date = "2026-10-17"
 summary = "Fair deals, honest setup, and players who left stop counting."
 changed = [
-  "The thread states the setup that was actually dealt, including a capped mafia count or a table too small for doctor or detective",
+    "The thread states the setup that was actually dealt, including a capped mafia count or a table too small for doctor or detective",
 ]
 fixed = [
-  "A player who left no longer swings the lynch or lands a kill or save they had already locked",
-  "The detective still learns the alignment of someone killed or removed that same night",
-  "Investigation results stay on Peek, and a failed result DM does not name the detective",
-  "An old night menu cannot submit the next night's action",
-  "Mafia can only target players the menu offers",
-  "Players who share a name get different rows in the night and vote menus",
+    "A player who left no longer swings the lynch or lands a kill or save they had already locked",
+    "The detective still learns the alignment of someone killed or removed that same night",
+    "Investigation results stay on Peek, and a failed result DM does not name the detective",
+    "An old night menu cannot submit the next night's action",
+    "Mafia can only target players the menu offers",
+    "Players who share a name get different rows in the night and vote menus",
 ]
 
 [[release]]
@@ -19,8 +28,8 @@ version = "1.2.0"
 date = "2026-10-04"
 summary = "Night actions stay secret."
 changed = [
-  "The thread header no longer lists who is acting at night, so it can't reveal the mafia, doctor, or detective",
-  "Night turn warnings come by DM, and a night action that times out is skipped privately instead of being announced or handed to a bot",
+    "The thread header no longer lists who is acting at night, so it can't reveal the mafia, doctor, or detective",
+    "Night turn warnings come by DM, and a night action that times out is skipped privately instead of being announced or handed to a bot",
 ]
 
 [[release]]
@@ -28,7 +37,7 @@ version = "1.1.0"
 date = "2026-10-04"
 summary = "Replays reveal every role."
 changed = [
-  "Replays show every player's role and each night's outcome, labeled by day and night",
+    "Replays show every player's role and each night's outcome, labeled by day and night",
 ]
 
 [[release]]
@@ -36,13 +45,13 @@ version = "1.0.3"
 date = "2026-10-04"
 summary = "Fairer small tables. Split mafia votes still kill."
 changed = [
-  "Mafia count is capped so town outnumbers mafia after the first night (5 players get 1 mafia)",
-  "The mafia victim is the most-picked target; ties are random",
-  "The final board shows the last deaths, and leaving is noted in history",
+    "Mafia count is capped so town outnumbers mafia after the first night (5 players get 1 mafia)",
+    "The mafia victim is the most-picked target; ties are random",
+    "The final board shows the last deaths, and leaving is noted in history",
 ]
 fixed = [
-  "A win reached by a forfeit mid-phase is no longer undone by that phase's kill or lynch",
-  "A player who leaves always takes a loss, even if their side wins",
+    "A win reached by a forfeit mid-phase is no longer undone by that phase's kill or lynch",
+    "A player who leaves always takes a loss, even if their side wins",
 ]
 
 [[release]]
@@ -50,8 +59,8 @@ version = "1.0.2"
 date = "2026-10-03"
 summary = "Forfeits follow factions. Games can continue with three."
 fixed = [
-  "A forfeit awards the winning faction, not every remaining player",
-  "A started game can continue below the lobby's four-player minimum",
+    "A forfeit awards the winning faction, not every remaining player",
+    "A started game can continue below the lobby's four-player minimum",
 ]
 
 [[release]]
@@ -59,9 +68,9 @@ version = "1.0.1"
 date = "2026-09-10"
 summary = "Hard bots hunt doctors. Empty night targets say so."
 changed = [
-  "Medium and hard bot blurbs match what they actually do",
-  "Hard mafia prefers doctors after detectives",
-  "Night action panels say when there is no valid target",
+    "Medium and hard bot blurbs match what they actually do",
+    "Hard mafia prefers doctors after detectives",
+    "Night action panels say when there is no valid target",
 ]
 
 [[release]]
@@ -69,6 +78,6 @@ version = "1.0.0"
 date = "2026-09-07"
 summary = "Nights, day votes, kick mid-game."
 added = [
-  "Town, mafia, doctor; you can change mafia count",
-  "Peek, DMs when they work, day votes, player removal",
+    "Town, mafia, doctor; you can change mafia count",
+    "Peek, DMs when they work, day votes, player removal",
 ]

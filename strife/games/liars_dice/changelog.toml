@@ -1,12 +1,20 @@
 [[release]]
+version = "1.1.3"
+date = "2026-12-06"
+summary = "One winner when the last player forfeits."
+fixed = [
+    "When the last player forfeits against several bots, the bot with the most dice wins (lowest seat on a tie) instead of every bot, and the board names the winner",
+]
+
+[[release]]
 version = "1.1.2"
 date = "2026-10-17"
 summary = "Leaving mid-round no longer breaks the bid."
 fixed = [
-  "Calling liar after the bidder leaves re-rolls the round (or the last player wins) instead of looping",
-  "A player who leaves keeps the dice they rolled in that round's count",
-  "Raising a bid after the bidder leaves re-rolls the round",
-  "The last replay frame says who won",
+    "Calling liar after the bidder leaves re-rolls the round (or the last player wins) instead of looping",
+    "A player who leaves keeps the dice they rolled in that round's count",
+    "Raising a bid after the bidder leaves re-rolls the round",
+    "The last replay frame says who won",
 ]
 
 [[release]]
@@ -14,29 +22,27 @@ version = "1.1.1"
 date = "2026-10-04"
 summary = "Hands stay hidden while bidding."
 fixed = [
-  "The live board shows dice counts during bidding, not everyone's faces",
-  "An illegal bid no longer resets the turn clock",
+    "The live board shows dice counts during bidding, not everyone's faces",
+    "An illegal bid no longer resets the turn clock",
 ]
 
 [[release]]
 version = "1.1.0"
 date = "2026-10-04"
 summary = "Replays show every hand."
-changed = [
-  "Replays show every player's dice each round",
-]
+changed = ["Replays show every player's dice each round"]
 
 [[release]]
 version = "1.0.2"
 date = "2026-10-04"
 summary = "The reveal stays on screen. Leaving keeps the table going."
 changed = [
-  "The last challenge's dice stay visible as Last round, in replays, and on the final screen",
-  "A player who leaves is out; the match continues until one player remains",
+    "The last challenge's dice stay visible as Last round, in replays, and on the final screen",
+    "A player who leaves is out; the match continues until one player remains",
 ]
 fixed = [
-  "With skip or auto-pass timeouts, a timed-out turn calls liar or opens the bidding instead of waiting forever",
-  "History lists the liar call before who lost a die",
+    "With skip or auto-pass timeouts, a timed-out turn calls liar or opens the bidding instead of waiting forever",
+    "History lists the liar call before who lost a die",
 ]
 
 [[release]]
@@ -44,15 +50,12 @@ version = "1.0.1"
 date = "2026-09-10"
 summary = "Illegal raises are no longer in the bid menus."
 changed = [
-  "Quantity and face selects only offer legal raises",
-  "Submit Bid stays off until the bid is valid, and illegal clicks explain why",
+    "Quantity and face selects only offer legal raises",
+    "Submit Bid stays off until the bid is valid, and illegal clicks explain why",
 ]
 
 [[release]]
 version = "1.0.0"
 date = "2026-09-07"
 summary = "Bid, call bluffs, peek your dice."
-added = [
-  "Wild ones",
-  "DMs when they work",
-]
+added = ["Wild ones", "DMs when they work"]

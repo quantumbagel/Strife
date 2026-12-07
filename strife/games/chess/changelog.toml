@@ -1,15 +1,23 @@
 [[release]]
+version = "1.4.0"
+date = "2026-12-06"
+summary = "Discord outages stay off the clock."
+fixed = [
+    "Time Discord was disconnected is not charged to the player to move, so an outage can no longer lose a game on time",
+]
+
+[[release]]
 version = "1.3.0"
 date = "2026-10-17"
 summary = "Timeouts, draws, notation and clocks play by the rules."
 fixed = [
-  "A timeout no longer asks the same player again forever: a clocked game is lost on time, and an untimed one passes the turn",
-  "Fifty-move and threefold draws happen when the position actually reaches them, not one move early",
-  "Bishop moves like bb3 no longer push the b-pawn, and Bxc5 never plays a pawn capture",
-  "o-o and o-o-o castle",
-  "A very long illegal move is rejected instead of abandoning the match",
-  "Restarting a clocked game no longer charges the downtime, and a move after the flag does not count or add increment",
-  "Checkmate shows the final position on the board and in the replay",
+    "A timeout no longer asks the same player again forever: a clocked game is lost on time, and an untimed one passes the turn",
+    "Fifty-move and threefold draws happen when the position actually reaches them, not one move early",
+    "Bishop moves like bb3 no longer push the b-pawn, and Bxc5 never plays a pawn capture",
+    "o-o and o-o-o castle",
+    "A very long illegal move is rejected instead of abandoning the match",
+    "Restarting a clocked game no longer charges the downtime, and a move after the flag does not count or add increment",
+    "Checkmate shows the final position on the board and in the replay",
 ]
 
 [[release]]
@@ -17,7 +25,7 @@ version = "1.2.2"
 date = "2026-10-05"
 summary = "Internal cleanup."
 changed = [
-  "Removed code no game could reach; play is unchanged. Matches live during the update end instead of resuming",
+    "Removed code no game could reach; play is unchanged. Matches live during the update end instead of resuming",
 ]
 
 [[release]]
@@ -25,8 +33,8 @@ version = "1.2.1"
 date = "2026-10-04"
 summary = "Creator color no longer swaps who is asked to move."
 fixed = [
-  "Picking white or black for the creator keeps each player's seat",
-  "The board, clocks, and results follow who actually plays white",
+    "Picking white or black for the creator keeps each player's seat",
+    "The board, clocks, and results follow who actually plays white",
 ]
 
 [[release]]
@@ -34,8 +42,8 @@ version = "1.2.0"
 date = "2026-10-04"
 summary = "Replays come from the real game."
 changed = [
-  "Replays are rebuilt from the game itself, labeled by move",
-  "Your clock starts when the match starts",
+    "Replays are rebuilt from the game itself, labeled by move",
+    "Your clock starts when the match starts",
 ]
 
 [[release]]
@@ -43,8 +51,8 @@ version = "1.1.2"
 date = "2026-10-04"
 summary = "Clock losses read the same either way."
 fixed = [
-  "Running out of clock always reads as a loss on time, whichever timer fires first",
-  "The description points to /chess move instead of typing moves in the thread",
+    "Running out of clock always reads as a loss on time, whichever timer fires first",
+    "The description points to /chess move instead of typing moves in the thread",
 ]
 
 [[release]]
@@ -52,7 +60,7 @@ version = "1.1.1"
 date = "2026-10-03"
 summary = "Illegal moves no longer reset the clock."
 fixed = [
-  "A rejected move keeps the remaining clock instead of starting it over",
+    "A rejected move keeps the remaining clock instead of starting it over",
 ]
 
 [[release]]
@@ -60,18 +68,16 @@ version = "1.1.0"
 date = "2026-09-10"
 summary = "Variants, clocks you type, pick your color."
 added = [
-  "Chess960, Crazyhouse, King of the Hill, Three-check, Atomic, Antichess, Horde, Racing Kings",
-  "Lobby creator can play white or black",
+    "Chess960, Crazyhouse, King of the Hill, Three-check, Atomic, Antichess, Horde, Racing Kings",
+    "Lobby creator can play white or black",
 ]
-changed = [
-  "Clock is minutes + increment, not a preset list",
-]
+changed = ["Clock is minutes + increment, not a preset list"]
 
 [[release]]
 version = "1.0.0"
 date = "2026-09-07"
 summary = "Standard chess. Type your moves."
 added = [
-  "/chess move — e4, Nf3, or e2e4",
-  "Optional clock, random and capture-priority bots",
+    "/chess move — e4, Nf3, or e2e4",
+    "Optional clock, random and capture-priority bots",
 ]

@@ -81,7 +81,7 @@ A loaded game with no row is enabled with the `defaults` tuning (boot logs that 
 
 A click becomes `Move(actor_seat, source, args)` after the host checks seat and allowed sources. Attachments are `ViewFile` bytes.
 
-Don’t import `discord`, encode `custom_id`s, set `route_prefix` on board controls, touch the database, or emit system log names (`forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`). `record_event` args must be JSON-serializable. `Player.mention` is format-agnostic; Discord markup is installed by the host.
+Don’t import `discord`, encode `custom_id`s, set `route_prefix` on board controls, touch the database, or emit system log names (`forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`, `outage`). `record_event` args must be JSON-serializable. `Player.mention` is format-agnostic; Discord markup is installed by the host.
 
 Layout is dataclasses (`LayoutView`, `Button`, …), not `discord.ui`. Emoji is a string key. The host compiles, signs `custom_id`s, and sends. Limits (40 components, 4000 chars, 100-char ids) fail in the host.
 

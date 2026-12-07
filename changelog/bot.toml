@@ -2,25 +2,52 @@
 # Newest first. Game API versions go in platform.toml.
 
 [[release]]
+version = "1.5.0"
+date = "2026-12-06"
+summary = "Matches ride out Discord and database outages; one bot per database."
+added = [
+    "Only one bot process serves a database: a second one waits up to STRIFE_SINGLE_INSTANCE_WAIT seconds (default 60) and then exits. STRIFE_SINGLE_INSTANCE=false turns this off (needed behind PgBouncer in transaction mode)",
+    "Database queries time out after STRIFE_DATABASE_COMMAND_TIMEOUT seconds (default 15) and waits for a connection after STRIFE_DATABASE_ACQUIRE_TIMEOUT (default 10)",
+]
+changed = [
+    "Turn clocks pause while Discord is disconnected, so nobody gets warnings, strikes or removals for an outage",
+    "A finished match whose result can't be saved yet frees its players and saves the result once the database is back",
+
+    "A member who leaves the server counts as leaving the lobby: if everyone left is ready, the game starts",
+    "Removing Strife from a server closes its lobbies, ends its matches and frees their players",
+    "Bad settings at startup are named one per line instead of a traceback",
+]
+fixed = [
+    "A brief Discord or database error at startup no longer abandons a match; it keeps retrying, and its board, slash moves and forfeit say it is resuming",
+    "A database hiccup during the final save no longer loses the result",
+    "A game waiting only on bots can no longer freeze the rest of the bot",
+    "A rematch vote for a game that was uninstalled says the rematch is unavailable",
+    "A replay frame that can't be shown says it failed to load instead of a generic error",
+    "strife/install and strife/update refuse a source or ref starting with a dash",
+    "New games from the scaffold keep titles with quotes and keys like yes or null",
+    "pip install -e '.[dev]' installs everything the tests need",
+]
+
+[[release]]
 version = "1.4.0"
 date = "2026-10-17"
 summary = "Fairer deals, honest results, and no more stuck matches."
 changed = [
-  "Leaving the server drops you from its lobby and forfeits any match you are in",
-  "A match where nobody can make a move (every bot failing) is abandoned instead of running forever",
+    "Leaving the server drops you from its lobby and forfeits any match you are in",
+    "A match where nobody can make a move (every bot failing) is abandoned instead of running forever",
 ]
 fixed = [
-  "Hidden roles and the spy no longer follow the order players joined",
-  "If everyone else quit, the last player wins instead of the quitters",
-  "An abandoned team game no longer records both sides as winners",
-  "View Replay opens the match on the button, never one chosen by the client",
-  "A button from a finished game, closed lobby, or forfeit no longer disables a different live board",
-  "Only the person who opened a replay can jump it to another action",
-  "Blacklist and pre-approve menus stay within Discord's 25-option limit, list names instead of ids, and autocomplete finds everyone",
-  "Join-request menus list the newest 50 requesters instead of the oldest 25, and the count matches the menus",
-  "Lobby on/off settings only accept on or off",
-  "Menus only accept a choice that was actually offered",
-  "A forfeited match's replay ends on the finished board instead of a turn that never happened",
+    "Hidden roles and the spy no longer follow the order players joined",
+    "If everyone else quit, the last player wins instead of the quitters",
+    "An abandoned team game no longer records both sides as winners",
+    "View Replay opens the match on the button, never one chosen by the client",
+    "A button from a finished game, closed lobby, or forfeit no longer disables a different live board",
+    "Only the person who opened a replay can jump it to another action",
+    "Blacklist and pre-approve menus stay within Discord's 25-option limit, list names instead of ids, and autocomplete finds everyone",
+    "Join-request menus list the newest 50 requesters instead of the oldest 25, and the count matches the menus",
+    "Lobby on/off settings only accept on or off",
+    "Menus only accept a choice that was actually offered",
+    "A forfeited match's replay ends on the finished board instead of a turn that never happened",
 ]
 
 [[release]]
@@ -28,16 +55,16 @@ version = "1.3.0"
 date = "2026-10-04"
 summary = "Hidden roles stay hidden; safer shutdown, plugins, and uninstall."
 changed = [
-  "Plugin dependency installs can no longer upgrade, downgrade, or replace the bot's own packages",
+    "Plugin dependency installs can no longer upgrade, downgrade, or replace the bot's own packages",
 ]
 fixed = [
-  "Mafia's thread header no longer shows who is acting at night",
-  "Shutdown no longer hangs when a bot and a player answer the same prompt at once",
-  "One malformed plugin.toml no longer stops the other plugins from loading",
-  "Two matches with the same players finishing at once can't deadlock",
-  "Uninstalling a game while one of its matches is still saving no longer leaves that match's history behind",
-  "A saved move that disagrees with the final log no longer gets silently overwritten",
-  "/strife about shows the right bot version",
+    "Mafia's thread header no longer shows who is acting at night",
+    "Shutdown no longer hangs when a bot and a player answer the same prompt at once",
+    "One malformed plugin.toml no longer stops the other plugins from loading",
+    "Two matches with the same players finishing at once can't deadlock",
+    "Uninstalling a game while one of its matches is still saving no longer leaves that match's history behind",
+    "A saved move that disagrees with the final log no longer gets silently overwritten",
+    "/strife about shows the right bot version",
 ]
 
 [[release]]
@@ -45,31 +72,31 @@ version = "1.2.0"
 date = "2026-10-04"
 summary = "Live matches pause and resume; lobby, match, and replay fixes."
 changed = [
-  "Live matches pause on shutdown and resume after a restart",
-  "Plugin installs and updates roll back on failure; an update is refused while that game is live",
+    "Live matches pause on shutdown and resume after a restart",
+    "Plugin installs and updates roll back on failure; an update is refused while that game is live",
 ]
 fixed = [
-  "A lobby no longer auto-starts when someone leaves or is kicked",
-  "Deny on a stale join-request card explains itself",
-  "Rematch keeps the blacklist and approvals, and skips people who left the server",
-  "Bulk-deleted or channel-deleted lobbies release their players",
-  "/play during a restart no longer fails",
-  "Two first-to-act clicks at once no longer both count",
-  "A bot that errors no longer ends the match",
-  "Timeouts no longer race with a click that already landed",
-  "Timeout strikes survive a restart",
-  "A deleted board message is posted again",
-  "Archived game threads reopen when the match resumes",
-  "Replay buttons respond while a long rebuild is running",
-  "A still-live match code says the game is still going",
-  "Abandoned matches no longer read as a draw",
-  "Profile page jump and last page work",
-  "Forfeit results show on the profile",
-  "Clicking a board right after a restart no longer ends a match that is still resuming",
-  "Lobby buttons respond even while another player's click is being handled",
-  "A bot that fails right after taking over an AFK seat skips the turn instead of ending the match",
-  "Players who left a match can't peek at it, and a seat a bot took over stops getting DMs",
-  "Deleting a game thread ends its match and frees the players",
+    "A lobby no longer auto-starts when someone leaves or is kicked",
+    "Deny on a stale join-request card explains itself",
+    "Rematch keeps the blacklist and approvals, and skips people who left the server",
+    "Bulk-deleted or channel-deleted lobbies release their players",
+    "/play during a restart no longer fails",
+    "Two first-to-act clicks at once no longer both count",
+    "A bot that errors no longer ends the match",
+    "Timeouts no longer race with a click that already landed",
+    "Timeout strikes survive a restart",
+    "A deleted board message is posted again",
+    "Archived game threads reopen when the match resumes",
+    "Replay buttons respond while a long rebuild is running",
+    "A still-live match code says the game is still going",
+    "Abandoned matches no longer read as a draw",
+    "Profile page jump and last page work",
+    "Forfeit results show on the profile",
+    "Clicking a board right after a restart no longer ends a match that is still resuming",
+    "Lobby buttons respond even while another player's click is being handled",
+    "A bot that fails right after taking over an AFK seat skips the turn instead of ending the match",
+    "Players who left a match can't peek at it, and a seat a bot took over stops getting DMs",
+    "Deleting a game thread ends its match and frees the players",
 ]
 
 [[release]]
@@ -77,12 +104,12 @@ version = "1.1.0"
 date = "2026-10-04"
 summary = "Replays rebuilt from the real game; old replays retired."
 changed = [
-  "Replays are rebuilt from the game itself, so they always match what happened",
-  "Matches played before this update can no longer be replayed",
-  "Profile action counts include every choice a player made",
+    "Replays are rebuilt from the game itself, so they always match what happened",
+    "Matches played before this update can no longer be replayed",
+    "Profile action counts include every choice a player made",
 ]
 fixed = [
-  "A bot taking over for an AFK player can no longer make an illegal move",
+    "A bot taking over for an AFK player can no longer make an illegal move",
 ]
 
 [[release]]
@@ -90,44 +117,42 @@ version = "1.0.6"
 date = "2026-10-04"
 summary = "Private replays and profiles, clearer lobby errors, restart cleanup."
 fixed = [
-  "Replays open by match code only, and only in the server they were played in",
-  "Profiles show this server's matches and stats, not every server's",
-  "/strife server is limited to Administrators and checks the bot's channel permissions",
-  "/play explains missing bot permissions instead of failing with a generic error",
-  "Approving a join request for someone busy elsewhere says so instead of a wrong error",
-  "Rematch tells you who is busy and keeps the button usable",
-  "60-second games send a turn warning again",
-  "Timeouts in first-to-act phases no longer blame whoever is seated first",
-  "Results show a loss when a bot finished your AFK seat",
-  "Forfeits mid-match show up in replays",
-  "Game slash options show their help text and fixed choices",
+    "Replays open by match code only, and only in the server they were played in",
+    "Profiles show this server's matches and stats, not every server's",
+    "/strife server is limited to Administrators and checks the bot's channel permissions",
+    "/play explains missing bot permissions instead of failing with a generic error",
+    "Approving a join request for someone busy elsewhere says so instead of a wrong error",
+    "Rematch tells you who is busy and keeps the button usable",
+    "60-second games send a turn warning again",
+    "Timeouts in first-to-act phases no longer blame whoever is seated first",
+    "Results show a loss when a bot finished your AFK seat",
+    "Forfeits mid-match show up in replays",
+    "Game slash options show their help text and fixed choices",
 ]
 added = [
-  "Leave withdraws a pending join request",
-  "Changing rules or bots resets ready so nobody launches under a surprise ruleset",
-  "Restarts close open lobbies and rematch offers, and crashed games get an interrupted notice",
+    "Leave withdraws a pending join request",
+    "Changing rules or bots resets ready so nobody launches under a surprise ruleset",
+    "Restarts close open lobbies and rematch offers, and crashed games get an interrupted notice",
 ]
-changed = [
-  "Slash commands only work in servers",
-]
+changed = ["Slash commands only work in servers"]
 
 [[release]]
 version = "1.0.5"
 date = "2026-10-03"
 summary = "Lobbies don't get stuck, AFK and rematch fixes, working page jumps."
 fixed = [
-  "Kicking or losing the last unready player starts the game instead of stalling",
-  "Deleting a lobby message closes the lobby and frees everyone in it",
-  "A bot taking over your AFK seat frees you to play again",
-  "A bot's result on your AFK seat counts as your loss, not its win",
-  "Matches with no active humans left end instead of bots finishing alone",
-  "Players who quit or went AFK don't block a rematch or come back as bots",
-  "Page jump in the catalog, profile, and replays updates the page",
-  "Picking an autocomplete explanation shows it instead of a confusing error",
-  "Setting a number rule after the lobby started or closed no longer rewrites it",
+    "Kicking or losing the last unready player starts the game instead of stalling",
+    "Deleting a lobby message closes the lobby and frees everyone in it",
+    "A bot taking over your AFK seat frees you to play again",
+    "A bot's result on your AFK seat counts as your loss, not its win",
+    "Matches with no active humans left end instead of bots finishing alone",
+    "Players who quit or went AFK don't block a rematch or come back as bots",
+    "Page jump in the catalog, profile, and replays updates the page",
+    "Picking an autocomplete explanation shows it instead of a confusing error",
+    "Setting a number rule after the lobby started or closed no longer rewrites it",
 ]
 added = [
-  "Simultaneous choices (votes, night actions) confirm privately and update the header",
+    "Simultaneous choices (votes, night actions) confirm privately and update the header",
 ]
 
 [[release]]
@@ -135,25 +160,25 @@ version = "1.0.4"
 date = "2026-10-03"
 summary = "Clearer replies, lobby fixes, and safer self-hosting."
 fixed = [
-  "/chess move and other game slash moves confirm the move instead of hanging",
-  "/play in a thread explains to use a text channel instead of making a dead lobby",
-  "Adding and removing bots can't create two bots with the same name",
-  "/strife bot add without a difficulty always picks the game's first difficulty",
-  "Starting a game with /strife lobby ready no longer leaves a public \"thinking…\"",
-  "/strife forfeit answers before the match finishes saving",
-  "Match codes pasted with # are found",
-  "/strife profile page numbers past the end show the last page",
-  "Short challenge/vote windows no longer ping everyone with a timeout warning",
-  "Abandoned or errored matches show an error icon instead of a check",
-  "The closed-DMs notice posts once per player and isn't Mafia-specific",
-  "Unexpected slash command errors show a message instead of timing out",
-  "STRIFE_OWNER_IDS accepts comma-separated IDs",
+    "/chess move and other game slash moves confirm the move instead of hanging",
+    "/play in a thread explains to use a text channel instead of making a dead lobby",
+    "Adding and removing bots can't create two bots with the same name",
+    "/strife bot add without a difficulty always picks the game's first difficulty",
+    "Starting a game with /strife lobby ready no longer leaves a public \"thinking…\"",
+    "/strife forfeit answers before the match finishes saving",
+    "Match codes pasted with # are found",
+    "/strife profile page numbers past the end show the last page",
+    "Short challenge/vote windows no longer ping everyone with a timeout warning",
+    "Abandoned or errored matches show an error icon instead of a check",
+    "The closed-DMs notice posts once per player and isn't Mafia-specific",
+    "Unexpected slash command errors show a message instead of timing out",
+    "STRIFE_OWNER_IDS accepts comma-separated IDs",
 ]
 changed = [
-  "Docker Compose binds Postgres to localhost and gives the bot 30s to shut down",
-  "Plugin keys play and strife are reserved",
-  "strife/install fails fast on bad git URLs and names the git step that failed",
-  "Lobby join autocomplete in DMs no longer lists other servers' lobbies",
+    "Docker Compose binds Postgres to localhost and gives the bot 30s to shut down",
+    "Plugin keys play and strife are reserved",
+    "strife/install fails fast on bad git URLs and names the git step that failed",
+    "Lobby join autocomplete in DMs no longer lists other servers' lobbies",
 ]
 
 [[release]]
@@ -161,12 +186,12 @@ version = "1.0.3"
 date = "2026-10-03"
 summary = "Forfeits, occupancy, rematch, and mixed-bot tables."
 fixed = [
-  "Ending a match no longer drops you from a new one you'd already joined",
-  "Forfeits don't hand wins to every other seat, including the other faction",
-  "A two-human lobby with bots no longer ends when one person forfeits",
-  "Mafia can keep playing below the lobby minimum after a removal",
-  "Two Rematch clicks at once can't spawn two lobbies",
-  "Bots in mixed tables can act when the game is waiting for anyone",
+    "Ending a match no longer drops you from a new one you'd already joined",
+    "Forfeits don't hand wins to every other seat, including the other faction",
+    "A two-human lobby with bots no longer ends when one person forfeits",
+    "Mafia can keep playing below the lobby minimum after a removal",
+    "Two Rematch clicks at once can't spawn two lobbies",
+    "Bots in mixed tables can act when the game is waiting for anyone",
 ]
 
 [[release]]
@@ -174,105 +199,88 @@ version = "1.0.2"
 date = "2026-09-10"
 summary = "Slash autocompletes and empty lobby lists explain themselves."
 added = [
-  "Slash autocompletes explain empty lists (not hosting a lobby, no bots, no replays)",
-  "Kick, approve, deny, join, and unblacklist autocompletes list the real candidates",
-  "Full-lobby join/approve hints, kick-empty and no-replay hints",
+    "Slash autocompletes explain empty lists (not hosting a lobby, no bots, no replays)",
+    "Kick, approve, deny, join, and unblacklist autocompletes list the real candidates",
+    "Full-lobby join/approve hints, kick-empty and no-replay hints",
 ]
 changed = [
-  "Lobby commands while you are in a match point to forfeit instead of catalog",
-  "Unknown bot/option submits error instead of guessing or claiming success",
-  "Catalog Play Now turns the catalog into the lobby instead of a posted-in-channel toast",
+    "Lobby commands while you are in a match point to forfeit instead of catalog",
+    "Unknown bot/option submits error instead of guessing or claiming success",
+    "Catalog Play Now turns the catalog into the lobby instead of a posted-in-channel toast",
 ]
 
 [[release]]
 version = "1.0.1"
 date = "2026-09-10"
 summary = "Chess variants, a lobby fix, shorter docs."
-added = [
-  "Chess variants, clocks you type, pick white or black",
-]
-changed = [
-  "Shorter docs",
-]
-fixed = [
-  "Remove-bot menu showed raw emoji codes",
-]
+added = ["Chess variants, clocks you type, pick white or black"]
+changed = ["Shorter docs"]
+fixed = ["Remove-bot menu showed raw emoji codes"]
 
 [[release]]
 version = "1.0.0"
 date = "2026-09-07"
 summary = "Install games from git. Changes tab in About."
 added = [
-  "strife/install, update, and uninstall",
-  "Each game can ship its own emoji",
-  "Changes in /strife about",
-  "GitHub template for new games",
-  "Privacy page",
+    "strife/install, update, and uninstall",
+    "Each game can ship its own emoji",
+    "Changes in /strife about",
+    "GitHub template for new games",
+    "Privacy page",
 ]
 changed = [
-  "Game libraries live in plugin.toml, not the bot package",
-  "Catalog shows each game's last update date",
+    "Game libraries live in plugin.toml, not the bot package",
+    "Catalog shows each game's last update date",
 ]
-fixed = [
-  "Rematch, forfeit, and lobby start could leave people stuck",
-]
+fixed = ["Rematch, forfeit, and lobby start could leave people stuck"]
 
 [[release]]
 version = "0.6.0"
 date = "2026-08-21"
 summary = "Games are plugins. Discord is just the host."
 added = [
-  "Game API separate from the live Discord session",
-  "Sharding, a Postgres pool, and a CPU worker pool",
+    "Game API separate from the live Discord session",
+    "Sharding, a Postgres pool, and a CPU worker pool",
 ]
 changed = [
-  "Games deal their own roles; the lobby Roles tab is gone",
-  "Games don't import the live session anymore",
+    "Games deal their own roles; the lobby Roles tab is gone",
+    "Games don't import the live session anymore",
 ]
-removed = [
-  "Old GameSession import path",
-]
+removed = ["Old GameSession import path"]
 
 [[release]]
 version = "0.5.0"
 date = "2026-08-15"
 summary = "Docker, matching UI, launch games on."
-added = [
-  "Docker image",
-  "Lobbies need a normal text channel (no forums)",
-]
+added = ["Docker image", "Lobbies need a normal text channel (no forums)"]
 changed = [
-  "Catalog, about, settings, profile, and errors look the same",
-  "Launch games are on; the test game stays off",
+    "Catalog, about, settings, profile, and errors look the same",
+    "Launch games are on; the test game stays off",
 ]
 fixed = [
-  "Spyfall bots during discussion",
-  "A restart could leave people stuck in a match",
+    "Spyfall bots during discussion",
+    "A restart could leave people stuck in a match",
 ]
 
 [[release]]
 version = "0.4.0"
 date = "2026-08-01"
 summary = "Public invite."
-added = [
-  "Public invite, plus strife/sync, strife/emoji, and strife/dbreset",
-]
+added = ["Public invite, plus strife/sync, strife/emoji, and strife/dbreset"]
 
 [[release]]
 version = "0.3.0"
 date = "2026-07-14"
 summary = "Chess, turn clocks, hung games stay isolated."
 added = [
-  "Chess (/chess move)",
-  "Turn timeouts, strikes, skip, and bot takeover",
-  "Join, leave, and ready as slash commands too",
+    "Chess (/chess move)",
+    "Turn timeouts, strikes, skip, and bot takeover",
+    "Join, leave, and ready as slash commands too",
 ]
-changed = [
-  "A hung game only kills that match",
-]
+changed = ["A hung game only kills that match"]
 fixed = [
-  "Coup replay and timeout text",
-  "Tic-Tac-Toe bots and the test game's board images",
+    "Coup replay and timeout text",
+    "Tic-Tac-Toe bots and the test game's board images",
 ]
 
 [[release]]
@@ -280,15 +288,13 @@ version = "0.2.0"
 date = "2026-07-08"
 summary = "Social games, peek, rematch that doesn't double-book you."
 added = [
-  "Coup, Mafia, Spyfall, and Liar's Dice",
-  "Connect Four, and Tic-Tac-Toe with bots",
+    "Coup, Mafia, Spyfall, and Liar's Dice",
+    "Connect Four, and Tic-Tac-Toe with bots",
 ]
-changed = [
-  "Join, leave, ready, and errors share one set of copy",
-]
+changed = ["Join, leave, ready, and errors share one set of copy"]
 fixed = [
-  "Rematch could open a second lobby while the first was still live",
-  "Outcome mentions, and Mafia bots counting toward the vote",
+    "Rematch could open a second lobby while the first was still live",
+    "Outcome mentions, and Mafia bots counting toward the vote",
 ]
 
 [[release]]
@@ -296,9 +302,9 @@ version = "0.1.0"
 date = "2026-06-22"
 summary = "Lobbies, a public game thread, rematch."
 added = [
-  "/play, ready-up, and a public {Game} (#code) thread",
-  "/strife catalog, profile, replay, forfeit, about, and server channel",
-  "Private lobbies with join requests and a blacklist",
-  "Custom emoji on catalog cards",
-  "Rematch on the old lobby message; the thread locks when the game ends",
+    "/play, ready-up, and a public {Game} (#code) thread",
+    "/strife catalog, profile, replay, forfeit, about, and server channel",
+    "Private lobbies with join requests and a blacklist",
+    "Custom emoji on catalog cards",
+    "Rematch on the old lobby message; the thread locks when the game ends",
 ]
