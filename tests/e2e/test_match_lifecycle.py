@@ -464,11 +464,22 @@ async def test_timeout_bot_takeover_plays_to_end(boot) -> None:
     assert finished is not None
     assert is_finished_status(finished["status"])
     players = await _match_players(harness, row["id"])
-    assert players[harness.alice.id]["result"] == "loss"
-    assert players[harness.alice.id]["is_bot"] is False
-    assert len(harness.alice.dms()) == len(dms_before)
     seats = await harness.player_seats(row["id"])
     alice_seat = seats[harness.alice.id]
+    if finished["status"] == "completed":
+        # The bot played Alice's seat out: she gets the result the board shows.
+        summary = (finished["outcome"] or {}).get("summary") or {}
+        winner = summary.get("winner")
+        line = summary.get("line")
+        if isinstance(winner, int) and isinstance(line, list) and line:
+            expected = "win" if winner == alice_seat else "loss"
+        else:
+            expected = "draw"
+    else:
+        expected = "loss"
+    assert players[harness.alice.id]["result"] == expected, (finished, players)
+    assert players[harness.alice.id]["is_bot"] is False
+    assert len(harness.alice.dms()) == len(dms_before)
     bot_moves = [
         m
         for m in await harness.moves(row["id"])

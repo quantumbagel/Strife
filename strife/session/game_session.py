@@ -149,6 +149,8 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         self._removed_seats: set[int] = set()
         self.timeout_strikes: dict[int, int] = {}
         self.taken_over: set[int] = set()
+        # Status _finalize saved the match with ("completed", "abandoned").
+        self._end_status: str | None = None
         self._phase_timeout_index: int | None = None
         self._move_writer: MoveWriter | None = None
         self._board_message_saved = False

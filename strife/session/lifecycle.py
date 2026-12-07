@@ -8,7 +8,7 @@ import discord
 from strife.engine.log import LogEntryKind
 from strife.engine.outcomes import forfeit_outcome
 from strife.engine.players import GameOutcome, Result
-from strife.lifecycle.results import build_results_view
+from strife.lifecycle.results import afk_seat_lost, build_results_view
 from strife.persistence.pool import is_retryable_db_failure
 from strife.persistence.repositories import FinishedMatch, MatchPlayer
 from strife.session.header import build_game_thread_header_view
@@ -207,6 +207,7 @@ class SessionLifecycleMixin:
                 return
             self._ending = True
             self._finalized = True
+            self._end_status = status
             moves = list(self.recorded_moves)
         match_id = 0
         persist_ok = False
@@ -269,10 +270,14 @@ class SessionLifecycleMixin:
                         bot_difficulty=p.bot_difficulty,
                         display_name=p.display_name,
                         role_key=self.game.players[p.seat].role_key,
-                        # A bot finished an AFK player's seat; its result isn't theirs.
                         result=(
                             Result.LOSS
-                            if p.seat in self.taken_over and outcome.results.get(p.seat)
+                            if afk_seat_lost(
+                                p.seat,
+                                outcome,
+                                match_status=status,
+                                taken_over_seats=self.taken_over,
+                            )
                             else outcome.results.get(p.seat)
                         ),
                     )
