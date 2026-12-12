@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Literal
 
@@ -445,32 +445,35 @@ class MockContext:
                     f"Script entry expected one of {sorted(actors)}, got {script_seat}"
                 )
 
+            humans = actors - bots
+            if self._interactive and humans:
+                # Someone at the keyboard can answer this window, so ask who
+                # acts instead of letting a bot win the race every time.
+                choices = ", ".join(
+                    f"{seat} (bot)" if seat in bots else str(seat)
+                    for seat in sorted(actors)
+                )
+                seat = self._prompt_choose_seat(
+                    f"Choose an actor: {choices}; enter seat: ",
+                    actors,
+                )
+                if seat in bots:
+                    return await self._any_window_bot(
+                        view, seat, actors, _allowed, _description, humans
+                    )
+                move = await self._act(
+                    view,
+                    seat,
+                    allowed=_allowed(seat),
+                    description=_description(seat),
+                )
+                return {seat: move}
+
             if bots:
                 bot_seat = self._rng.choice(sorted(bots))
-                move = await self._bot_move(
-                    view,
-                    bot_seat,
-                    allowed=_allowed(bot_seat),
-                    description=_description(bot_seat),
+                return await self._any_window_bot(
+                    view, bot_seat, actors, _allowed, _description, frozenset()
                 )
-                if move is None:
-                    logged = self.log.system(
-                        "timeout",
-                        {
-                            "reason": "timeout",
-                            "until": "any",
-                            "seats": sorted(actors),
-                        },
-                    )
-                    if self._verbose:
-                        print(
-                            f"[system] {logged.source} {logged.args} "
-                            f"seat={logged.actor_seat}"
-                        )
-                    self._note_bot_timeout()
-                    return {}
-                self.log.record(move)
-                return {bot_seat: move}
 
             if self._interactive:
                 seat = self._prompt_choose_seat(
@@ -543,6 +546,49 @@ class MockContext:
             )
 
         return results
+
+    async def _any_window_bot(
+        self,
+        view: LayoutView,
+        bot_seat: int,
+        actors: set[int],
+        allowed: Callable[[int], set[str] | None],
+        description: Callable[[int], str | None],
+        humans_waiting: frozenset[int] | set[int],
+    ) -> dict[int, Move]:
+        """One bot answers an ``until="any"`` window; a failure closes it.
+
+        ``humans_waiting`` are seats that could have answered instead. Like
+        the live host, a failed bot move does not stall a match while one
+        of them can still act.
+        """
+        move = await self._bot_move(
+            view,
+            bot_seat,
+            allowed=allowed(bot_seat),
+            description=description(bot_seat),
+        )
+        if move is None:
+            logged = self.log.system(
+                "timeout",
+                {
+                    "reason": "timeout",
+                    "until": "any",
+                    "seats": sorted(actors),
+                },
+            )
+            if self._verbose:
+                print(
+                    f"[system] {logged.source} {logged.args} seat={logged.actor_seat}"
+                )
+            self._humans_waiting = frozenset(humans_waiting)
+            try:
+                self._note_bot_timeout()
+            finally:
+                self._humans_waiting = frozenset()
+            return {}
+        self.log.record(move)
+        return {bot_seat: move}
 
     async def record_event(self, source: str, arguments: dict) -> None:
         self._drain_metadata(set())

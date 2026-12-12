@@ -114,6 +114,7 @@ class StrifeBot(commands.AutoShardedBot):
             max_size=self.settings.database_max_size,
             command_timeout=self.settings.database_command_timeout,
             acquire_timeout=self.settings.database_acquire_timeout,
+            pgbouncer=self.settings.database_pgbouncer,
         )
         # One process per database. The lock comes before migrations, so a
         # process that is refused, or still waiting for its predecessor to stop,

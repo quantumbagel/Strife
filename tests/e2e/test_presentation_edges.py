@@ -877,7 +877,7 @@ async def test_replay_nav_to_oversize_frame_reports_load_failed(boot) -> None:
     _assert_shows(harness, stepped.text(), "common.replay_load_failed")
 
 
-async def test_cached_replay_after_uninstall_reports_load_failed(boot) -> None:
+async def test_cached_replay_after_uninstall_reports_match_not_found(boot) -> None:
     harness = await boot(
         plugins={"passgame": _write_passgame}, games=_plugin_games("passgame")
     )
@@ -886,7 +886,8 @@ async def test_cached_replay_after_uninstall_reports_load_failed(boot) -> None:
     await harness.owner.say(harness.games_channel_id, "strife/uninstall passgame confirm")
     await harness.settle()
     stepped = await harness.alice.click(opened.view(), source="next")
-    _assert_shows(harness, stepped.text(), "common.replay_load_failed")
+    # Uninstall deletes the match history and drops it from the replay cache.
+    _assert_shows(harness, stepped.text(), "common.match_not_found")
 
 
 async def test_slow_replay_rebuild_times_out(boot, monkeypatch) -> None:

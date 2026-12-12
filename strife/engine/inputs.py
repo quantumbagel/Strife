@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from strife.engine.log import SYSTEM_SOURCES, LogEntryKind
+from strife.engine.log import SYSTEM_SOURCES, LogEntryKind, check_loggable_args
 from strife.engine.players import Move
 from strife.engine.requests import BotRequest, FormSpec, SeatPrompt, TimeoutConsequence
 from strife.presentation.components import (
@@ -173,6 +173,13 @@ def validate_bot_move(request: BotRequest, move: Move) -> None:
         raise InvalidBotMove("Bot returned a move with a disallowed source")
     if request.form:
         validate_form_args(request.form, move.args)
+    # The move is logged and later replayed. Args the log can't store (a
+    # set, mixed int/str keys, NaN) would fail the database writer after
+    # play() went on, so refuse them here: an invalid bot move is a timeout.
+    try:
+        check_loggable_args(move.args)
+    except (TypeError, ValueError) as exc:
+        raise InvalidBotMove(f"Bot returned args the log cannot store: {exc}") from exc
 
 
 def timeout_auto_passes(

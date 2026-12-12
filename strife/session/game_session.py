@@ -9,12 +9,17 @@ from typing import Any, Protocol
 
 from strife.config.text import TextConfig
 from strife.engine.game import Game
-from strife.engine.log import PAUSE_SOURCE
+from strife.engine.log import PAUSE_SOURCE, LogEntryKind
 from strife.engine.match_log import MatchLog
 from strife.engine.pauses import pause_args
 from strife.engine.players import GameOutcome, Move, Player
 from strife.engine.requests import TimeoutConsequence
-from strife.persistence.repositories import FinishedMatch, LiveMatchStart, MoveConflict
+from strife.persistence.repositories import (
+    FinishedMatch,
+    LiveMatchStart,
+    MatchNotLive,
+    MoveConflict,
+)
 from strife.presentation.message import ViewSurface
 from strife.session.context import LiveContext
 from strife.session.input import SessionInputMixin
@@ -257,7 +262,15 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
         self._move_writer.start()
 
     async def _on_writer_fatal(self, exc: BaseException) -> None:
-        """Another process finished or owns this row; stop play without finish()."""
+        """Moves can no longer be stored; stop play without the normal finish().
+
+        ``MatchNotLive`` / ``MoveConflict``: another process finished or owns
+        the row, so it is left alone. Any other permanent failure (a move the
+        database refuses) would leave the row ``live`` with no owner, so it is
+        closed as abandoned at the last stored move.
+        """
+        writer = self._move_writer
+        failed_from = writer.failed_from if writer is not None else None
         log.error(
             "Live match %s lost move persistence (%s); stopping without finish",
             self._match_id,
@@ -275,18 +288,63 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
                 return
             self._writer_failed = True
             self._ending = True
-        task = self.task
-        current = asyncio.current_task()
-        if task is not None and not task.done() and task is not current:
-            task.cancel()
-            await asyncio.wait({task}, timeout=10.0)
-        await self._notify_thread(self.text.get("match.interrupted"))
         try:
-            await self._finalizer.session_complete(self)
+            task = self.task
+            current = asyncio.current_task()
+            if task is not None and not task.done() and task is not current:
+                task.cancel()
+                await asyncio.wait({task}, timeout=10.0)
+            if not isinstance(exc, (MatchNotLive, MoveConflict)):
+                await self._abandon_unwritable(failed_from)
+            await self._notify_thread(self.text.get("match.interrupted"))
+        finally:
+            try:
+                await self._finalizer.session_complete(self)
+            except Exception:  # noqa: BLE001
+                log.exception(
+                    "Failed to release occupancy after writer failure (thread %s)",
+                    self.thread_id,
+                )
+
+    async def _abandon_unwritable(self, failed_from: int | None) -> None:
+        """Close a row whose live writer failed for good as ``abandoned``.
+
+        Only a ``game_end`` row is written, at the first turn that never got
+        stored, so the refused move is not sent again and the stored log stays
+        gap-free and replayable.
+        """
+        if self._match_id is None or failed_from is None:
+            return
+        stored = [m for m in self.log.entries if m.turn_index < failed_from]
+        end = Move(
+            actor_seat=None,
+            source="game_end",
+            args={"reason": "error", "cancelled": True},
+            kind=LogEntryKind.SYSTEM,
+            turn_index=failed_from,
+            created_at=datetime.now(UTC),
+        )
+        outcome = GameOutcome(
+            results={},
+            summary={"reason": "error"},
+            description=self.text.get("match.interrupted"),
+            player_descriptions={player.seat: "Abandoned" for player in self.players},
+        )
+        try:
+            finished = self._finished_record(
+                outcome, status="abandoned", moves=[end], played=stored
+            )
+            saved = await self._finish_with_retry(finished, outcome)
         except Exception:  # noqa: BLE001
             log.exception(
-                "Failed to release occupancy after writer failure (thread %s)",
-                self.thread_id,
+                "Failed to close live match %s after its writer failed", self._match_id
+            )
+            return
+        if saved is None:
+            log.error(
+                "Live match %s stays live after its writer failed; "
+                "the next boot resumes it",
+                self._match_id,
             )
 
     async def _stop_writer(self) -> None:
@@ -307,7 +365,30 @@ class GameSession(SessionInputMixin, SessionIOMixin, SessionLifecycleMixin):
             self.ctx.begin_catchup(list(self.log.entries))
         self.task = asyncio.create_task(self._run())
         if resume:
-            await self._notify_thread(self.text.get("match.session_resumed"))
+            # The match is running now; a lost notice must not undo that.
+            try:
+                await self._notify_thread(self.text.get("match.session_resumed"))
+            except Exception:  # noqa: BLE001
+                log.exception(
+                    "Failed to post resume notice in thread %s", self.thread_id
+                )
+
+    async def discard(self) -> None:
+        """Stop a session that never properly started, writing nothing more.
+
+        Used when a resume fails after the session may have been started:
+        the caller then marks the row itself. ``_pausing`` makes ``_run``
+        return without finalizing.
+        """
+        async with self.lock:
+            if self._finalized:
+                return
+            self._pausing = True
+        task = self.task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.wait({task}, timeout=10.0)
+        await self._stop_writer()
 
     async def _run(self) -> None:
         from strife.presentation.emoji_context import bind_emoji, reset_emoji

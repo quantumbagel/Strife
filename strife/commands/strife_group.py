@@ -163,6 +163,7 @@ def register_strife_group(
                 code = {
                     "no_session": "errors.no_session",
                     "game_ending": "errors.game_ending",
+                    "match_resuming": "errors.match_resuming",
                 }.get(e.code, "common.error")
                 await lobby.user_errors.send(interaction, code)
             except PermissionError:

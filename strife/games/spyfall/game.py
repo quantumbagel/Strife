@@ -88,7 +88,11 @@ class Spyfall(Game):
         self.alive.discard(seat)
         self.forfeited.add(seat)
         self._passes.discard(seat)
-        if self.accused_player == seat or self.accuser == seat:
+        # Only the accused leaving cancels a vote. If the accuser leaves, the
+        # vote goes on: the accuser has no implicit guilty ballot and votes
+        # like everyone else, so a ballot they already cast still stands, and
+        # if they leave before voting they are simply no longer a voter.
+        if self.accused_player == seat:
             self.accused_player = None
             self.accuser = None
             self.votes = {}
@@ -99,6 +103,31 @@ class Spyfall(Game):
 
     def _discussion_round_done(self) -> bool:
         return self.alive <= self._passes
+
+    def _end_discussion_round(self) -> None:
+        self.turn += 1
+        self._passes.clear()
+
+    def _discussion_actors(self, ctx: GameContext) -> set[int]:
+        """Seats asked in the next discussion window.
+
+        A bot that already passed sits out the rest of the round. In a mixed
+        window the host lets a bot answer after a short head start, and bots
+        only ever pass again, so keeping them in would close (and re-open) the
+        window every few seconds: the round clock could never run out and
+        human form picks would be wiped each time. Humans who passed stay in
+        so they can still accuse or, as the spy, guess.
+
+        Replays ask for every alive seat: logs from before this rule can hold
+        repeat passes by a bot, and a superset matches both kinds of log.
+        """
+        if ctx.is_replay:
+            return set(self.alive)
+        return {
+            seat
+            for seat in self.alive
+            if not (seat in self._passes and self.players[seat].is_bot)
+        }
 
     def _phase_status(self, ctx: GameContext) -> str:
         return "Ask questions. Accuse a player or guess the location at any time."
@@ -137,6 +166,11 @@ class Spyfall(Game):
         winner_faction = None
         while winner_faction is None and self.turn <= self.max_turns:
             pending_accusation: tuple[int, int] | None = None
+            # One clock for the whole discussion round. Passes, invalid
+            # submits and removals re-ask under the same deadline, so the
+            # round ends when everyone has passed or time runs out. An
+            # accusation vote runs outside it; the round then resumes with a
+            # fresh clock.
             async with ctx.turn_deadline():
                 while True:
                     # A seat can leave between prompts (a standalone forfeit
@@ -144,10 +178,12 @@ class Spyfall(Game):
                     winner_faction = self._winner_after_removal()
                     if winner_faction is not None:
                         break
-                    view = self._discussion_view(ctx)
-                    actors = set(self.alive)
-                    if not actors:
+                    if self._discussion_round_done():
+                        # The last seat yet to pass left the game.
+                        self._end_discussion_round()
                         break
+                    view = self._discussion_view(ctx)
+                    actors = self._discussion_actors(ctx)
                     moves = await ctx.request_inputs(
                         view,
                         actors=actors,
@@ -155,21 +191,19 @@ class Spyfall(Game):
                         until="any",
                     )
                     if not moves:
-                        self.turn += 1
-                        self._passes.clear()
+                        self._end_discussion_round()
                         break
                     actor_seat, move = next(iter(moves.items()))
 
                     if move.interrupt is Interrupt.FORFEIT:
-                        winner_faction = self._winner_after_removal()
-                        break
+                        continue
 
                     if move.source == "pass":
                         self._passes.add(actor_seat)
                         if self._discussion_round_done():
-                            self.turn += 1
-                            self._passes.clear()
-                        break
+                            self._end_discussion_round()
+                            break
+                        continue
 
                     elif move.source == "guess_location":
                         if actor_seat != self.spy:
@@ -246,23 +280,26 @@ class Spyfall(Game):
                 continue
 
             actor_seat, target = pending_accusation
-            # Enter voting phase
-            voting_view = self._voting_view(ctx)
-            # Wait for all other alive players to vote
-            voters = set(self.alive) - {target}
+            vote_moves: dict[int, Move] = {}
+            # The accused can leave before the vote opens (their removal is
+            # applied at accusation_start). Then there is nothing to vote on.
+            if self.accused_player is not None:
+                voting_view = self._voting_view(ctx)
+                # Wait for all other alive players to vote
+                voters = set(self.alive) - {target}
 
-            vote_moves = await ctx.request_inputs(
-                voting_view,
-                actors=voters,
-                sources={"vote_guilty", "vote_innocent"},
-                until="all",
-            )
+                vote_moves = await ctx.request_inputs(
+                    voting_view,
+                    actors=voters,
+                    sources={"vote_guilty", "vote_innocent"},
+                    until="all",
+                )
 
             winner_faction = self._winner_after_removal()
             if winner_faction is not None:
                 break
             if self.accused_player is None:
-                # The accused left mid-vote; the accuser keeps their accusation.
+                # The accused left; the accuser keeps their accusation.
                 self._accused_seats.discard(actor_seat)
                 await ctx.record_event(
                     "accusation_resolve",

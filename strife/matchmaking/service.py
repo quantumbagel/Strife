@@ -65,7 +65,8 @@ class LobbyService(
         )
         self._background_tasks: set[asyncio.Task] = set()
         self._closing = False
-        self._closing_games: set[str] = set()
+        # game key -> how many callers (uninstall, update, dbreset) hold it closed.
+        self._closing_games: dict[str, int] = {}
         registries.on_requests_pruned = self._on_requests_pruned
 
     def _error_ctx(

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from strife.routing import prefixes as P
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     click_tile,
@@ -1243,7 +1244,10 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
 
     actor = _to_act(harness, thread.id, humans)
     board = _ld_board(harness, thread.id)
-    await actor.click(board, source="bid")
+    # Submit carries the picked bid as its payload and starts on a legal bid,
+    # so an empty bid can only be a forged (or stale) click.
+    empty = harness.signed_custom_id(P.G_MOVE, thread.id, "bid", {})
+    await actor.click_custom_id(board, empty)
     await harness.wait_for(
         lambda: (
             "choose" in all_public_text(harness, thread.id).lower()
@@ -1287,16 +1291,22 @@ async def test_liars_dice_lie_call_invalid_bid_peek_wild_off_and_last_standing(
     qty_sel = next(s for s in selects(board) if s.source == "quantity")
     quantities = [int(v) for lab, v in qty_sel.options if str(v).isdigit()]
     assert lie_qty in quantities
-    val_sel = next(s for s in selects(board) if s.source == "value")
     q_opt = next(v for lab, v in qty_sel.options if v == str(lie_qty))
-    v_opt = next(v for lab, v in val_sel.options if v == str(lie_face - 1))
     await raiser.select(board, [q_opt], source="quantity")
     board = harness.discord.get_message(int(board["id"])) or board
-    await raiser.select(board, [v_opt], source="value")
-    board = harness.discord.get_message(int(board["id"])) or board
-    await raiser.click(board, source="bid")
+    # The same quantity on a lower face is not a raise: the menu leaves it out...
+    val_sel = next(s for s in selects(board) if s.source == "value")
+    offered = {v for _lab, v in val_sel.options}
+    assert str(lie_face - 1) not in offered, offered
+    assert offered and all(int(v) > lie_face for v in offered), offered
+    # ...and a forged Submit for it is refused without ending the turn.
+    lower = harness.signed_custom_id(
+        P.G_MOVE, thread.id, "bid", {"quantity": lie_qty, "value": lie_face - 1}
+    )
+    await raiser.click_custom_id(board, lower)
     await harness.settle()
     assert await _accepted_bids() == 1
+    assert "higher than the current bid" in all_public_text(harness, thread.id)
     assert _to_act(harness, thread.id, humans).id == raiser.id
 
     challenger = _to_act(harness, thread.id, humans)

@@ -124,6 +124,12 @@ def collect_requirements(roots: Iterable[Path]) -> list[str]:
 
 
 _PIP_TIMEOUT_SECONDS = 600
+
+
+class PipTimeoutError(PluginError):
+    """pip ran past ``_PIP_TIMEOUT_SECONDS`` (often the index is unreachable)."""
+
+
 _CONSTRAINT_SKIP = frozenset({"pip", "setuptools", "wheel", "strife"})
 
 
@@ -185,7 +191,7 @@ def pip_install(requirements: Sequence[str]) -> None:
                 validated,
                 tail,
             )
-            raise PluginError(
+            raise PipTimeoutError(
                 f"pip install timed out after {_PIP_TIMEOUT_SECONDS}s for {validated}"
                 + (f": {tail}" if tail else "")
             ) from exc

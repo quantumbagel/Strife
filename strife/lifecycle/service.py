@@ -28,6 +28,12 @@ log = get_logger("lifecycle.service")
 _TICK_SECONDS = 5.0
 # A warning shorter than two ticks would land with the timeout.
 _MIN_WARNING_SECONDS = 2 * _TICK_SECONDS
+# stop() gives per-match scheduler work this long to unwind after cancelling it
+# (an end cut short turns into a pause, which stores the log).
+_STOP_SESSION_TASKS_SECONDS = 10.0
+# A forfeit during resume catch-up waits this long for the game to be rebuilt.
+_FORFEIT_CATCHUP_WAIT_SECONDS = 20.0
+_FORFEIT_CATCHUP_POLL_SECONDS = 0.05
 
 
 def _warning_window(timeout: float, configured: float | None) -> float | None:
@@ -71,6 +77,10 @@ class LifecycleService:
         self.emoji = emoji
         self.rematch = RematchManager(registries, lobby, text)
         self._task: asyncio.Task | None = None
+        # session -> its in-flight scheduler work. At most one per match, so a
+        # slow end (finalize, DB retries, Discord edits) or a takeover bot
+        # search holds up only that match, never the loop.
+        self._session_tasks: dict[object, asyncio.Task] = {}
         # shard id -> monotonic start of its current gateway outage.
         self._gateway_down_since: dict[int, float] = {}
         self._gateway_up: dict[int, asyncio.Event] = {}
@@ -90,6 +100,23 @@ class LifecycleService:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            self._task = None
+        # No new per-match work can start now; cancel what is running. A
+        # cancelled end that _finalize has not claimed becomes a pause
+        # (SessionLifecycleMixin.cancel), so each match ends up finalized or
+        # paused with its log stored.
+        running = [task for task in self._session_tasks.values() if not task.done()]
+        for task in running:
+            task.cancel()
+        if not running:
+            return
+        _done, late = await asyncio.wait(running, timeout=_STOP_SESSION_TASKS_SECONDS)
+        if late:
+            log.warning(
+                "%s match scheduler task(s) still unwinding after %ss at shutdown",
+                len(late),
+                _STOP_SESSION_TASKS_SECONDS,
+            )
 
     def _shard_for(self, guild_id: int) -> int:
         count = getattr(self.bot, "shard_count", None) or 1
@@ -199,131 +226,170 @@ class LifecycleService:
 
     async def _tick(self) -> None:
         await self.rematch.expire_stale()
-        now = time.monotonic()
         for session in list(self.registries.active_games.values()):
             # Nobody on a disconnected shard can act, and play() may be stuck
             # on Discord calls. Warnings, timeouts and the hang/stall watchdog
             # wait; ``gateway_connected`` credits the time back.
             if self.gateway_down(session.guild_id):
                 continue
-            async with session.lock:
-                finalized = session._finalized
-                pausing = session._pausing
-                pending_snapshot = list(session.pending.items())
-                last_move_at = session.last_move_at
-                last_progress_at = session.last_progress_at
-                # A human can still act. Don't let their think time burn the
-                # stall clock; it measures only the stretch with no one pending.
-                if pending_snapshot and session._bot_stall_since is not None:
-                    session._bot_stall_since = now
-                stall_since = session._bot_stall_since
-                task_done = session.task is not None and session.task.done()
-            if finalized or pausing:
+            if self._session_blocked(session):
                 continue
-            game_cfg = self.config.games.for_game(session.game_key)
-            if not pending_snapshot:
-                hang = game_cfg.play_hang_seconds
-                # Failed bot moves log a timeout and touch the context, so the
-                # ordinary clocks keep moving. The stall clock does not.
-                if stall_since is not None:
-                    last = stall_since
-                    stalled = True
-                else:
-                    last = max(last_progress_at, last_move_at)
-                    stalled = False
-                if hang and hang > 0 and now - last >= hang:
-                    if task_done or session._finalized:
+            running = self._session_tasks.get(session)
+            if running is not None and not running.done():
+                # Still working on this match (e.g. ending it); its next
+                # check waits so nothing for it runs twice at once.
+                continue
+            task = asyncio.create_task(
+                self._tick_session(session),
+                name=f"strife-afk-{session.thread_id}",
+            )
+            self._session_tasks[session] = task
+            task.add_done_callback(
+                lambda done, session=session: self._session_task_done(session, done)
+            )
+
+    def _session_task_done(self, session, task: asyncio.Task) -> None:
+        if self._session_tasks.get(session) is task:
+            del self._session_tasks[session]
+        if not task.cancelled() and task.exception() is not None:
+            log.error(
+                "AFK scheduler work for session %s failed",
+                session.id,
+                exc_info=task.exception(),
+            )
+
+    async def _tick_session(self, session) -> None:
+        """One scheduler pass over one match: warnings, timeouts, hang watchdog.
+
+        Runs in its own task (see ``_tick``); every consequence re-checks the
+        match under ``session.lock`` before it acts, exactly as when the loop
+        ran them inline.
+        """
+        try:
+            await self._check_session(session)
+        except Exception:
+            log.exception("AFK scheduler tick failed for session %s", session.id)
+
+    async def _check_session(self, session) -> None:
+        now = time.monotonic()
+        async with session.lock:
+            finalized = session._finalized
+            pausing = session._pausing
+            pending_snapshot = list(session.pending.items())
+            last_move_at = session.last_move_at
+            last_progress_at = session.last_progress_at
+            # A human can still act. Don't let their think time burn the
+            # stall clock; it measures only the stretch with no one pending.
+            if pending_snapshot and session._bot_stall_since is not None:
+                session._bot_stall_since = now
+            stall_since = session._bot_stall_since
+            task_done = session.task is not None and session.task.done()
+        if finalized or pausing:
+            return
+        game_cfg = self.config.games.for_game(session.game_key)
+        if not pending_snapshot:
+            hang = game_cfg.play_hang_seconds
+            # Failed bot moves log a timeout and touch the context, so the
+            # ordinary clocks keep moving. The stall clock does not.
+            if stall_since is not None:
+                last = stall_since
+                stalled = True
+            else:
+                last = max(last_progress_at, last_move_at)
+                stalled = False
+            if hang and hang > 0 and now - last >= hang:
+                if task_done or session._finalized:
+                    return
+                try:
+                    if stalled:
+                        log.error(
+                            "Play stalled for session %s (only bot timeouts for %ss)",
+                            session.id,
+                            hang,
+                        )
+                        await self._cancel_session(session, "stalled")
+                    else:
+                        log.error(
+                            "Play hung for session %s (no GameContext progress for %ss)",
+                            session.id,
+                            hang,
+                        )
+                        await session._notify_thread(
+                            self.text.get("match.session_crashed")
+                        )
+                        await self._cancel_session(session, "error")
+                except Exception:
+                    log.exception("Failed to cancel stuck session %s", session.id)
+            return
+        for seat, pending in pending_snapshot:
+            if session.players[seat].is_bot:
+                continue
+            timeout = (
+                pending.timeout_seconds
+                if pending.timeout_seconds is not None
+                else game_cfg.turn_timeout_seconds
+            )
+            deadline = (
+                pending.deadline_at
+                if pending.deadline_at is not None
+                else last_move_at + timeout
+            )
+            remaining = deadline - now
+            # First-to-act windows just close on timeout; nobody needs a ping.
+            warning = (
+                None
+                if pending.until == "any"
+                else _warning_window(timeout, game_cfg.turn_warning_seconds)
+            )
+            if (
+                warning is not None
+                and remaining <= warning
+                and remaining > 0
+                and session._timeout_warned.get(seat) != pending.timeout_generation
+            ):
+                async with session.lock:
+                    session._timeout_warned[seat] = pending.timeout_generation
+                await self._send_turn_warning(
+                    session,
+                    seat,
+                    remaining,
+                    concealed=pending.concealed,
+                )
+            if remaining <= 0:
+                async with session.lock:
+                    if seat in session._timeout_inflight:
                         continue
-                    try:
-                        if stalled:
-                            log.error(
-                                "Play stalled for session %s (only bot timeouts for %ss)",
-                                session.id,
-                                hang,
-                            )
-                            await self._cancel_session(session, "stalled")
-                        else:
-                            log.error(
-                                "Play hung for session %s (no GameContext progress for %ss)",
-                                session.id,
-                                hang,
-                            )
-                            await session._notify_thread(
-                                self.text.get("match.session_crashed")
-                            )
-                            await self._cancel_session(session, "error")
-                    except Exception:
-                        log.exception("Failed to cancel stuck session %s", session.id)
-                continue
-            for seat, pending in pending_snapshot:
-                if session.players[seat].is_bot:
-                    continue
-                timeout = (
-                    pending.timeout_seconds
-                    if pending.timeout_seconds is not None
-                    else game_cfg.turn_timeout_seconds
-                )
-                deadline = (
-                    pending.deadline_at
-                    if pending.deadline_at is not None
-                    else last_move_at + timeout
-                )
-                remaining = deadline - now
-                # First-to-act windows just close on timeout; nobody needs a ping.
-                warning = (
-                    None
-                    if pending.until == "any"
-                    else _warning_window(timeout, game_cfg.turn_warning_seconds)
-                )
-                if (
-                    warning is not None
-                    and remaining <= warning
-                    and remaining > 0
-                    and session._timeout_warned.get(seat) != pending.timeout_generation
-                ):
-                    async with session.lock:
-                        session._timeout_warned[seat] = pending.timeout_generation
-                    await self._send_turn_warning(
+                    current = session.pending.get(seat)
+                    if (
+                        current is None
+                        or current.timeout_generation != pending.timeout_generation
+                        or current.future.done()
+                    ):
+                        continue
+                    session._timeout_inflight.add(seat)
+                try:
+                    await self._resolve_timeout(
                         session,
                         seat,
-                        remaining,
-                        concealed=pending.concealed,
+                        pending.timeout_generation,
+                        pending.phase_timeout,
                     )
-                if remaining <= 0:
-                    async with session.lock:
-                        if seat in session._timeout_inflight:
-                            continue
-                        current = session.pending.get(seat)
-                        if (
-                            current is None
-                            or current.timeout_generation != pending.timeout_generation
-                            or current.future.done()
-                        ):
-                            continue
-                        session._timeout_inflight.add(seat)
+                except Exception as e:
+                    log.exception(
+                        "Error resolving timeout for session %s (seat %s)",
+                        session.id,
+                        seat,
+                        exc_info=e,
+                    )
                     try:
-                        await self._resolve_timeout(
-                            session,
-                            seat,
-                            pending.timeout_generation,
-                            pending.phase_timeout,
-                        )
-                    except Exception as e:
+                        await self._cancel_session(session, "error")
+                    except Exception:
                         log.exception(
-                            "Error resolving timeout for session %s (seat %s)",
+                            "Failed to cancel session %s after timeout crash",
                             session.id,
-                            seat,
-                            exc_info=e,
                         )
-                        try:
-                            await self._cancel_session(session, "error")
-                        except Exception:
-                            log.exception(
-                                "Failed to cancel session %s after timeout crash",
-                                session.id,
-                            )
-                    finally:
-                        session._timeout_inflight.discard(seat)
+                finally:
+                    session._timeout_inflight.discard(seat)
 
     async def _send_turn_warning(
         self,
@@ -383,6 +449,7 @@ class LifecycleService:
         session = self.registries.get_game(thread_id)
         if session is None:
             raise SessionError("no_session")
+        await self._wait_for_catchup(session)
         async with session.lock:
             if self._session_blocked(session):
                 raise SessionError("game_ending")
@@ -395,6 +462,26 @@ class LifecycleService:
         )
         if not applied:
             raise SessionError("game_ending")
+
+    async def _wait_for_catchup(self, session) -> None:
+        """Hold a forfeit until a resumed match has replayed its stored log.
+
+        Mid catch-up the game is only partly rebuilt, so ``active_seats()``
+        and ``forfeit_end_outcome`` would score the wrong position. Raises
+        ``SessionError("match_resuming")`` if catch-up outlasts the wait.
+        Catch-up never restarts once it is over, so no re-check is needed
+        under the lock afterwards.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _FORFEIT_CATCHUP_WAIT_SECONDS
+        while session._resuming or session.ctx._catching_up:
+            if self._session_blocked(session):
+                raise SessionError("game_ending")
+            if self.registries.get_game(session.thread_id) is not session:
+                raise SessionError("no_session")
+            if loop.time() >= deadline:
+                raise SessionError("match_resuming")
+            await asyncio.sleep(_FORFEIT_CATCHUP_POLL_SECONDS)
 
     async def _execute_consequence(
         self,
@@ -580,9 +667,12 @@ class LifecycleService:
                 form_specs = {}
                 description = None
                 if takeover_pending is not None:
+                    # Same as resolve_description() for a normal bot request:
+                    # the seat's own prompt wins over the shared description.
                     description = (
-                        takeover_pending.description
-                        or takeover_pending.line_description
+                        takeover_pending.line_description
+                        if takeover_pending.line_description is not None
+                        else takeover_pending.description
                     )
                     form = {
                         name: field.choices

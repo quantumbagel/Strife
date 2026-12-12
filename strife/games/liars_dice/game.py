@@ -3,7 +3,7 @@ from __future__ import annotations
 from strife.engine import BotRequest, Interrupt
 from strife.engine.context import GameContext
 from strife.engine.game import Game
-from strife.engine.players import GameOutcome, Move, Result
+from strife.engine.players import GameOutcome, Move, Result, select_value
 from strife.engine.workers import run_cpu
 from strife.games.liars_dice.bot import choose_move
 from strife.presentation.components import (
@@ -18,6 +18,10 @@ from strife.presentation.components import (
 from strife.presentation.game_ui import message_lead, query_panel
 from strife.presentation.roster import member_line
 from strife.presentation.style import add_body, add_section, history_block
+
+# Discord caps a string select at 25 options.
+_MAX_SELECT_OPTIONS = 25
+_PAGE_PREFIX = "page:"
 
 
 class LiarsDice(Game):
@@ -34,12 +38,28 @@ class LiarsDice(Game):
         self.history: list[str] = []
         self._notice: str | None = None
         self.last_reveal: dict | None = None
+        # The bid the acting seat is building. Starts at the minimum legal
+        # raise each turn and changes only through logged ``quantity``/``value``
+        # moves, so replays rebuild the same picks.
+        self._draft_quantity: int | None = None
+        self._draft_value: int | None = None
+        self._quantity_page = 0
 
     def active_seats(self) -> set[int]:
         return set(self.alive)
 
     def _total_alive_dice(self) -> int:
         return sum(self.dice_counts[s] for s in self.alive)
+
+    def _dice_in_play(self) -> int:
+        """Dice a bid can count this round: every hand rolled, leavers included.
+
+        Matches ``_count_matching_dice``. Before the first roll there are no
+        hands yet, so it is the alive total.
+        """
+        if self.hands:
+            return sum(len(hand) for hand in self.hands.values())
+        return self._total_alive_dice()
 
     def _legal_face_values(self) -> list[int]:
         val_start = 1 if not self.settings.get("wild_ones", True) else 2
@@ -48,35 +68,102 @@ class LiarsDice(Game):
     def _is_max_bid(self) -> bool:
         if self.current_bid is None:
             return False
-        total_dice = self._total_alive_dice()
+        total_dice = self._dice_in_play()
         curr_q, curr_v = self.current_bid
-        return curr_q == total_dice and curr_v == 6
+        return curr_q >= total_dice and curr_v == 6
+
+    def _is_legal_bid(self, quantity: int, value: int) -> bool:
+        if not 1 <= quantity <= self._dice_in_play():
+            return False
+        if value not in self._legal_face_values():
+            return False
+        if self.current_bid is None:
+            return True
+        curr_q, curr_v = self.current_bid
+        return quantity > curr_q or (quantity == curr_q and value > curr_v)
 
     def _bid_quantities(self) -> list[int]:
-        total_dice = self._total_alive_dice()
-        start = 1
-        if self.current_bid is not None:
-            curr_q, curr_v = self.current_bid
-            start = curr_q + 1 if curr_v == 6 else curr_q
-        if start > total_dice:
-            return []
-        end = min(total_dice, start + 24)
-        return list(range(start, end + 1))
-
-    def _bid_values(self, quantity: int | None) -> list[int]:
+        """Every quantity that is a legal raise with at least one face."""
         faces = self._legal_face_values()
-        if self.current_bid is None:
-            return faces
-        curr_q, curr_v = self.current_bid
-        qty = quantity if quantity is not None else curr_q
-        if qty > curr_q:
-            return faces
-        if qty == curr_q:
-            return [value for value in faces if value > curr_v]
-        return []
+        return [
+            quantity
+            for quantity in range(1, self._dice_in_play() + 1)
+            if any(self._is_legal_bid(quantity, face) for face in faces)
+        ]
+
+    def _bid_values(self, quantity: int | None = None) -> list[int]:
+        """Faces that make a legal raise at ``quantity`` (any quantity if None)."""
+        quantities = (
+            [quantity]
+            if quantity is not None
+            else list(range(1, self._dice_in_play() + 1))
+        )
+        return [
+            face
+            for face in self._legal_face_values()
+            if any(self._is_legal_bid(qty, face) for qty in quantities)
+        ]
+
+    def _quantity_pages(self) -> list[list[int]]:
+        """Legal quantities split so each page fits one select with paging rows."""
+        quantities = self._bid_quantities()
+        if len(quantities) <= _MAX_SELECT_OPTIONS:
+            return [quantities]
+        size = _MAX_SELECT_OPTIONS - 2
+        return [quantities[i : i + size] for i in range(0, len(quantities), size)]
+
+    def _reset_draft(self) -> None:
+        """Start the turn on the minimum legal raise (nothing at the max bid)."""
+        self._draft_quantity = None
+        self._draft_value = None
+        self._quantity_page = 0
+        quantities = self._bid_quantities()
+        if quantities:
+            self._draft_quantity = quantities[0]
+            self._draft_value = self._bid_values(quantities[0])[0]
+
+    def _draft_is_legal(self) -> bool:
+        return (
+            self._draft_quantity is not None
+            and self._draft_value is not None
+            and self._is_legal_bid(self._draft_quantity, self._draft_value)
+        )
+
+    def _apply_pick(self, move: Move) -> None:
+        """Store a quantity/face pick (or turn a quantity page). Notice if stale."""
+        raw = select_value(move, move.source)
+        if move.source == "quantity" and str(raw).startswith(_PAGE_PREFIX):
+            try:
+                page = int(str(raw)[len(_PAGE_PREFIX) :])
+            except ValueError:
+                page = -1
+            if 0 <= page < len(self._quantity_pages()):
+                self._quantity_page = page
+            else:
+                self._notice = "Choose a quantity from the list."
+            return
+        try:
+            pick = int(raw)
+        except TypeError, ValueError:
+            self._notice = "Choose both quantity and value."
+            return
+        if move.source == "quantity":
+            if pick not in self._bid_quantities():
+                self._notice = "That quantity is not a legal raise."
+                return
+            self._draft_quantity = pick
+            if self._draft_value not in self._bid_values(pick):
+                # e.g. a 2 picked at a higher quantity, then back to the same
+                # quantity: Submit stays off until a face that beats it is picked.
+                self._draft_value = None
+        else:
+            if pick not in self._bid_values(self._draft_quantity):
+                self._notice = "That die value is not a legal raise."
+                return
+            self._draft_value = pick
 
     def _validate_bid(self, quantity: int, value: int) -> tuple[bool, str | None]:
-        total_dice = self._total_alive_dice()
+        total_dice = self._dice_in_play()
         legal_faces = self._legal_face_values()
         if quantity < 1 or quantity > total_dice:
             return False, f"Quantity must be between 1 and {total_dice}."
@@ -391,6 +478,7 @@ class LiarsDice(Game):
 
                 seat = self.current
                 round_over = False
+                self._reset_draft()
                 async with ctx.turn_deadline():
                     while True:
                         lead = self._notice or self._action_status(ctx, seat)
@@ -402,7 +490,7 @@ class LiarsDice(Game):
                             prefix_emoji=prefix,
                         )
 
-                        sources = {"bid", "challenge"}
+                        sources = {"bid", "challenge", "quantity", "value"}
                         move = await ctx.request_input(
                             view, actor=seat, sources=sources
                         )
@@ -444,6 +532,17 @@ class LiarsDice(Game):
                             round_over = True
                             break
 
+                        elif move.source in ("quantity", "value"):
+                            # A menu pick: remember it and redraw the menus.
+                            # Only Submit or Call Liar act on the bid itself.
+                            if self._is_max_bid():
+                                self._notice = (
+                                    "The bid is already at the maximum. Call Liar!"
+                                )
+                                continue
+                            self._apply_pick(move)
+                            continue
+
                         elif move.source == "bid":
                             if self._bidder_has_left():
                                 self._void_bid_round()
@@ -455,6 +554,8 @@ class LiarsDice(Game):
                                 )
                                 continue
 
+                            # Submit carries the picked bid as its payload, so
+                            # the logged move names the bid (as bots' moves do).
                             quantity = move.args.get("quantity")
                             value = move.args.get("value")
                             if quantity is None or value is None:
@@ -479,6 +580,16 @@ class LiarsDice(Game):
                             break
                 if round_over:
                     break
+
+        # Match over. The last two can both go inside play() (one loses their
+        # last die, the other leaves at challenge_resolve); nobody wins that.
+        if not self.alive:
+            return GameOutcome(
+                results={p.seat: Result.LOSS for p in self.players},
+                summary={"winner": None, "history": list(self.history)},
+                description="No one remains.",
+                player_descriptions={p.seat: "Eliminated" for p in self.players},
+            )
 
         # Game over, final player wins
         final_winner = next(iter(self.alive))
@@ -557,19 +668,18 @@ class LiarsDice(Game):
         view.add_container(container)
         return view
 
-    def _finished_view(
-        self, ctx: GameContext, winner_seat: int | None
-    ) -> LayoutView:
+    def _finished_view(self, ctx: GameContext, winner_seat: int | None) -> LayoutView:
         view = LayoutView()
         container = Container()
-        winner_name = (
-            self.players[winner_seat].mention if winner_seat is not None else "Unknown"
-        )
+        if winner_seat is not None:
+            lead = f"{self.players[winner_seat].mention} wins the match!"
+        else:
+            lead = "No one remains. Nobody wins the match."
         message_lead(
             container,
-            f"{winner_name} wins the match!",
+            lead,
             emoji=ctx.emoji,
-            prefix_emoji="success",
+            prefix_emoji="success" if winner_seat is not None else "error",
         )
         self._add_last_round(container, ctx)
         block = history_block(self.history, ctx.emoji, limit=10)
@@ -608,22 +718,28 @@ class LiarsDice(Game):
         container = view.containers[0]
 
         at_max_bid = self._is_max_bid()
-        quantities = self._bid_quantities()
-        faces = self._legal_face_values()
-        quantity_choices = [
-            SelectChoice(label=str(q), value=str(q)) for q in quantities
-        ]
+        # Picks are real moves: each one redraws the board, so the face menu
+        # only offers faces that beat the current bid at the picked quantity.
+        quantity_choices = self._quantity_choices()
         value_choices = [
             SelectChoice(
                 label=f"Value {v}",
                 value=str(v),
                 emoji=f"die_{v}",
+                default=v == self._draft_value,
             )
-            for v in faces
+            for v in self._bid_values(self._draft_quantity)
         ]
 
         if at_max_bid:
             add_body(container, "**Max bid — Call Liar!**")
+        elif self._draft_quantity is not None or self._draft_value is not None:
+            quantity = (
+                str(self._draft_quantity) if self._draft_quantity is not None else "?"
+            )
+            face = str(self._draft_value) if self._draft_value is not None else "?"
+            # Plain numbers: die art here would read like a revealed hand.
+            add_body(container, f"**Next bid:** {quantity} × {face}s")
 
         if quantity_choices:
             row1 = ActionRow()
@@ -633,7 +749,6 @@ class LiarsDice(Game):
                     placeholder="Choose quantity",
                     choices=quantity_choices,
                     disabled=at_max_bid,
-                    form=True,
                 )
             )
             container.add_action_row(row1)
@@ -646,18 +761,23 @@ class LiarsDice(Game):
                     placeholder="Choose die value",
                     choices=value_choices,
                     disabled=at_max_bid,
-                    form=True,
                 )
             )
             container.add_action_row(row2)
 
+        ready = not at_max_bid and self._draft_is_legal()
         row3 = ActionRow()
         row3.add_button(
             Button(
                 source="bid",
                 label="Submit Bid",
                 style=ButtonStyle.PRIMARY,
-                disabled=at_max_bid,
+                disabled=not ready,
+                payload=(
+                    {"quantity": self._draft_quantity, "value": self._draft_value}
+                    if ready
+                    else None
+                ),
             )
         )
         row3.add_button(
@@ -679,6 +799,37 @@ class LiarsDice(Game):
         )
         container.add_action_row(row3)
         return view
+
+    def _quantity_choices(self) -> list[SelectChoice]:
+        """One page of legal quantities, with Lower/Higher rows past 25 options."""
+        pages = self._quantity_pages()
+        page = max(0, min(self._quantity_page, len(pages) - 1))
+        choices: list[SelectChoice] = []
+        if page > 0:
+            lower = pages[page - 1]
+            choices.append(
+                SelectChoice(
+                    label=f"Lower: {lower[0]}–{lower[-1]}",
+                    value=f"{_PAGE_PREFIX}{page - 1}",
+                )
+            )
+        choices.extend(
+            SelectChoice(
+                label=str(q),
+                value=str(q),
+                default=q == self._draft_quantity,
+            )
+            for q in pages[page]
+        )
+        if page + 1 < len(pages):
+            higher = pages[page + 1]
+            choices.append(
+                SelectChoice(
+                    label=f"Higher: {higher[0]}–{higher[-1]}",
+                    value=f"{_PAGE_PREFIX}{page + 1}",
+                )
+            )
+        return choices
 
     async def final_view(
         self, ctx: GameContext, outcome: GameOutcome

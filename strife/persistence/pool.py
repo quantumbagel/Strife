@@ -130,15 +130,21 @@ class _AcquireContext:
 class _DedicatedContext:
     """A connection outside the pool, with no command timeout."""
 
-    __slots__ = ("_conn", "_connect_timeout", "_dsn")
+    __slots__ = ("_conn", "_connect_kwargs", "_connect_timeout", "_dsn")
 
-    def __init__(self, dsn: str, connect_timeout: float | None) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        connect_timeout: float | None,
+        connect_kwargs: dict | None = None,
+    ) -> None:
         self._dsn = dsn
         self._connect_timeout = connect_timeout
+        self._connect_kwargs = dict(connect_kwargs or {})
         self._conn: asyncpg.Connection | None = None
 
     async def __aenter__(self) -> asyncpg.Connection:
-        kwargs = {}
+        kwargs = dict(self._connect_kwargs)
         if self._connect_timeout is not None:
             kwargs["timeout"] = self._connect_timeout
         conn = await asyncpg.connect(dsn=self._dsn, **kwargs)
@@ -177,7 +183,7 @@ class _DedicatedContext:
 class Pool:
     """asyncpg pool that discards cancelled or broken connections on release."""
 
-    __slots__ = ("_acquire_timeout", "_dsn", "_inner")
+    __slots__ = ("_acquire_timeout", "_connect_kwargs", "_dsn", "_inner")
 
     def __init__(
         self,
@@ -185,10 +191,13 @@ class Pool:
         *,
         dsn: str | None = None,
         acquire_timeout: float | None = None,
+        connect_kwargs: dict | None = None,
     ) -> None:
         self._inner = inner
         self._dsn = dsn
         self._acquire_timeout = acquire_timeout
+        # Extra asyncpg.connect() options shared with dedicated connections.
+        self._connect_kwargs = dict(connect_kwargs or {})
 
     def acquire(self, *, timeout: float | None = None) -> _AcquireContext:
         """Pooled connection; *timeout* defaults to the pool's acquire timeout."""
@@ -206,7 +215,7 @@ class Pool:
         """
         if self._dsn is None:
             return self.acquire()
-        return _DedicatedContext(self._dsn, self._acquire_timeout)
+        return _DedicatedContext(self._dsn, self._acquire_timeout, self._connect_kwargs)
 
     async def close(self) -> None:
         await self._inner.close()
@@ -238,13 +247,27 @@ async def create_pool(
     max_size: int = 20,
     command_timeout: float | None = DEFAULT_COMMAND_TIMEOUT_SECONDS,
     acquire_timeout: float | None = DEFAULT_ACQUIRE_TIMEOUT_SECONDS,
+    pgbouncer: bool = False,
 ) -> Pool:
+    """*pgbouncer*: the URL points at PgBouncer in transaction pooling mode.
+
+    Named prepared statements are per server connection, and in transaction
+    mode consecutive statements may run on different ones, so asyncpg's
+    statement cache is turned off.
+    """
     max_size = max(max_size, min_size)
+    connect_kwargs: dict = {"statement_cache_size": 0} if pgbouncer else {}
     inner = await asyncpg.create_pool(
         dsn=database_url,
         min_size=min_size,
         max_size=max_size,
         command_timeout=command_timeout,
         init=_init_connection,
+        **connect_kwargs,
     )
-    return Pool(inner, dsn=database_url, acquire_timeout=acquire_timeout)
+    return Pool(
+        inner,
+        dsn=database_url,
+        acquire_timeout=acquire_timeout,
+        connect_kwargs=connect_kwargs,
+    )

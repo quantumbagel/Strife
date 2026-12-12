@@ -16,7 +16,7 @@ from discord import app_commands
 
 from strife.config.text import TextConfig
 from strife.engine.metadata import GameMetadata, OptionType
-from strife.matchmaking.lobby import Lobby
+from strife.matchmaking.lobby import Lobby, parse_snowflake
 from strife.presentation.settings import int_setting_bounds
 
 CHOICE_NAME_MAX = 100
@@ -48,13 +48,12 @@ def submitted_notice(interaction: discord.Interaction) -> str | None:
 
 
 def parse_user_id(raw: str) -> int | None:
+    """A user id from a raw id or mention, or None if it isn't one."""
     text = raw.strip()
     if text.startswith("<@") and text.endswith(">"):
         text = text[2:-1]
         text = text.removeprefix("!")
-    if text.isdigit():
-        return int(text)
-    return None
+    return parse_snowflake(text)
 
 
 def _filter(

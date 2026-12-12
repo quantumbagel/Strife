@@ -599,11 +599,21 @@ async def _resume_one(bot, live: MatchDetail, matches, moves_repo, registry) -> 
     session._removed_seats = removed
     session.timeout_strikes = timeout_strikes
     session.set_bot(bot)
+    # Registered before start() begins catch-up; forfeits wait on this flag
+    # so they never score a game that has not been rebuilt yet.
+    session._resuming = True
     try:
         await bot.sessions.register_session(session)
         await session.start(resume=True)
     except Exception:
         log.exception("Failed to start resumed session for match %s", live.id)
+        try:
+            # start() may have launched the game task and the move writer.
+            await session.discard()
+        except Exception:
+            log.exception("Failed to stop resumed session for match %s", live.id)
+        else:
+            stored_moves = list(session.log.entries)
         try:
             await bot.sessions.drop_game(session.thread_id)
             for player in session.players:

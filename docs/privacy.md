@@ -33,7 +33,7 @@ So `/strife replay` and `/strife profile` work, and so a restart can resume a li
 
 History and stats stay until the operator deletes them. There is no public self-serve delete. Contact the operator (`/strife about`) to request deletion of your user row and match-player rows.
 
-The operator can also wipe history with `strife/uninstall <key> confirm` (that game’s matches and stats) or `strife/dbreset confirm` (the whole database).
+The operator can also wipe history with `strife/uninstall <key> confirm` (that game’s matches and stats) or `strife/dbreset confirm` (the whole database). Both also drop the bot's in-memory replay cache for the wiped matches.
 
 ## Self-hosted
 

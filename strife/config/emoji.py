@@ -55,7 +55,12 @@ def load_emoji_config(path: Path) -> EmojiConfig:
     )
 
 
-def save_emoji_config(config: EmojiConfig) -> None:
+def save_emoji_config(config: EmojiConfig) -> bool:
+    """Write *config* atomically. Returns False when the file already says the same."""
+    # Imported here: strife.plugins pulls in the plugin manager, which is not
+    # needed to load config.
+    from strife.plugins.state import atomic_write_text
+
     if config.path is None:
         raise ValueError("EmojiConfig has no path")
 
@@ -63,5 +68,11 @@ def save_emoji_config(config: EmojiConfig) -> None:
         name: {"fallback": entry.fallback, "id": entry.id, "animated": entry.animated}
         for name, entry in config.entries.items()
     }
-    with config.path.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, sort_keys=False, allow_unicode=True)
+    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    try:
+        if config.path.read_text(encoding="utf-8") == text:
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    atomic_write_text(config.path, text)
+    return True

@@ -14,6 +14,7 @@ from strife.matchmaking.lobby import (
     LobbyMember,
     QueuedBot,
     lobby_action,
+    parse_snowflake,
 )
 from strife.matchmaking.registries import UserLocation
 from strife.matchmaking.seating import order_players, seating_rng
@@ -114,10 +115,27 @@ class LobbyFlowMixin:
             if isinstance(
                 default_channel, discord.TextChannel
             ) and not self._is_forum_channel(default_channel):
-                channel = default_channel
-                channel_id = default_channel.id
-                posted_elsewhere = True
+                if self._member_can_view(default_channel, interaction.user):
+                    channel = default_channel
+                    channel_id = default_channel.id
+                    posted_elsewhere = True
+                elif (
+                    channel is None
+                    or self._is_forum_channel(channel)
+                    or isinstance(channel, discord.Thread)
+                ):
+                    # The creator could never use a lobby posted where they can't see it,
+                    # and this channel can't host one either.
+                    await self._error(
+                        interaction,
+                        "errors.default_channel_no_access",
+                        reason_kwargs={"channel": default_channel.mention},
+                    )
+                    return
 
+        if channel is None or not channel_id:
+            await self._error(interaction, "errors.need_text_channel")
+            return
         if self._is_forum_channel(channel):
             await self._error(interaction, "errors.need_text_channel")
             return
@@ -225,6 +243,13 @@ class LobbyFlowMixin:
                 log.exception("Failed to report lobby creation error to user")
             return
 
+    @staticmethod
+    def _member_can_view(channel, user) -> bool:
+        """Whether *user* can see *channel*; True when Discord gave us no member to check."""
+        if not isinstance(user, discord.Member):
+            return True
+        return channel.permissions_for(user).view_channel
+
     def _missing_bot_permissions(
         self, channel, interaction: discord.Interaction | None = None
     ) -> list[str]:
@@ -278,12 +303,12 @@ class LobbyFlowMixin:
             return
         if route.prefix == P.LOBBY_APPROVE:
             values = interaction.data.get("values") if interaction.data else []
-            if values:
-                target_id = int(values[0])
-                if not await self._check_lobby_channel_access(
-                    interaction, lobby, user_id=target_id
-                ):
-                    return
+            # A forged non-id value is reported by _approve under the lock.
+            target_id = parse_snowflake(values[0]) if values else None
+            if target_id is not None and not await self._check_lobby_channel_access(
+                interaction, lobby, user_id=target_id
+            ):
+                return
         should_start = False
         async with lobby.lock:
             if self.registries.get_lobby(route.resource_id) is not lobby:
@@ -410,6 +435,8 @@ class LobbyFlowMixin:
             await self._error(interaction, "lobby.already_dead")
             return False
         lobby.pending_requests.pop(user_id, None)
+        # A flag left from an earlier seat (e.g. Ready racing a kick) must not carry over.
+        lobby.ready.discard(user_id)
         lobby.members.append(LobbyMember(user_id, display_name))
         return True
 
@@ -516,7 +543,13 @@ class LobbyFlowMixin:
         *,
         creator_only: bool = False,
         require_channel_access: bool = True,
+        any_server: bool = False,
     ) -> Lobby | None:
+        """The caller's lobby, checked before taking its lock.
+
+        Repeat the creator/member check with ``_lobby_still_open`` once the lock is held.
+        ``any_server`` lets the caller act from a server other than the lobby's (Leave).
+        """
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
         lobby = self.lobby_of_user(interaction.user.id)
@@ -527,11 +560,15 @@ class LobbyFlowMixin:
                 return None
             await self._error(interaction, "errors.not_in_lobby")
             return None
-        if creator_only and lobby.creator_id != interaction.user.id:
-            await self._error(interaction, "lobby.creator_only", lobby=lobby)
+        if not any_server and interaction.guild_id != lobby.guild_id:
+            await self._error(interaction, "errors.lobby_in_other_server", lobby=lobby)
             return None
-        if not self._is_lobby_member(lobby, interaction.user.id):
-            await self._error(interaction, "errors.not_in_lobby", lobby=lobby)
+        if not self._caller_still_allowed(
+            lobby, interaction, creator_only=creator_only
+        ):
+            await self._report_not_allowed(
+                lobby, interaction, creator_only=creator_only
+            )
             return None
         if require_channel_access and not await self._check_lobby_channel_access(
             interaction, lobby
@@ -541,12 +578,44 @@ class LobbyFlowMixin:
             return None
         return lobby
 
-    async def _lobby_still_open(
-        self, lobby: Lobby, interaction: discord.Interaction
+    def _caller_still_allowed(
+        self, lobby: Lobby, interaction: discord.Interaction, *, creator_only: bool
     ) -> bool:
-        """Re-check with ``lobby.lock`` held: it may have ended or started while we waited."""
+        user_id = interaction.user.id
+        if creator_only and lobby.creator_id != user_id:
+            return False
+        return self._is_lobby_member(lobby, user_id)
+
+    async def _report_not_allowed(
+        self, lobby: Lobby, interaction: discord.Interaction, *, creator_only: bool
+    ) -> None:
+        if creator_only and lobby.creator_id != interaction.user.id:
+            await self._error(interaction, "lobby.creator_only", lobby=lobby)
+        else:
+            await self._error(interaction, "errors.not_in_lobby", lobby=lobby)
+
+    async def _lobby_still_open(
+        self,
+        lobby: Lobby,
+        interaction: discord.Interaction,
+        *,
+        require_member: bool = False,
+        creator_only: bool = False,
+    ) -> bool:
+        """Re-check with ``lobby.lock`` held: it may have ended or started while we waited.
+
+        The caller may also have been kicked, or lost the creator seat (e.g. a Leave
+        click handed it on), since ``_require_caller_lobby`` looked.
+        """
         if self.registries.get_lobby(lobby.thread_id) is not lobby:
             await self._error(interaction, "lobby.already_dead")
+            return False
+        if (require_member or creator_only) and not self._caller_still_allowed(
+            lobby, interaction, creator_only=creator_only
+        ):
+            await self._report_not_allowed(
+                lobby, interaction, creator_only=creator_only
+            )
             return False
         return not await self._reject_frozen_lobby(lobby, interaction)
 
@@ -842,16 +911,9 @@ class LobbyFlowMixin:
 
             match_code = generate_match_code(random.Random())
 
-            if interaction is None:
-                channel = self.bot.get_channel(lobby.channel_id)
-            else:
-                channel = (
-                    interaction.guild.get_channel(lobby.channel_id)
-                    if lobby.channel_id
-                    else interaction.channel
-                )
-                if channel is None:
-                    channel = interaction.channel
+            # Always the lobby's own channel: the click or command that triggered the
+            # start may come from another channel, or another server entirely.
+            channel = await self._lobby_channel(lobby)
             if channel is None:
                 await self._abort_start(
                     lobby, interaction, "errors.lobby_location_unavailable"
@@ -987,6 +1049,9 @@ class LobbyFlowMixin:
             )
             session._match_id = match_id
             session._match_code = code
+            if code != match_code:
+                # The first code collided and the repository picked another one.
+                await self._rename_game_thread(thread, f"{meta.name} (#{code})")
             if not self._match_start_still_open(lobby):
                 raise StartAborted
             if not await self.registries.promote(lobby.thread_id, session):
@@ -1046,6 +1111,28 @@ class LobbyFlowMixin:
             await self._abort_start(lobby, interaction, "common.error")
             return
 
+    async def _lobby_channel(self, lobby: Lobby):
+        """The lobby's channel in the lobby's server, or None if it is gone."""
+        if not lobby.channel_id:
+            return None
+        channel = self.bot.get_channel(lobby.channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(lobby.channel_id)
+            except discord.NotFound, discord.HTTPException:
+                return None
+        if getattr(getattr(channel, "guild", None), "id", None) != lobby.guild_id:
+            return None
+        return channel
+
+    async def _rename_game_thread(self, thread: discord.Thread, name: str) -> None:
+        try:
+            await thread.edit(name=name)
+        except discord.HTTPException as exc:
+            log.warning(
+                "Could not rename game thread %s to %r: %s", thread.id, name, exc
+            )
+
     async def _abort_start(
         self,
         lobby: Lobby,
@@ -1098,10 +1185,20 @@ class LobbyFlowMixin:
         return view
 
     def begin_closing_game(self, key: str) -> None:
-        self._closing_games.add(key)
+        """Close *key* to new lobbies and starts; pair each call with ``end_closing_game``.
+
+        Reference-counted, so overlapping callers (an update and a dbreset, say)
+        keep the game closed until the last of them ends.
+        """
+        self._closing_games[key] = self._closing_games.get(key, 0) + 1
 
     def end_closing_game(self, key: str) -> None:
-        self._closing_games.discard(key)
+        count = self._closing_games.get(key, 0)
+        if count <= 1:
+            # An unmatched end is a no-op rather than reopening someone else's hold.
+            self._closing_games.pop(key, None)
+        else:
+            self._closing_games[key] = count - 1
 
     def is_closing_game(self, key: str) -> bool:
         return bool(getattr(self, "_closing", False)) or key in getattr(

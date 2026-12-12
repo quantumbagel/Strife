@@ -149,6 +149,17 @@ def _quoted_move(text: str) -> str:
     return flat[:_MOVE_ECHO_LIMIT] + "..."
 
 
+def _is_b_pawn_capture(text: str) -> bool:
+    """``bxc3`` / ``bxa8=Q``: SAN for a b-pawn capture, not a bishop move."""
+    return (
+        len(text) >= 4
+        and text[0] == "b"
+        and text[1] in "xX"
+        and text[2] in "abcdefgh"
+        and text[3] in "12345678"
+    )
+
+
 def parse_user_move(board: chess.Board, text: str) -> chess.Move | None:
     text = _without_ep_suffix(text.strip())
     if not text:
@@ -175,8 +186,14 @@ def parse_user_move(board: chess.Board, text: str) -> chess.Move | None:
         return None
 
     # Lowercase piece letters are a convenience (``nf3``, ``bb3``). Prefer the
-    # piece when it is legal so ``bb3`` is the bishop, not the b-pawn.
+    # piece when it is legal so ``bb3`` is the bishop, not the b-pawn. A ``b``
+    # capturing onto a square (``bxc3``) is SAN for the b-pawn, so that one is
+    # the pawn when it is legal and only falls back to the bishop.
     if text[0] in _LOWER_PIECES:
+        if _is_b_pawn_capture(text):
+            pawn = _legal_san(board, text)
+            if pawn is not None:
+                return pawn
         piece = _legal_san(board, text[0].upper() + text[1:])
         if piece is not None:
             return piece
@@ -346,9 +363,28 @@ class Chess(TurnBasedGame):
         base = float(minutes) * 60.0
         return True, [base, base], float(max(0, increment))
 
+    def _seat_for(self, color: chess.Color) -> int:
+        return self.white_seat if color == chess.WHITE else 1 - self.white_seat
+
+    @property
+    def current(self) -> int:
+        """The seat to move, read from ``board.turn``.
+
+        Derived rather than stored, so a seat can never end up playing the
+        other colour's pieces (labels and ``white_seat`` credit stay right).
+        """
+        return self._seat_for(self.board.turn)
+
+    @current.setter
+    def current(self, seat: int) -> None:
+        if seat != self.current:
+            raise ValueError(
+                f"seat {seat} cannot be current: the board has "
+                f"{'White' if self.board.turn == chess.WHITE else 'Black'} to move"
+            )
+
     def reset(self) -> None:
         self.board = self._new_board()
-        self.current = self.white_seat
         active, clocks, increment = self._clock_config()
         self.time_control_active = active
         self.clocks = clocks
@@ -460,7 +496,6 @@ class Chess(TurnBasedGame):
             return
         self._tick_clock(move)
         self.board.push(m)
-        self.current = 1 - self.current
 
     def replay_label(self) -> str | None:
         n = len(self.board.move_stack)
@@ -473,8 +508,29 @@ class Chess(TurnBasedGame):
         return f"{color} ({player.mention}) to act{check_str}"
 
     def _clock_loss_outcome(self, loser_seat: int) -> GameOutcome:
+        """``loser_seat`` ran out of time.
+
+        FIDE 6.9: that is a draw, not a loss, when the opponent cannot
+        checkmate by any series of legal moves.
+        """
         winner = 1 - loser_seat
         winner_mention = str(self.players[winner])
+        winner_color = chess.WHITE if winner == self.white_seat else chess.BLACK
+        if self.board.has_insufficient_material(winner_color):
+            reason = "timeout vs insufficient material"
+            loser_mention = str(self.players[loser_seat])
+            return GameOutcome(
+                results={winner: Result.DRAW, loser_seat: Result.DRAW},
+                summary={"winner": None, "reason": reason},
+                description=(
+                    f"Draw: {loser_mention} ran out of time, but "
+                    f"{winner_mention} cannot checkmate"
+                ),
+                player_descriptions={
+                    winner: "Draw (opponent out of time, no mating material)",
+                    loser_seat: "Draw (out of time, opponent cannot mate)",
+                },
+            )
         return GameOutcome(
             results={winner: Result.WIN, loser_seat: Result.LOSS},
             summary={"winner": winner, "reason": "timeout"},
@@ -551,6 +607,27 @@ class Chess(TurnBasedGame):
             status_emoji=self._outcome_emoji(outcome),
         )
 
+    async def _play_for_timed_out(self, ctx: GameContext, seat: int) -> str | None:
+        """Untimed timeout: play a random legal move for ``seat``.
+
+        Chess has no pass, and handing the turn over without a move would let
+        the opponent move this seat's pieces. Asking the same seat again
+        would make skip-on-timeout wait forever on an AFK player, so the
+        turn is played for them instead and the game always moves on.
+        The pick uses the seeded ``self.rng`` over a sorted list, so replay
+        and resume choose the same move; the checkpoint row makes any
+        mismatch a ``ReplayDivergence`` instead of a silently different game.
+        """
+        legal = sorted(self.board.legal_moves, key=lambda m: m.uci())
+        if not legal:
+            return None
+        chosen = self.rng.choice(legal)
+        san = self.board.san(chosen)
+        self.board.push(chosen)
+        await ctx.record_event("timeout_move", {"seat": seat, "move": chosen.uci()})
+        color = "White" if seat == self.white_seat else "Black"
+        return f"{color} ({self.players[seat].mention}) timed out; {san} was played for them."
+
     async def play(self, ctx: GameContext) -> GameOutcome:
         error_msg = None
         if (
@@ -603,14 +680,14 @@ class Chess(TurnBasedGame):
                     if move.interrupt is Interrupt.TIMEOUT:
                         # A crashed bot arrives as a system timeout. The host's
                         # GAME_ENDS consequence never runs for that path, so a
-                        # clock still has to lose here. Untimed, the turn passes.
+                        # clock still has to lose here. Untimed, a move is
+                        # played for the seat (see ``_play_for_timed_out``).
                         if self.time_control_active:
                             self.clocks[seat] = 0.0
                             return await self._show_outcome(
                                 ctx, self._clock_loss_outcome(seat)
                             )
-                        self.advance()
-                        error_msg = None
+                        error_msg = await self._play_for_timed_out(ctx, seat)
                         break
                     if move.is_system:
                         break
@@ -635,6 +712,10 @@ class Chess(TurnBasedGame):
                                 f"'{_quoted_move(move_text)}'. Try again."
                             )
                             continue
+                        # The host already logged this input. The extra
+                        # checkpoint row stays: every stored chess log has
+                        # one after each move, and replay/resume consume rows
+                        # in order, so dropping it would break those logs.
                         await ctx.record_event(move.source, dict(move.args))
                         error_msg = None
                         break

@@ -120,9 +120,9 @@ Type `strife/<cmd>` at the **start** of the message. Mentions are ignored. Messa
 | `strife/plugins` | List builtins and git plugins, with loaded / not loaded / hidden status |
 | `strife/install <git-url> [ref]` | Clone, register, updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`). Creates `games.yaml` row if the key is new. Rolled back if load or slash registration fails |
 | `strife/install <key>` | Restore an uninstalled builtin (does not un-hide `enabled: false`) |
-| `strife/update <key> [ref]` | Replace git files; keep history; refuse while that game has live matches (in memory or stored). Old files and ref restored if reload fails (any reason, including missing extras). Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
-| `strife/uninstall <key> confirm` | Stop live games, remove plugin, **then** wipe matches/stats. Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
-| `strife/dbreset confirm` | Wipe the database and re-run migrations. Waits for the startup resume pass; refused while games or lobbies are live; clears replay caches |
+| `strife/update <key> [ref]` | Replace git files; keep history; refuse while that game has live matches (in memory or stored) or lobbies; new lobbies, starts and rematches of that game are refused until it finishes. Clears that game's cached replays. Old files and ref restored if reload fails (any reason, including missing extras). Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
+| `strife/uninstall <key> confirm` | Stop live games, remove plugin, **then** wipe matches/stats and that game's cached replays. Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
+| `strife/dbreset confirm` | Wipe the database and re-run migrations in one transaction. Waits for the startup resume pass; refused while games or lobbies are live, while live matches are stored or still waiting to resume, or while finished results are still saving. Blocks new lobbies while it runs, closes open rematch offers, clears replay caches. The match id sequence continues, so old signed replay/result buttons find nothing instead of a new match |
 
 `strife/clear` and `strife/treediff` are internals. Leave them out of README. `clear` wipes the slash tree and is easy to run by mistake.
 
@@ -139,7 +139,8 @@ Hide a game without deleting history: `config/games.yaml` `enabled: false`.
 | `changelog/bot.toml`, `changelog/platform.toml` | Host changelogs in `/strife about` → Changes |
 | `STRIFE_DISCORD_TOKEN`, `STRIFE_DATABASE_URL` | Required |
 | `STRIFE_OWNER_IDS` | Optional (default empty); comma-separated Discord user IDs for `strife/*` commands |
-| `STRIFE_SINGLE_INSTANCE`, `STRIFE_SINGLE_INSTANCE_WAIT` | Optional (default `true`, `60`). One bot process per database, enforced with a PostgreSQL advisory lock held for the process lifetime. A starting process waits that many seconds for the holder to stop, then exits with status 1. A running process that loses the lock to another stops without writing to the database. `false` turns the check off (needed behind PgBouncer in transaction mode) |
+| `STRIFE_SINGLE_INSTANCE`, `STRIFE_SINGLE_INSTANCE_WAIT` | Optional (default `true`, `60`). One bot process per database, enforced with a PostgreSQL advisory lock held for the process lifetime. A starting process waits that many seconds for the holder to stop, then exits with status 1. A running process that loses the lock to another stops without writing to the database. `false` turns the check off (you then ensure one process yourself) |
+| `STRIFE_DATABASE_PGBOUNCER` | Optional (default `false`). Set when `STRIFE_DATABASE_URL` points at PgBouncer in transaction pooling mode: disables asyncpg's prepared-statement cache. Requires `STRIFE_SINGLE_INSTANCE=false` (startup refuses otherwise). Migrations use transaction-scoped advisory locks and need nothing else |
 | Other env | Optional; see `.env.example` |
 
 Connect Four’s key is `connect_four` (folder `connectfour/`). Yaml, metadata, and `/play` all use the key.

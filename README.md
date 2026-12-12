@@ -79,7 +79,9 @@ docker compose up --build
 
 Compose publishes its Postgres on `127.0.0.1:5432`. If a host Postgres already uses that port, set `POSTGRES_HOST_PORT` (e.g. `5433`) in `.env`.
 
-Run only one bot per database. A starting process waits up to `STRIFE_SINGLE_INSTANCE_WAIT` seconds (default 60) for a previous one to stop, then exits with status 1 and a short message; it never serves alongside the other. This holds for a laptop started on the production URL too. `STRIFE_SINGLE_INSTANCE=false` turns the check off (needed behind PgBouncer in transaction mode).
+Run only one bot per database. A starting process waits up to `STRIFE_SINGLE_INSTANCE_WAIT` seconds (default 60) for a previous one to stop, then exits with status 1 and a short message; it never serves alongside the other. This holds for a laptop started on the production URL too. `STRIFE_SINGLE_INSTANCE=false` turns the check off; you then have to make sure only one process runs yourself.
+
+Behind PgBouncer in transaction pooling mode, set both `STRIFE_DATABASE_PGBOUNCER=true` (turns off asyncpg's prepared-statement cache, which transaction pooling breaks) and `STRIFE_SINGLE_INSTANCE=false` (the guard needs a session-level lock; the bot refuses to start with the first and not the second). Migrations take only transaction-scoped locks, so they are safe there. Session pooling mode or a direct connection needs neither setting.
 
 Or run the bot on the host against local Postgres (not officially supported):
 
@@ -103,11 +105,11 @@ Type `strife/…` at the **start** of a message. You **must** be in `STRIFE_OWNE
 |---------|----------------|
 | `strife/sync` | Push slash commands (global, `local`, or a guild id) |
 | `strife/emoji` | Re-upload application emoji (lists any that failed; those keep their Unicode fallback) |
-| `strife/dbreset confirm` | Wipe the database and re-run migrations. Refused while games or lobbies are live |
+| `strife/dbreset confirm` | Wipe the database and re-run migrations. Refused while games or lobbies are live, while live matches are stored or waiting to resume, or while finished results are still saving. Closes open rematch offers; match numbers keep counting so old replay buttons don’t open new matches |
 | `strife/plugins` | List builtin and installed games and whether each is loaded |
 | `strife/install <git-url> [ref]` | Install a game from git (`https://` optional; `ref` = branch, tag, or commit). Rolled back if it fails to load |
 | `strife/install <key>` | Restore an uninstalled builtin |
-| `strife/update <key> [ref]` | Replace a git plugin’s files; keep match history. Refused while that game has live matches. Reuses the recorded ref unless you pass one; restores the old files if the new code fails to load |
+| `strife/update <key> [ref]` | Replace a git plugin’s files; keep match history. Refused while that game has live matches or lobbies; new lobbies of that game are refused until the update finishes. Reuses the recorded ref unless you pass one; restores the old files if the new code fails to load |
 | `strife/uninstall <key> confirm` | Remove a game and delete its match history |
 
 If a command errors, the bot replies with the error and logs the traceback.

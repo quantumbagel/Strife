@@ -1,19 +1,26 @@
 from __future__ import annotations
 
 import copy
-import json
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
-from strife.engine.log import SYSTEM_SOURCES, LogEntryKind, reject_system_source
+from strife.engine.log import (
+    SYSTEM_SOURCES,
+    LogEntryKind,
+    check_loggable_args,
+    reject_system_source,
+)
 from strife.engine.players import Move
 
 
 def _require_json_args(args: dict) -> None:
     try:
-        json.dumps(args)
-    except TypeError as exc:
-        raise TypeError(f"record_event args must be JSON-serializable: {exc}") from exc
+        check_loggable_args(args)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(
+            "record_event args must be JSON-serializable with sortable keys "
+            f"(replay compares them that way): {exc}"
+        ) from exc
 
 
 class MatchLog:

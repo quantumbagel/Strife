@@ -31,9 +31,7 @@ from tests.harness.driver import live_game, start_match
 from tests.harness.render import all_public_text, refresh_message, text
 from tests.harness.users import FakeUser
 
-_EMOJI = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game(
-    "chess"
-)
+_EMOJI = EmojiResolver(load_emoji_config(Path("config/emoji.yaml"))).bind_game("chess")
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(90)]
 
@@ -333,9 +331,12 @@ async def test_system_timeout_does_not_replay_the_same_position(
         assert game.clocks[0] == 0
     else:
         assert outcome is None
+        # Untimed, a legal move is played for the timed-out seat, so the
+        # board's side to move and the seat to act stay in step.
         assert "seat 1" in exhausted
         assert game.current == 1
-        assert game.board.move_stack == []
+        assert len(game.board.move_stack) == 1
+        assert game.board.turn == chess.BLACK
 
 
 async def test_crashing_bot_on_a_clock_ends_the_match() -> None:
@@ -410,7 +411,9 @@ async def test_checkmate_render_and_replay_include_the_final_position() -> None:
         ctx = MockContext(
             game,
             emoji=_EMOJI,
-            script=[(index % 2, "move", {"move": san}) for index, san in enumerate(_FOOLS)],
+            script=[
+                (index % 2, "move", {"move": san}) for index, san in enumerate(_FOOLS)
+            ],
         )
         outcome = await game.play(ctx)
         assert outcome.summary.get("reason") == "checkmate"

@@ -28,16 +28,47 @@ _SAVE_PENDING = object()
 
 class SessionLifecycleMixin:
     async def cancel(self, reason: str, forfeiter_seat: int | None = None) -> bool:
+        """End the match now. False when it was already ending, finished or pausing.
+
+        If the caller is cancelled (shutdown) before ``_finalize`` has claimed
+        the match, the end is turned into a pause instead: ``_run`` already
+        returned without finalizing because ``_ending`` was set, and ``pause``
+        refuses an ending match, so nothing else would store the log. Once
+        ``_finalize`` has claimed it, ``_finalize`` handles the cancellation
+        (the result is handed to the finalizer for its last attempt).
+        """
         async with self.lock:
             if self._finalized or self._ending or self._pausing:
                 return False
             self._ending = True
+        try:
+            await self._end_match(reason, forfeiter_seat)
+        except asyncio.CancelledError:
+            await self._abort_end()
+            raise
+        return True
+
+    async def _abort_end(self) -> None:
+        """A cancelled ``cancel()``: pause the match unless ``_finalize`` claimed it."""
+        async with self.lock:
+            if self._finalized or self._pausing or self._writer_failed:
+                return
+            # Atomically with the flag flip, so a game task still unwinding
+            # sees ``_pausing`` and returns without finalizing.
+            self._ending = False
+            self._pausing = True
+        log.warning(
+            "Ending of the match in thread %s was cancelled before its result "
+            "was saved; pausing it so the next boot resumes it",
+            self.thread_id,
+        )
+        await self._stop_for_pause()
+
+    async def _end_match(self, reason: str, forfeiter_seat: int | None) -> None:
         task = self.task
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
             await asyncio.wait({task}, timeout=10.0)
-        async with self.lock:
-            self.log.system("game_end", {"reason": reason, "cancelled": True})
         end_status = "abandoned"
         if forfeiter_seat is not None:
             # Quitters are only in the log while play() is blocked, so the
@@ -91,8 +122,13 @@ class SessionLifecycleMixin:
                 },
             )
 
-        await self._finalize(outcome, status=end_status)
-        return True
+        # The game_end row is logged by _finalize under the same lock that
+        # claims the match, so a cancellation before that leaves no end row.
+        await self._finalize(
+            outcome,
+            status=end_status,
+            end_row={"reason": reason, "cancelled": True},
+        )
 
     async def pause(self) -> bool:
         """Stop play without ending the match so the next boot can resume it."""
@@ -100,6 +136,11 @@ class SessionLifecycleMixin:
             if self._finalized or self._ending or self._pausing:
                 return False
             self._pausing = True
+        await self._stop_for_pause()
+        return True
+
+    async def _stop_for_pause(self) -> None:
+        """Stop the game task and store the whole log. Caller set ``_pausing``."""
         task = self.task
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
@@ -123,8 +164,10 @@ class SessionLifecycleMixin:
                     "Failed to re-append in-memory log for thread %s on pause",
                     self.thread_id,
                 )
-        await self._notify_thread(self.text.get("match.session_paused"))
-        return True
+        try:
+            await self._notify_thread(self.text.get("match.session_paused"))
+        except Exception:  # noqa: BLE001
+            log.exception("Failed to post pause notice in thread %s", self.thread_id)
 
     async def _finish_with_retry(
         self, finished: FinishedMatch, outcome: GameOutcome
@@ -201,12 +244,89 @@ class SessionLifecycleMixin:
     async def _announce_late_save(self, saved: tuple[int, str]) -> None:
         await self._notify_thread(self.text.get("match.save_recovered"))
 
-    async def _finalize(self, outcome: GameOutcome, *, status: str) -> None:
+    def _finished_record(
+        self,
+        outcome: GameOutcome,
+        *,
+        status: str,
+        moves: list,
+        played: list | None = None,
+    ) -> FinishedMatch:
+        """The final row for this match. ``played`` (default ``moves``) counts turns."""
+        counted = moves if played is None else played
+        return FinishedMatch(
+            code=self._match_code,
+            game_key=self.game_key,
+            guild_id=self.guild_id,
+            thread_id=self.thread_id,
+            seed=self.seed,
+            settings=self.settings,
+            status=status,
+            outcome={
+                "summary": outcome.summary,
+                "description": outcome.description,
+                "player_descriptions": {
+                    str(k): v for k, v in outcome.player_descriptions.items()
+                }
+                if outcome.player_descriptions
+                else {},
+            },
+            total_turns=sum(
+                1
+                for m in counted
+                if m.kind == LogEntryKind.GAME and m.actor_seat is not None
+            ),
+            started_at=self._started_at,
+            ended_at=datetime.now(UTC),
+            match_id=self._match_id,
+            game_version=self.game_version,
+            board_message_id=self.surface.message_id,
+            header_message_id=(
+                self.header_surface.message_id
+                if self.header_surface is not None
+                else None
+            ),
+            lobby_channel_id=self.lobby_channel_id,
+            lobby_message_id=self.lobby_message_id,
+            turn_timeout_seconds=self.turn_timeout_seconds,
+            turn_timeout_max_strikes=self.turn_timeout_max_strikes,
+            turn_timeout_consequence=self.turn_timeout_consequence.value,
+            lobby_private=self.lobby_private,
+            lobby_creator_id=self.lobby_creator_id,
+            players=[
+                MatchPlayer(
+                    seat_index=p.seat,
+                    user_id=p.user_id,
+                    is_bot=p.is_bot and p.seat not in self.taken_over,
+                    bot_difficulty=p.bot_difficulty,
+                    display_name=p.display_name,
+                    role_key=self.game.players[p.seat].role_key,
+                    # A bot finished an AFK player's seat; its result isn't theirs.
+                    result=(
+                        Result.LOSS
+                        if p.seat in self.taken_over and outcome.results.get(p.seat)
+                        else outcome.results.get(p.seat)
+                    ),
+                )
+                for p in self.players
+            ],
+            moves=moves,
+        )
+
+    async def _finalize(
+        self,
+        outcome: GameOutcome,
+        *,
+        status: str,
+        end_row: dict | None = None,
+    ) -> None:
         async with self.lock:
             if self._finalized or self._writer_failed:
                 return
             self._ending = True
             self._finalized = True
+            if end_row is not None:
+                self.log.system("game_end", end_row)
             moves = list(self.recorded_moves)
         match_id = 0
         persist_ok = False
@@ -222,67 +342,15 @@ class SessionLifecycleMixin:
                         seat,
                         self.thread_id,
                     )
-            finished = FinishedMatch(
-                code=self._match_code,
-                game_key=self.game_key,
-                guild_id=self.guild_id,
-                thread_id=self.thread_id,
-                seed=self.seed,
-                settings=self.settings,
-                status=status,
-                outcome={
-                    "summary": outcome.summary,
-                    "description": outcome.description,
-                    "player_descriptions": {
-                        str(k): v for k, v in outcome.player_descriptions.items()
-                    }
-                    if outcome.player_descriptions
-                    else {},
-                },
-                total_turns=sum(
-                    1
-                    for m in moves
-                    if m.kind == LogEntryKind.GAME and m.actor_seat is not None
-                ),
-                started_at=self._started_at,
-                ended_at=datetime.now(UTC),
-                match_id=self._match_id,
-                game_version=self.game_version,
-                board_message_id=self.surface.message_id,
-                header_message_id=(
-                    self.header_surface.message_id
-                    if self.header_surface is not None
-                    else None
-                ),
-                lobby_channel_id=self.lobby_channel_id,
-                lobby_message_id=self.lobby_message_id,
-                turn_timeout_seconds=self.turn_timeout_seconds,
-                turn_timeout_max_strikes=self.turn_timeout_max_strikes,
-                turn_timeout_consequence=self.turn_timeout_consequence.value,
-                lobby_private=self.lobby_private,
-                lobby_creator_id=self.lobby_creator_id,
-                players=[
-                    MatchPlayer(
-                        seat_index=p.seat,
-                        user_id=p.user_id,
-                        is_bot=p.is_bot and p.seat not in self.taken_over,
-                        bot_difficulty=p.bot_difficulty,
-                        display_name=p.display_name,
-                        role_key=self.game.players[p.seat].role_key,
-                        # A bot finished an AFK player's seat; its result isn't theirs.
-                        result=(
-                            Result.LOSS
-                            if p.seat in self.taken_over and outcome.results.get(p.seat)
-                            else outcome.results.get(p.seat)
-                        ),
-                    )
-                    for p in self.players
-                ],
-                moves=moves,
-            )
+            finished = self._finished_record(outcome, status=status, moves=moves)
 
             try:
                 await self._stop_writer()
+            except asyncio.CancelledError:
+                # Shutdown before the save started: *finished* carries the
+                # whole log, so the finalizer's last attempt stores it all.
+                self._defer_final_save(finished, outcome)
+                raise
             except Exception:  # noqa: BLE001
                 log.exception("Failed to flush moves for thread %s", self.thread_id)
             match_id, code = 0, self._match_code or ""

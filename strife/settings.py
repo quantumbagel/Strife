@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import NonNegativeFloat, PositiveFloat, field_validator
+from pydantic import NonNegativeFloat, PositiveFloat, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -38,11 +38,14 @@ class Settings(BaseSettings):
     database_acquire_timeout: PositiveFloat = 10.0
     # Only one bot process may serve a database. A starting process waits this
     # many seconds (0 = do not wait) for another one to let go, then exits. The
-    # default outlasts docker-compose's 45s stop_grace_period. Turn the guard off
-    # when session-level advisory locks cannot work, e.g. PgBouncer in
-    # transaction mode.
+    # default outlasts docker-compose's 45s stop_grace_period. The guard holds a
+    # session-level advisory lock, so it must be off behind PgBouncer in
+    # transaction mode (see database_pgbouncer).
     single_instance: bool = True
     single_instance_wait: NonNegativeFloat = 60.0
+    # STRIFE_DATABASE_URL points at PgBouncer in transaction pooling mode:
+    # disables asyncpg's prepared-statement cache. Requires single_instance=false.
+    database_pgbouncer: bool = False
     cpu_pool_size: int = 8
     sync_on_start: bool = False
     plugins_dir: Path = Path("plugins")
@@ -56,6 +59,16 @@ class Settings(BaseSettings):
         if value.upper() not in logging.getLevelNamesMapping():
             raise ValueError("unknown log level")
         return value
+
+    @model_validator(mode="after")
+    def _check_pgbouncer(self) -> Settings:
+        if self.database_pgbouncer and self.single_instance:
+            raise ValueError(
+                "STRIFE_DATABASE_PGBOUNCER=true needs STRIFE_SINGLE_INSTANCE=false: "
+                "the single-instance guard holds a session-level advisory lock, "
+                "which PgBouncer in transaction mode cannot keep"
+            )
+        return self
 
     @field_validator("owner_ids", mode="before")
     @classmethod

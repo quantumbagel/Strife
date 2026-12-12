@@ -2,11 +2,25 @@ from __future__ import annotations
 
 import discord
 
-from strife.matchmaking.lobby import Lobby, QueuedBot, allocate_bot_name
+from strife.matchmaking.lobby import (
+    Lobby,
+    QueuedBot,
+    allocate_bot_name,
+    parse_snowflake,
+)
 from strife.routing.custom_id import Route
 
 
 class LobbyModerationMixin:
+    async def _selected_user_id(
+        self, lobby: Lobby, values: list, interaction: discord.Interaction
+    ) -> int | None:
+        """The user a select picked; a forged non-id value gets ``unknown_user``."""
+        target_id = parse_snowflake(values[0])
+        if target_id is None:
+            await self._error(interaction, "errors.unknown_user", lobby=lobby)
+        return target_id
+
     async def _approve(
         self, lobby: Lobby, route: Route, interaction: discord.Interaction
     ) -> None:
@@ -15,7 +29,9 @@ class LobbyModerationMixin:
             return
         values = interaction.data.get("values") if interaction.data else []
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id not in lobby.pending_requests:
                 # Withdrawn, or seated elsewhere, since this card was drawn.
                 await self._error(interaction, "errors.no_pending_request", lobby=lobby)
@@ -47,7 +63,9 @@ class LobbyModerationMixin:
             return
         values = interaction.data.get("values") if interaction.data else []
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id not in lobby.pending_requests:
                 await self._error(interaction, "errors.no_pending_request", lobby=lobby)
                 await self._refresh(lobby, interaction)
@@ -69,7 +87,9 @@ class LobbyModerationMixin:
             return
         values = interaction.data.get("values") if interaction.data else []
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id == lobby.creator_id:
                 await self._error(
                     interaction, "errors.cannot_blacklist_self", lobby=lobby
@@ -92,7 +112,9 @@ class LobbyModerationMixin:
             return
         values = interaction.data.get("values") if interaction.data else []
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id not in lobby.blacklist:
                 await self._error(interaction, "errors.not_blacklisted", lobby=lobby)
                 return
@@ -159,7 +181,9 @@ class LobbyModerationMixin:
         values = interaction.data.get("values") if interaction.data else []
         kicked_name: str | None = None
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id == lobby.creator_id:
                 await self._error(interaction, "errors.cannot_kick_self", lobby=lobby)
                 return
@@ -209,7 +233,9 @@ class LobbyModerationMixin:
         values = interaction.data.get("values") if interaction.data else []
         approved_name: str | None = None
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             if target_id == lobby.creator_id:
                 await self._error(interaction, "common.error", lobby=lobby)
                 return
@@ -237,7 +263,9 @@ class LobbyModerationMixin:
         values = interaction.data.get("values") if interaction.data else []
         revoked_name: str | None = None
         if values:
-            target_id = int(values[0])
+            target_id = await self._selected_user_id(lobby, values, interaction)
+            if target_id is None:
+                return
             seated_ids = {member.user_id for member in lobby.members}
             if target_id not in lobby.approved or target_id in seated_ids:
                 await self._error(interaction, "common.error", lobby=lobby)

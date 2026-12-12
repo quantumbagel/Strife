@@ -127,7 +127,7 @@ Button(label="Rules", style=ButtonStyle.LINK, url="https://example.com/rules")
 
 Seat events (system `bot_takeover`, and system `forfeit` with `args.removed`) are applied by the engine at the position of their log row — when `play()` next calls `request_input` / `request_inputs` / `record_event`, or before the move that follows them is returned. The game owns its own `Player` copies (`role_key`, `is_bot`); the session keeps a separate list. A non-removed `forfeit` can be a pending seat’s answer (it ends the match). `timeout_strike` is a host system row (count only; it does not call `remove_player`).
 
-Games only emit **`game`** via `record_event`. `record_event` rejects the six system names. Args must be JSON-serializable (`TypeError` otherwise).
+Games only emit **`game`** via `record_event`. `record_event` rejects the six system names. Args must serialize with `json.dumps(..., sort_keys=True, allow_nan=False)`, the canonical form replay compares them in (`TypeError` otherwise). So no sets, no dicts that mix int and str keys, no NaN/infinity.
 
 Every player input is logged exactly once by the host when accepted. `record_event` rows are checkpoints your `play()` must emit identically on replay (`source` + `args`). `total_turns` counts **game** rows with `actor_seat is not None` (player inputs only).
 
@@ -179,7 +179,7 @@ Invalid submit (missing target, etc.): set a notice and `request_input` again. W
 | `form`        | Field source → legal choice values (empty if the view has no form selects) |
 | `form_fields` | Field source → `FormSpec` (cardinality and default)                        |
 
-Bots must return `kind` GAME moves and never host/system sources. `validate_bot_move` rejects a form-field arg whose value is not in `form[source]`. `apply_bot_form` merges defaults first. A crash or invalid move is a system timeout for that turn, not a match end. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
+Bots must return `kind` GAME moves and never host/system sources. `validate_bot_move` rejects a form-field arg whose value is not in `form[source]`, and args the log cannot store (same canonical JSON rule as `record_event`). `apply_bot_form` merges defaults first. A crash or invalid move is a system timeout for that turn, not a match end. If those timeouts keep coming and nobody makes a real move, the host abandons the match.
 
 ## GameContext
 
@@ -216,6 +216,8 @@ Seat events are applied by the engine (see Move log). `remove_player` is called 
 - `outage` — host system row `{"down": iso, "up": iso}` (UTC), logged when a gateway outage ends on every live match it paused; the engine skips it during catch-up and replay and feeds it to `ctx.paused_seconds`.
 
 `TurnBasedGame.take_turn` calls `on_timeout(move)` on `Interrupt.TIMEOUT` and `on_forfeit(move)` on `Interrupt.FORFEIT` instead of `apply_move`.
+
+The default `advance()` only works when a seat can give up its turn without moving. If the rules have no pass (Chess), advancing `current` without changing the position lets the next seat move the timed-out seat's pieces. Re-asking the same seat is not a fix either, because skip-on-timeout would wait forever on an AFK player. Instead, make a move for that seat that is the same on every run (pick from a sorted list with `self.rng`, never `bot_rng`), then `record_event` it as a checkpoint. Chess plays a random legal move: untimed, a timeout plays a move for that seat and the game goes on; with a clock, the seat loses on time (a draw if the opponent cannot mate).
 
 `check_timeout_consequence(consequence, *allowed_sources)` is valid for AUTO_PASS when **at least one** seat’s resolved sources include `"pass"` (or that seat’s sources are `None`). Seats without `"pass"` still get a system timeout (`timeout_auto_passes` per seat).
 

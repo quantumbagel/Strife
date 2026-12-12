@@ -396,7 +396,7 @@ class InteractionRouter:
         except SessionError as e:
             code = (
                 _RUNTIME_ERROR_CODES.get(e.code, "common.error")
-                if e.code in ("no_session", "game_ending")
+                if e.code in ("no_session", "game_ending", "match_resuming")
                 else "common.error"
             )
             await self._error(interaction, code)

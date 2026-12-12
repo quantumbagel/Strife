@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
 from strife.engine.game import Game
+from strife.engine.log import canonical_json
 from strife.engine.pauses import is_pause
 from strife.engine.players import Move
 from strife.engine.seat_events import apply_seat_event, is_seat_event
@@ -38,7 +39,7 @@ def log_ends_match(moves: Sequence[Move]) -> bool:
 
 
 def _canonical_json(value: Any) -> Any:
-    return json.loads(json.dumps(value, sort_keys=True))
+    return json.loads(canonical_json(value))
 
 
 def args_equal(a: dict[str, Any], b: dict[str, Any]) -> bool:

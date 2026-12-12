@@ -538,8 +538,10 @@ async def test_claimant_who_leaves_during_a_challenge_is_called_a_liar() -> None
         game,
         [
             (0, "submit_action", {"action": "tax"}),
-            (0, "forfeit", {"removed": True}),
             (1, "challenge", {}),
+            # Inside the open window. A forfeit right after submit_action would
+            # land at action_declare, which now ends the leaver's action.
+            (0, "forfeit", {"removed": True}),
             (2, "pass", {}),
             # The challenger holds two cards, so they choose which one to lose
             # (tests/e2e/test_coup_rules.py::test_truthful_claim_stands_if_the_claimant_forfeits).

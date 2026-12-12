@@ -275,17 +275,17 @@ class Mafia(Game):
                         )
                     )
             view.add_container(container)
-            await ctx.send_private(player.seat, view)
+            # After a restart, catch-up re-sends each seat's latest DM only to
+            # the seats the next request waits on. By day that is a role DM
+            # for plain villagers and a night DM for everyone else, so an
+            # announced failure would mark the seat as a villager. Peek Role
+            # shows the same text when the DM never arrives.
+            await ctx.send_private(player.seat, view, announce_failure=False)
 
         await asyncio.gather(*(send_one(player) for player in self.players))
 
     async def _night(self, ctx: GameContext) -> None:
         self._phase = "night"
-        acting = sorted(
-            seat
-            for seat in self.alive
-            if self.role[seat] in {"mafia", "doctor", "detective"}
-        )
         await ctx.update(
             self._public_view(
                 ctx,
@@ -294,6 +294,13 @@ class Mafia(Game):
             )
         )
         await ctx.record_event("night_start", {"day": self.day})
+        # A removal logged before night_start is applied there, so pick the
+        # night actors after it. Otherwise the night waits on a seat that left.
+        acting = sorted(
+            seat
+            for seat in self.alive
+            if self.role[seat] in {"mafia", "doctor", "detective"}
+        )
         source_map = {"mafia": "kill", "doctor": "protect", "detective": "investigate"}
         private_views: dict[int, LayoutView] = {}
         per_seat: dict[int, SeatPrompt] = {}
@@ -340,8 +347,14 @@ class Mafia(Game):
         # Night actions are simultaneous. Someone alive when the night opened
         # can still be investigated after they are killed or leave.
         eligible = set(self.alive)
+        # Only night roles get this DM, and after a restart only they get it
+        # re-sent, so an announced failure would out them. The Night Action
+        # button shows the same menu when the DM never arrives.
         await asyncio.gather(
-            *(ctx.send_private(seat, private_views[seat]) for seat in acting)
+            *(
+                ctx.send_private(seat, private_views[seat], announce_failure=False)
+                for seat in acting
+            )
         )
         public = self._public_view(
             ctx,
@@ -446,6 +459,7 @@ class Mafia(Game):
             day_view, actors=set(self.alive), sources={"vote"}, until="all"
         )
         tally: Counter[int] = Counter()
+        skips = 0
         for move in votes.values():
             if move.interrupt is not None:
                 continue
@@ -454,14 +468,18 @@ class Mafia(Game):
             if move.actor_seat not in self.alive:
                 continue
             if target == "skip":
+                skips += 1
                 continue
             seat_target = self._parse_alive_target(target)
             if seat_target is not None:
                 tally[seat_target] += 1
         lynched = None
         if self._winner() is None and tally:
+            # Skip is a ballot option. The top player is lynched only with
+            # strictly more votes than Skip and than every other player.
             top = tally.most_common()
-            if len(top) == 1 or top[0][1] > top[1][1]:
+            runner_up = max(skips, top[1][1] if len(top) > 1 else 0)
+            if top[0][1] > runner_up:
                 lynched = top[0][0]
                 self._eliminate_player(lynched)
                 self.death_reason[lynched] = "day"
@@ -566,6 +584,14 @@ class Mafia(Game):
             for s in shown
         ]
         choices.append(SelectChoice(label="Skip", value="skip"))
+        container.add_text(
+            TextDisplay(
+                markdown_content=(
+                    "-# A player is lynched only with more votes than Skip and "
+                    "than anyone else. A tie means no lynch."
+                )
+            )
+        )
         row.add_select(
             Select(source="vote", placeholder="Cast your vote", choices=choices)
         )
@@ -669,9 +695,10 @@ class Mafia(Game):
         self.alive.discard(seat)
 
     def remove_player(self, seat: int) -> None:
+        # Anyone who leaves takes a loss, including a player already dead.
+        self.forfeited.add(seat)
         if seat in self.alive:
             self.history.append(f"{self._name(seat)} left the game.")
-            self.forfeited.add(seat)
         self.alive.discard(seat)
 
     def forfeit_end_outcome(
@@ -690,11 +717,10 @@ class Mafia(Game):
         if undecided:
             # Town still strictly outnumbers mafia. That side wins.
             winner = "town"
+        # Same scoring as a finished game: dead town members share a town
+        # win, and everyone who left (this forfeiter included) loses.
         outcome = self._finish(winner)
         if undecided:
-            for player in self.players:
-                if player.seat not in self.alive:
-                    outcome.results[player.seat] = Result.LOSS
             outcome.description = "Town won"
         outcome.summary["reason"] = reason
         return outcome

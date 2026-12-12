@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from strife.engine.platform import platform_satisfies
 from strife.logging import get_logger
 from strife.plugins.deps import (
+    PipTimeoutError,
     missing_dependencies,
     pip_install,
 )
@@ -191,18 +192,77 @@ class PluginManager:
 
         Call this at process start (or ``python -m strife.plugins sync-deps``), not from
         live install/uninstall. Adding packages to a running bot is deferred to the next boot.
+
+        All missing extras go to one ``pip install``. If that fails (other than by
+        timing out), each plugin's extras are installed on their own, so one bad
+        requirement only leaves its own plugin unloaded. A plugin with an invalid
+        requirement is skipped. Raises ``PluginError`` naming every plugin whose
+        extras could not be installed, after installing the rest.
         """
-        reqs: list[str] = []
-        seen: set[str] = set()
+        groups: list[tuple[str, list[str]]] = []
+        failures: list[tuple[str, PluginError]] = []
         for record in self.active_records():
-            for dep in record.dependencies:
-                if dep not in seen:
-                    seen.add(dep)
-                    reqs.append(dep)
-        missing = missing_dependencies(reqs)
-        if missing:
-            pip_install(missing)
-        return missing
+            try:
+                missing = missing_dependencies(record.dependencies)
+            except PluginError as exc:
+                log.error("Not installing extras for plugin %s: %s", record.key, exc)
+                failures.append((record.key, exc))
+                continue
+            if missing:
+                groups.append((record.key, missing))
+        combined = list(dict.fromkeys(dep for _key, reqs in groups for dep in reqs))
+        installed: list[str] = []
+        if combined:
+            try:
+                pip_install(combined)
+                installed = combined
+            except PipTimeoutError:
+                # Most likely the index is unreachable; one retry per plugin
+                # would only multiply the wait.
+                raise
+            except PluginError as exc:
+                if len(groups) == 1:
+                    failures.append((groups[0][0], exc))
+                else:
+                    log.warning(
+                        "Installing extras for %d plugins together failed; "
+                        "retrying one plugin at a time",
+                        len(groups),
+                    )
+                    installed = self._install_each(groups, failures)
+        if not failures:
+            return installed
+        if installed:
+            log.info("Installed plugin extras: %s", ", ".join(installed))
+        if len(failures) == 1:
+            key, exc = failures[0]
+            raise PluginError(
+                f"Could not install extras for plugin {key}: {exc}"
+            ) from exc
+        raise PluginError(
+            f"Could not install extras for {len(failures)} plugin(s); "
+            "they stay unloaded:\n"
+            + "\n".join(f"- {key}: {exc}" for key, exc in failures)
+        )
+
+    @staticmethod
+    def _install_each(
+        groups: list[tuple[str, list[str]]],
+        failures: list[tuple[str, PluginError]],
+    ) -> list[str]:
+        installed: list[str] = []
+        for key, reqs in groups:
+            try:
+                # An earlier plugin's install may have brought some of these in.
+                still = missing_dependencies(reqs)
+                if still:
+                    pip_install(still)
+            except PluginError as exc:
+                log.error("Skipping extras for plugin %s: %s", key, exc)
+                failures.append((key, exc))
+                continue
+            installed.extend(dep for dep in still if dep not in installed)
+        return installed
 
     def load(self, registry: GameRegistry) -> None:
         for record in self.active_records():

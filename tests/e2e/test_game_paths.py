@@ -902,6 +902,14 @@ async def test_liars_dice_challenge_without_bid_is_ignored(harness: BotHarness) 
         settings={"dice_count": 2, "wild_ones": False},
     )
     board = await wait_source(harness, thread.id, "bid")
+    # Wilds off: 1 is a face you can open on. Read it now; after 1x1 the face
+    # menu only offers raises.
+    opening_faces = [
+        (lab, v)
+        for s in selects(board)
+        if s.source == "value" and s.options
+        for lab, v in s.options
+    ]
     actor = _actor_from_text(harness, thread.id, [harness.alice, harness.bob])
     chal = next(b for b in buttons(board) if b.source == "challenge")
     assert chal.disabled
@@ -923,13 +931,7 @@ async def test_liars_dice_challenge_without_bid_is_ignored(harness: BotHarness) 
     assert bid_moves
     assert (bid_moves[-1]["arguments"] or {}).get("quantity") == 1
     assert (bid_moves[-1]["arguments"] or {}).get("value") == 1
-    values = next(
-        s
-        for m in harness.thread_messages(thread.id)
-        for s in selects(m)
-        if s.source == "value" and s.options
-    )
-    assert any(v == "1" or lab.endswith("1") for lab, v in values.options)
+    assert any(v == "1" or lab.endswith("1") for lab, v in opening_faces)
 
 
 async def test_liars_dice_timeout_after_bid_calls_the_bluff(boot) -> None:

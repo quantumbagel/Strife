@@ -10,7 +10,8 @@ if TYPE_CHECKING:
 
 
 def choose_move(game: LiarsDice, difficulty: str, seat: int) -> Move:
-    total_dice = game._total_alive_dice()
+    # Same ceiling the game checks: this round's dice, a leaver's included.
+    total_dice = game._dice_in_play()
     my_dice = game.hands.get(seat, [])
     my_count = len(my_dice)
     other_dice_count = total_dice - my_count

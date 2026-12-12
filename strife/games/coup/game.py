@@ -406,6 +406,11 @@ class Coup(Game):
             },
         )
 
+        if len(self.alive) <= 1:
+            # block_declare applied the last opponent's forfeit. The match is
+            # decided, so the survivor is not asked to challenge a block.
+            return blocker_seat in self.alive
+
         self.state_phase = "block_challenge_window"
         block_challengers = set(self.alive) - {blocker_seat}
         if not block_challengers:
@@ -620,6 +625,16 @@ class Coup(Game):
                 },
             )
 
+            # A forfeit applied at action_declare already zeroed this seat's
+            # coins. Charging now would push them negative and grow the
+            # treasury, so the action stops here: no fee, window, or effect.
+            if actor not in self.alive:
+                await self._record_action_resolve(ctx)
+                if len(self.alive) <= 1:
+                    break
+                self.current = self._next_player(actor)
+                continue
+
             # Spend coins
             if action_type == "coup":
                 self.coins[actor] -= 7
@@ -660,6 +675,10 @@ class Coup(Game):
                     break
                 self.current = self._next_player(actor)
                 continue
+
+            # The challenge or block can knock out the last opponent. Coin
+            # effects still settle (no prompt), but nobody is asked for input.
+            decided = len(self.alive) <= 1
 
             # Resolve Action Effects
             if not action_failed and not action_blocked:
@@ -732,7 +751,7 @@ class Coup(Game):
                     self.history.append(
                         f"{self._role_emoji(ctx, 'captain')} {self.players[actor].mention} stole {stolen} coins from {target_ref}."
                     )
-                elif action_type == "exchange":
+                elif action_type == "exchange" and not decided:
                     self.state_phase = "exchange"
                     drawn = [self.deck.pop(), self.deck.pop()]
                     prior_count = len(self.hands[actor])
@@ -858,6 +877,10 @@ class Coup(Game):
         self, ctx: GameContext, seat: int, status_message: str
     ) -> None:
         if seat not in self.alive and not self.hands.get(seat):
+            return
+        if seat in self.alive and len(self.alive) <= 1:
+            # Everyone else left (e.g. the claimant forfeited mid-challenge).
+            # The survivor has won; don't ask them to reveal, or knock them out.
             return
         self.state_phase = "lose_influence"
         self.current_loser = seat

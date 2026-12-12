@@ -34,6 +34,9 @@ class MoveWriter:
         self._queue: asyncio.Queue[Move] = asyncio.Queue()
         self._task: asyncio.Task | None = None
         self._failed = False
+        # turn_index of the first move of the batch that failed for good. Every
+        # earlier row is stored (batches go in order, each in one transaction).
+        self.failed_from: int | None = None
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -68,6 +71,10 @@ class MoveWriter:
         await asyncio.wait({self._task}, timeout=leftover)
         self._task = None
 
+    def _note_failed_batch(self, batch: list[Move]) -> None:
+        if self.failed_from is None and batch:
+            self.failed_from = min(move.turn_index for move in batch)
+
     async def _fail(self, exc: BaseException) -> None:
         if self._failed:
             return
@@ -91,10 +98,12 @@ class MoveWriter:
             except asyncio.CancelledError:
                 raise
             except (MatchNotLive, MoveConflict) as exc:
+                self._note_failed_batch(batch)
                 await self._fail(exc)
                 return False
             except Exception as exc:
                 if not is_retryable_db_failure(exc):
+                    self._note_failed_batch(batch)
                     await self._fail(exc)
                     return False
                 log.exception(
@@ -130,6 +139,7 @@ class MoveWriter:
                 except asyncio.CancelledError:
                     pass
                 except (MatchNotLive, MoveConflict) as exc:
+                    self._note_failed_batch(batch)
                     await self._fail(exc)
                 except Exception:
                     log.exception(

@@ -233,7 +233,9 @@ def test_same_match_seed_does_not_assign_roles_by_join_order() -> None:
         )
         roles = compose_roles(meta, 6, settings, random.Random(seed))
         by_seat = {player.seat: roles[index] for index, player in enumerate(seated)}
-        deals.append([by_seat[player.seat] for player in seated if player.user_id == 1000])
+        deals.append(
+            [by_seat[player.seat] for player in seated if player.user_id == 1000]
+        )
     # The creator is the first lobby member. That must not make them mafia every game.
     assert any(deal != ["mafia"] for deal in deals), deals
 
@@ -371,7 +373,9 @@ async def test_doctor_save_blocks_the_consensus_kill_including_a_tie() -> None:
 async def test_split_mafia_votes_kill_one_of_the_tied_targets_only() -> None:
     victims = set()
     for seed in range(8):
-        game = _game(5, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False})
+        game = _game(
+            5, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False}
+        )
         _force_roles(
             game,
             {0: "mafia", 1: "mafia", 2: "villager", 3: "villager", 4: "villager"},
@@ -393,7 +397,9 @@ async def test_split_mafia_votes_kill_one_of_the_tied_targets_only() -> None:
 
 @pytest.mark.asyncio
 async def test_majority_of_mafia_picks_beats_a_minority_pick() -> None:
-    game = _game(7, {"mafia_count": 3, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        7, {"mafia_count": 3, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(
         game,
         {
@@ -421,10 +427,19 @@ async def test_majority_of_mafia_picks_beats_a_minority_pick() -> None:
 
 @pytest.mark.asyncio
 async def test_mafia_cannot_kill_a_teammate_or_themselves() -> None:
-    game = _game(6, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        6, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(
         game,
-        {0: "mafia", 1: "mafia", 2: "villager", 3: "villager", 4: "villager", 5: "villager"},
+        {
+            0: "mafia",
+            1: "mafia",
+            2: "villager",
+            3: "villager",
+            4: "villager",
+            5: "villager",
+        },
     )
     ctx = await _through_night(
         game,
@@ -441,7 +456,9 @@ async def test_mafia_cannot_kill_a_teammate_or_themselves() -> None:
 
 @pytest.mark.asyncio
 async def test_illegal_and_dead_targets_do_not_crash_or_kill() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     ctx = await _through_day(
         game,
@@ -461,7 +478,9 @@ async def test_illegal_and_dead_targets_do_not_crash_or_kill() -> None:
 
 @pytest.mark.asyncio
 async def test_no_elimination_does_not_end_the_game_early() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
 
     class Stop(Exception):
@@ -482,9 +501,15 @@ async def test_no_elimination_does_not_end_the_game_early() -> None:
 
 
 @pytest.mark.asyncio
-async def test_lone_vote_among_skips_is_a_plurality_lynch() -> None:
-    """Day lynches on a unique plurality, including one vote against skips."""
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+async def test_lone_vote_among_skips_does_not_lynch() -> None:
+    """Skip is a ballot option: one vote against three skips lynches nobody.
+
+    This test used to assert the opposite (skips were dropped from the tally),
+    which let a single vote lynch over a table that chose to skip.
+    """
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     ctx = await _through_day(
         game,
@@ -496,12 +521,15 @@ async def test_lone_vote_among_skips_is_a_plurality_lynch() -> None:
             (3, "vote", {"value": "skip"}),
         ],
     )
-    assert _events(ctx, "day_outcome")[0]["lynched"] == 1
+    assert _events(ctx, "day_outcome")[0]["lynched"] is None
+    assert 1 in game.alive
 
 
 @pytest.mark.asyncio
 async def test_unique_majority_lynches_and_ties_do_not() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     ctx = await _through_day(
         game,
@@ -515,7 +543,9 @@ async def test_unique_majority_lynches_and_ties_do_not() -> None:
     )
     assert _events(ctx, "day_outcome")[0]["lynched"] is None
 
-    game2 = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game2 = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game2, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     outcome2, ctx2 = await _play(
         game2,
@@ -535,7 +565,9 @@ async def test_unique_majority_lynches_and_ties_do_not() -> None:
 
 @pytest.mark.asyncio
 async def test_self_vote_counts_and_dead_players_are_not_asked_to_vote() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     _outcome, ctx = await _play(
         game,
@@ -554,7 +586,9 @@ async def test_self_vote_counts_and_dead_players_are_not_asked_to_vote() -> None
 
 @pytest.mark.asyncio
 async def test_player_who_left_does_not_keep_a_ballot() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     # Without seat 1 the day is 1-1 and nobody is lynched.
     # Seat 1's ballot for seat 2 is the only vote that would lynch seat 2.
@@ -579,7 +613,9 @@ async def test_player_who_left_does_not_keep_a_ballot() -> None:
 @pytest.mark.asyncio
 async def test_forfeit_that_reaches_parity_is_not_undone_by_the_lynch() -> None:
     """1 mafia and 2 town. A town member leaves, reaching parity, then votes land."""
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     outcome, ctx = await _play(
         game,
@@ -602,13 +638,13 @@ async def test_forfeit_that_reaches_parity_is_not_undone_by_the_lynch() -> None:
 
 @pytest.mark.asyncio
 async def test_last_human_forfeit_does_not_award_both_factions() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     outcome = game.forfeit_end_outcome(1, "forfeit")
     faction_winners = {
-        seat
-        for seat, result in outcome.results.items()
-        if result == Result.WIN
+        seat for seat, result in outcome.results.items() if result == Result.WIN
     }
     factions = {game.role[seat] == "mafia" for seat in faction_winners}
     assert outcome.summary.get("winning_faction") in {"town", "mafia"}
@@ -621,7 +657,9 @@ async def test_last_human_forfeit_does_not_award_both_factions() -> None:
 
 @pytest.mark.asyncio
 async def test_forfeit_of_last_mafia_awards_town_only() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     outcome = game.forfeit_end_outcome(0, "forfeit")
     assert outcome.summary["winning_faction"] == "town"
@@ -738,7 +776,9 @@ async def test_peek_does_not_reveal_another_players_role_or_investigation() -> N
 
 @pytest.mark.asyncio
 async def test_duplicate_display_names_are_distinguishable_in_the_vote_list() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     for player in game.players:
         player.display_name = "Alex"
     ctx = _ctx(game, [])
@@ -747,7 +787,9 @@ async def test_duplicate_display_names_are_distinguishable_in_the_vote_list() ->
     for child in view.containers[0].children:
         for item in getattr(child, "items", []) or []:
             if isinstance(item, Select) and item.source == "vote":
-                labels = [choice.label for choice in item.choices if choice.value != "skip"]
+                labels = [
+                    choice.label for choice in item.choices if choice.value != "skip"
+                ]
     assert len(labels) == 4
     assert len(set(labels)) == 4, labels
 
@@ -800,9 +842,7 @@ async def test_replay_of_a_tie_and_a_save_matches_and_shows_the_winner() -> None
     _force_roles(replay_game, roles)
     replay_game.rng = random.Random(3)
     # run_replay raises ReplayDivergence when a re-run event differs from the log.
-    frames = await run_replay(
-        replay_game, ctx.recorded, emoji=EMOJI, started_at=None
-    )
+    frames = await run_replay(replay_game, ctx.recorded, emoji=EMOJI, started_at=None)
     assert frames
     assert replay_game.alive == game.alive
     assert replay_game.history == game.history
@@ -813,7 +853,9 @@ async def test_replay_of_a_tie_and_a_save_matches_and_shows_the_winner() -> None
 
 @pytest.mark.asyncio
 async def test_timeouts_skip_the_action_and_do_not_kill_or_lynch() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     ctx = await _through_day(
         game,
@@ -883,15 +925,19 @@ async def test_fuzz_illegal_inputs_never_crash_and_keep_invariants() -> None:
             super().__init__(game, emoji=EMOJI, script=[])
             self._rng = rng
 
-        async def request_inputs(self, view, *, actors, sources=None, until="all", per_seat=None, **kwargs):  # type: ignore[no-untyped-def]
+        async def request_inputs(
+            self, view, *, actors, sources=None, until="all", per_seat=None, **kwargs
+        ):  # type: ignore[no-untyped-def]
             await self.update(view)
             results = {}
             for seat in sorted(actors):
                 role = self._game.role[seat]
                 if self._game._phase == "night":
-                    source = {"mafia": "kill", "doctor": "protect", "detective": "investigate"}[
-                        role
-                    ]
+                    source = {
+                        "mafia": "kill",
+                        "doctor": "protect",
+                        "detective": "investigate",
+                    }[role]
                 else:
                     source = "vote"
                 roll = self._rng.randrange(10)
@@ -942,7 +988,9 @@ async def test_fuzz_illegal_inputs_never_crash_and_keep_invariants() -> None:
         try:
             outcome = await asyncio.wait_for(game.play(ctx), timeout=10)
         except Exception as exc:  # noqa: BLE001
-            failures.append(f"seed={seed} n={n} {settings}: {type(exc).__name__}: {exc}")
+            failures.append(
+                f"seed={seed} n={n} {settings}: {type(exc).__name__}: {exc}"
+            )
             continue
         winner = outcome.summary.get("winning_faction")
         mafia_alive = sum(1 for s in game.alive if game.role[s] == "mafia")
@@ -955,7 +1003,12 @@ async def test_fuzz_illegal_inputs_never_crash_and_keep_invariants() -> None:
                 f"seed={seed} illegal winner {winner} mafia={mafia_alive} town={town_alive}"
             )
         public = _public(ctx)
-        for marker in ("is **MAFIA**", "is **TOWN**", "Mafia teammates", "pick a victim"):
+        for marker in (
+            "is **MAFIA**",
+            "is **TOWN**",
+            "Mafia teammates",
+            "pick a victim",
+        ):
             if marker in public:
                 failures.append(f"seed={seed} public leak {marker}")
         for owner, view in ctx.private:
@@ -984,7 +1037,14 @@ def test_bot_move_targets_are_legal_for_every_difficulty() -> None:
                     continue
                 source, args = choose_mafia_move(game, difficulty, seat)
                 target = args["target"]
-                assert source == {"mafia": "kill", "doctor": "protect", "detective": "investigate"}[role]
+                assert (
+                    source
+                    == {
+                        "mafia": "kill",
+                        "doctor": "protect",
+                        "detective": "investigate",
+                    }[role]
+                )
                 assert target in game.alive
                 if role == "mafia":
                     assert game.role[target] != "mafia"
@@ -994,7 +1054,11 @@ def test_bot_move_targets_are_legal_for_every_difficulty() -> None:
                 assert source == "vote"
                 assert args["target"] == "skip" or args["target"] in game.alive
                 if args["target"] != "skip":
-                    assert args["target"] != seat or game.role[seat] != "mafia" or difficulty == "easy"
+                    assert (
+                        args["target"] != seat
+                        or game.role[seat] != "mafia"
+                        or difficulty == "easy"
+                    )
 
 
 def test_day_and_night_views_stay_inside_discord_limits() -> None:
@@ -1011,7 +1075,12 @@ def test_day_and_night_views_stay_inside_discord_limits() -> None:
     ctx = _ctx(game, [])
     game._phase = "night"
     game._night_views = {0: game._day_view(ctx)}
-    views = [game._day_view(ctx), game._public_view(ctx, lead="Night falls across the town...", prefix_emoji="timer")]
+    views = [
+        game._day_view(ctx),
+        game._public_view(
+            ctx, lead="Night falls across the town...", prefix_emoji="timer"
+        ),
+    ]
     encoder = CustomIdEncoder(InMemoryPayloadCache(), signing_key=b"test-signing-key")
     compiler = Compiler(EMOJI, encoder)
     for view in views:
@@ -1020,8 +1089,16 @@ def test_day_and_night_views_stay_inside_discord_limits() -> None:
         blob = _view_text(view)
         assert len(blob) <= 4000
         for child in view.containers[0].children:
-            buttons = [item for item in getattr(child, "items", []) or [] if isinstance(item, Button)]
-            selects = [item for item in getattr(child, "items", []) or [] if isinstance(item, Select)]
+            buttons = [
+                item
+                for item in getattr(child, "items", []) or []
+                if isinstance(item, Button)
+            ]
+            selects = [
+                item
+                for item in getattr(child, "items", []) or []
+                if isinstance(item, Select)
+            ]
             assert len(buttons) <= 5
             assert len(selects) <= 1
             for button in buttons:

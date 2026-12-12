@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shlex
+from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 
 import discord
@@ -225,20 +227,51 @@ class AdminCommands(commands.Cog):
             return
         # Resume may still be reading and writing live rows right after boot.
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
-        sessions = getattr(self.bot, "sessions", None)
-        n_games = len(sessions.active_games) if sessions is not None else 0
-        n_lobbies = len(sessions.lobbies) if sessions is not None else 0
-        if n_games or n_lobbies:
-            raise PluginError(
-                f"Not resetting: {n_games} live game(s) and {n_lobbies} open lobby(ies). "
-                "Their final saves would fail against the wiped tables. "
-                "Let the games finish and end the lobbies, then retry."
-            )
-        migrator = Migrator(self.bot.pool, self.settings.migrations_dir)  # type: ignore[attr-defined]
-        await migrator.reset()
-        _clear_replay_caches(getattr(self.bot, "replay", None))
+        registry = getattr(self.bot, "game_registry", None)
+        keys = [meta.key for meta in registry.all()] if registry is not None else []
+        # No new lobby, match start or rematch while the tables are checked and
+        # wiped. Nothing awaits between closing and the in-memory count, so a
+        # refusal never makes a lobby that is starting see the game as closing.
+        async with _closing_games(self.bot, keys):
+            sessions = getattr(self.bot, "sessions", None)
+            n_games = len(sessions.active_games) if sessions is not None else 0
+            n_lobbies = len(sessions.lobbies) if sessions is not None else 0
+            if n_games or n_lobbies:
+                raise PluginError(
+                    f"Not resetting: {n_games} live game(s) and {n_lobbies} open lobby(ies). "
+                    "Their final saves would fail against the wiped tables. "
+                    "Let the games finish and end the lobbies, then retry."
+                )
+            n_saving = _count_pending_saves(self.bot)
+            n_resuming = _count_resume_pending(self.bot)
+            n_db = await _count_live_db(self.bot, None)
+            if n_saving or n_resuming or n_db:
+                parts = []
+                if n_db:
+                    parts.append(f"{n_db} live match(es) stored in the database")
+                if n_resuming:
+                    parts.append(f"{n_resuming} match(es) still waiting to resume")
+                if n_saving:
+                    parts.append(
+                        f"{n_saving} finished match(es) whose results are still saving"
+                    )
+                raise PluginError(
+                    f"Not resetting: {', '.join(parts)}. Wiping now would lose them or "
+                    "break their saves. Wait for them to resume and finish (or the "
+                    "database to come back), then retry."
+                )
+            # An accepted offer would open a lobby whose guild row is gone.
+            n_offers = await _drop_rematch_offers(self.bot)
+            migrator = Migrator(self.bot.pool, self.settings.migrations_dir)  # type: ignore[attr-defined]
+            await migrator.reset()
+            # A vote that raced the first drop puts its offer back when it fails.
+            n_offers += await _drop_rematch_offers(self.bot)
+            _clear_replay_caches(getattr(self.bot, "replay", None))
+        offers_note = f" Closed {n_offers} open rematch offer(s)." if n_offers else ""
         await message.reply(
-            "Database reset and migrations re-applied. Replay cache cleared."
+            "Database reset and migrations re-applied. Replay cache cleared. "
+            "Match numbering continues, so old replay buttons stay dead."
+            f"{offers_note}"
         )
 
     async def _emoji(self, args: list[str], message: discord.Message) -> None:
@@ -327,7 +360,15 @@ class AdminCommands(commands.Cog):
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
         key = args[0]
         ref = args[1] if len(args) > 1 else None
-        await _require_no_live(self.bot, key, action="update")
+        # Keep new lobbies, starts and rematches of this game out for the whole
+        # update; the git fetch alone can take minutes.
+        async with _closing_games(self.bot, [key]):
+            await _require_no_live(self.bot, key, action="update")
+            await self._apply_update(key, ref, message)
+
+    async def _apply_update(
+        self, key: str, ref: str | None, message: discord.Message
+    ) -> None:
         manager = self.bot.plugin_manager  # type: ignore[attr-defined]
         registry = self.bot.game_registry  # type: ignore[attr-defined]
         update = await asyncio.to_thread(manager.update_from_git, key, ref)
@@ -368,6 +409,8 @@ class AdminCommands(commands.Cog):
                 f"and ref were restored (the running version was not replaced):\n{exc}"
             ) from exc
         await asyncio.to_thread(manager.finish_update, update)
+        # Cached replays were rebuilt by the old code.
+        _clear_replay_caches(getattr(self.bot, "replay", None), key)
         extra += _register_slash(self.bot, registry, key)
         extra += await _sync_tree_after_plugin_change(self.bot)
         _refresh_changelog(self.bot, key)
@@ -436,6 +479,9 @@ class AdminCommands(commands.Cog):
                     f"Could not delete match history for `{key}` ({exc}). "
                     f"Re-run `strife/uninstall {key} confirm` to wipe remaining data."
                 ) from exc
+            finally:
+                # Even a partial delete must not leave deleted matches replayable.
+                _clear_replay_caches(getattr(self.bot, "replay", None), key)
 
             if result is None:
                 if n_matches == 0 and n_stats == 0:
@@ -453,8 +499,9 @@ class AdminCommands(commands.Cog):
                 f"{await _sync_tree_after_plugin_change(self.bot)}"
             )
         finally:
+            # Pairs with the begin_closing_game in _stop_live, which only runs if present.
             end = getattr(lobby_svc, "end_closing_game", None)
-            if callable(end):
+            if present and callable(end):
                 end(key)
 
 
@@ -480,12 +527,13 @@ def _describe_ref(key: str, update: PluginUpdate) -> str:
     return f" Ref: default branch{commit}."
 
 
-def _clear_replay_caches(replay) -> None:
+def _clear_replay_caches(replay, game_key: str | None = None) -> None:
+    """Drop cached replays for *game_key*, or for every game."""
     if replay is None:
         return
     clear = getattr(replay, "clear_cache", None)
     if callable(clear):
-        clear()
+        clear(game_key)
         return
     for attr in ("_cache", "_autocomplete_cache"):
         cache = getattr(replay, attr, None)
@@ -579,11 +627,76 @@ _STOP_LIVE_WAIT_SECONDS = 15.0
 _STOP_LIVE_MAX_PASSES = 5
 
 
+@contextlib.asynccontextmanager
+async def _closing_games(bot, keys: Iterable[str]) -> AsyncIterator[None]:
+    """Refuse new lobbies, match starts and rematches of *keys* inside the block.
+
+    Closing is reference-counted: every key closed here is released on exit, and
+    stays closed while an uninstall or another caller still holds it. Entering
+    does not await.
+    """
+    lobby = getattr(bot, "lobby", None)
+    begin = getattr(lobby, "begin_closing_game", None)
+    end = getattr(lobby, "end_closing_game", None)
+    added: list[str] = []
+    if callable(begin) and callable(end):
+        for key in dict.fromkeys(keys):
+            begin(key)
+            added.append(key)
+    try:
+        yield
+    finally:
+        for key in added:
+            end(key)
+
+
+def _count_pending_saves(bot) -> int:
+    """Finished matches whose final save the finalizer is still retrying."""
+    finalizer = getattr(bot, "finalizer", None)
+    pending = getattr(finalizer, "_pending", None)
+    return len(pending) if pending else 0
+
+
+def _count_resume_pending(bot) -> int:
+    """Live matches the background resumer still has to bring back (1 if not listed yet)."""
+    resumer = getattr(bot, "live_resumer", None)
+    if resumer is None:
+        return 0
+    n = len(getattr(resumer, "_pending_threads", ()) or ())
+    if not n and getattr(resumer, "_listing", False):
+        return 1
+    return n
+
+
+async def _drop_rematch_offers(bot) -> int:
+    """Close every open rematch offer and disable its button. Returns how many."""
+    lifecycle = getattr(bot, "lifecycle", None)
+    rematch = getattr(lifecycle, "rematch", None)
+    offers_map = getattr(rematch, "_offers", None)
+    if offers_map is None:
+        return 0
+    lock = getattr(rematch, "_lock", None)
+    async with lock if lock is not None else contextlib.nullcontext():
+        offers = list(offers_map.items())
+        offers_map.clear()
+    disable = getattr(rematch, "_disable_offer", None)
+    if offers and callable(disable):
+        await asyncio.gather(
+            *(disable(thread_id, offer) for thread_id, offer in offers),
+            return_exceptions=True,
+        )
+    return len(offers)
+
+
 async def _require_no_live(bot, game_key: str, *, action: str) -> None:
+    # In-memory first and without awaiting: under _closing_games a refusal
+    # must reopen the game before a starting lobby can notice it closed.
     n_sessions, n_lobbies = _count_live(bot, game_key)
-    n_db = await _count_live_db(bot, game_key)
-    if not n_sessions and not n_lobbies and not n_db:
-        return
+    n_db = 0
+    if not n_sessions and not n_lobbies:
+        n_db = await _count_live_db(bot, game_key)
+        if not n_db:
+            return
     db_note = f" ({n_db} live match(es) stored)" if n_db else ""
     suffix = " Finish them first, or uninstall."
     raise PluginError(
@@ -592,7 +705,8 @@ async def _require_no_live(bot, game_key: str, *, action: str) -> None:
     )
 
 
-async def _count_live_db(bot, game_key: str) -> int:
+async def _count_live_db(bot, game_key: str | None) -> int:
+    """Live matches stored for *game_key*, or for every game when it is None."""
     matches = getattr(bot, "matches", None)
     if matches is not None:
         return await matches.count_live(game_key)

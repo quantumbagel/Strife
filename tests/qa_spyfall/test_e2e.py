@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from strife.engine import BotRequest
+from strife.engine.players import Move
 from tests.harness.bot import BotHarness
 from tests.harness.driver import (
     assert_released,
@@ -134,8 +136,10 @@ async def test_last_human_villager_forfeit_does_not_crown_both_factions(
             harness, "spyfall", creator=harness.alice, joiners=[], bots=2
         )
         await harness.wait_for(
-            lambda: "spy" in private_blob(harness.alice).lower()
-            or "secret location" in private_blob(harness.alice).lower(),
+            lambda: (
+                "spy" in private_blob(harness.alice).lower()
+                or "secret location" in private_blob(harness.alice).lower()
+            ),
             timeout=8,
             message="role DM never arrived",
         )
@@ -242,12 +246,51 @@ async def test_vote_timeout_is_not_recorded_as_innocent(boot) -> None:
     assert ballot != "innocent", recorded
 
 
+@pytest.mark.timeout(150)
+async def test_round_timer_ends_rounds_when_bots_pass_and_the_human_is_afk(
+    boot,
+) -> None:
+    """Each bot pass used to open a fresh round clock, so passing bots and one
+    AFK human kept the first round (and the match) open forever."""
+    timers = {
+        "turn_timeout_seconds": 6,
+        "turn_warning_seconds": 2,
+        "play_hang_seconds": 60,
+        "turn_timeout_consequence": "skip",
+    }
+    harness = await boot(defaults=dict(timers), games={"spyfall": dict(timers)})
+    thread = await start_match(
+        harness, "spyfall", creator=harness.alice, joiners=[], bots=2
+    )
+    row = await harness.match_row(thread_id=thread.id)
+    assert row is not None
+    match_id = int(row["id"])
+    game = live_game(harness, thread.id)
+
+    async def _always_pass(request: BotRequest) -> Move:
+        return Move(actor_seat=request.seat, source="pass", args={})
+
+    # Bots that only pass (as a bot spy always does) are the stuck case.
+    game.bot_move = _always_pass
+    finished = await wait_finished(harness, match_id, timeout=100)
+    assert finished["status"] == "completed", finished
+    moves = await harness.moves(match_id)
+    sources = [move["source"] for move in moves]
+    assert "limit_reached" in sources, sources
+    round_timeouts = [
+        move
+        for move in moves
+        if move["source"] == "timeout" and move["actor_seat"] is None
+    ]
+    assert len(round_timeouts) == 5, sources
+    # A bot passes at most once a round; the rest of the round waits on Alice.
+    assert sources.count("pass") <= 2 * 5, sources
+
+
 async def test_spyfall_ready_rejects_fewer_than_three_players(
     harness: BotHarness,
 ) -> None:
-    await harness.alice.slash(
-        "play", game="spyfall", channel=harness.games_channel_id
-    )
+    await harness.alice.slash("play", game="spyfall", channel=harness.games_channel_id)
     await harness.wait_for(
         lambda: any(
             button.source == "join"

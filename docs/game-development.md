@@ -34,7 +34,7 @@ outcome = await game.play(ctx)
 assert ctx.recorded  # same Move log shape as a live match
 ```
 
-Use `interactive=True` to prompt on stdin when the script runs out; `verbose=True` mirrors `run_game.py` logging. If every bot move keeps failing and no human can act, `play()` raises `MatchStalled` after `BOT_TIMEOUT_RUN_LIMIT` (128) timeouts in a row, where the live host would abandon the match.
+Use `interactive=True` to prompt on stdin when the script runs out; `verbose=True` mirrors `run_game.py` logging. In interactive mode an `until="any"` window that includes a human asks which seat acts (bots are marked); a failed bot move there doesn't count toward the stall cap, because the human could still act. If every bot move keeps failing and no human can act, `play()` raises `MatchStalled` after `BOT_TIMEOUT_RUN_LIMIT` (128) timeouts in a row, where the live host would abandon the match.
 
 ## Turn-based games
 
@@ -214,7 +214,7 @@ await ctx.record_event("day_outcome", {"lynched": lynched, "votes": {...}})
 
 Replays re-run `play()` via `run_replay` (same seed, log-driven context). `render_replay(ctx, live_view)` defaults to the live board; override to show secrets. Matches stored with `log_format < 3` cannot be replayed.
 
-Don’t record peeks. Don’t emit `forfeit` / `game_end` / `bot_takeover` / `timeout` / `timeout_strike` — the host does that. `record_event` args must be JSON-serializable.
+Don’t record peeks. Don’t emit `forfeit` / `game_end` / `bot_takeover` / `timeout` / `timeout_strike` — the host does that. `record_event` args must be JSON-serializable with sorted keys (no sets, mixed int/str keys, or NaN).
 
 Test with `python scripts/run_game.py <key> --replay`.
 

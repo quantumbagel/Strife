@@ -23,7 +23,8 @@ class LobbyCommandsMixin:
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
         lobby = self.lobby_by_creator(creator_id)
-        if lobby is None:
+        # Same scope as the autocomplete: only lobbies hosted in this server.
+        if lobby is None or lobby.guild_id != interaction.guild_id:
             await self._error(interaction, "errors.creator_not_hosting")
             return
         if not await self._check_lobby_channel_access(interaction, lobby):
@@ -39,19 +40,21 @@ class LobbyCommandsMixin:
     async def leave_current(self, interaction: discord.Interaction) -> None:
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
-        if (
-            self.registries.location_of(interaction.user.id) is None
-            and await self._withdraw_pending_requests(interaction)
-        ):
+        if self.registries.location_of(
+            interaction.user.id
+        ) is None and await self._withdraw_pending_requests(interaction):
             return
+        # Leaving is the way out of a lobby you can no longer reach, so allow it anywhere.
         lobby = await self._require_caller_lobby(
-            interaction, require_channel_access=False
+            interaction, require_channel_access=False, any_server=True
         )
         if lobby is None:
             return
         should_start = False
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(
+                lobby, interaction, require_member=True
+            ):
                 return
             try:
                 await self._leave_lobby_inner(lobby, interaction.user.id, interaction)
@@ -99,7 +102,9 @@ class LobbyCommandsMixin:
         should_start = False
         route = Route(P.LOBBY_READY, lobby.thread_id, "ready", {})
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(
+                lobby, interaction, require_member=True
+            ):
                 return
             if interaction.user.id in lobby.ready:
                 lobby.ready.discard(interaction.user.id)
@@ -144,7 +149,7 @@ class LobbyCommandsMixin:
             return
         should_start = False
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if user_id == lobby.creator_id:
                 await self._error(interaction, "errors.cannot_kick_self", lobby=lobby)
@@ -178,7 +183,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             await self._teardown(lobby, interaction)
 
@@ -188,7 +193,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             lobby.ready.clear()
             if await self._refresh(lobby, interaction):
@@ -202,7 +207,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             lobby.private = private
             if await self._refresh(lobby, interaction):
@@ -217,7 +222,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             lobby.private = False
             lobby.approved.clear()
@@ -233,7 +238,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             before = lobby.settings
             lobby.settings = self._default_settings(self._meta(lobby.game_key))
@@ -250,7 +255,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             meta = self._meta(lobby.game_key)
             option = next((o for o in meta.settings if o.key == key), None)
@@ -321,7 +326,7 @@ class LobbyCommandsMixin:
         ):
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if user_id not in lobby.pending_requests:
                 await self._error(interaction, "errors.no_pending_request", lobby=lobby)
@@ -338,7 +343,9 @@ class LobbyCommandsMixin:
                 await self._error(interaction, "errors.no_pending_request", lobby=lobby)
                 await self._refresh(lobby, interaction)
                 return
-            if not self._is_lobby_member(lobby, user_id) and not await self._seat_member(
+            if not self._is_lobby_member(
+                lobby, user_id
+            ) and not await self._seat_member(
                 lobby, user_id, display_name, interaction
             ):
                 await self._refresh(lobby, interaction)
@@ -359,7 +366,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if user_id not in lobby.pending_requests:
                 await self._error(interaction, "errors.no_pending_request", lobby=lobby)
@@ -384,7 +391,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if not lobby.private:
                 await self._error(interaction, "errors.lobby_not_private", lobby=lobby)
@@ -412,7 +419,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             seated_ids = {member.user_id for member in lobby.members}
             if user_id not in lobby.approved or user_id in seated_ids:
@@ -434,7 +441,7 @@ class LobbyCommandsMixin:
             return
         should_start = False
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if user_id == lobby.creator_id:
                 await self._error(
@@ -467,7 +474,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             if user_id not in lobby.blacklist:
                 await self._error(interaction, "errors.not_blacklisted", lobby=lobby)
@@ -484,7 +491,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             meta = self._meta(lobby.game_key)
             allowed = {spec.difficulty for spec in meta.bots or ()}
@@ -523,7 +530,7 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(lobby, interaction, creator_only=True):
                 return
             remaining = [b for b in lobby.bots if b.name != name]
             if len(remaining) == len(lobby.bots):
@@ -542,7 +549,9 @@ class LobbyCommandsMixin:
         if lobby is None:
             return
         async with lobby.lock:
-            if not await self._lobby_still_open(lobby, interaction):
+            if not await self._lobby_still_open(
+                lobby, interaction, require_member=True
+            ):
                 return
             await self._settings(
                 lobby,

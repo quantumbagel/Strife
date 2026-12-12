@@ -143,6 +143,28 @@ class ReplayService:
         self._inflight: dict[int, asyncio.Task[_ReplayCacheEntry | None]] = {}
         self._inflight_guard = asyncio.Lock()
         self._autocomplete_cache: dict[tuple[int, int], tuple[float, list]] = {}
+        # Bumped by clear_cache so a load already running is not cached after it.
+        self._generation = 0
+
+    def clear_cache(self, game_key: str | None = None) -> None:
+        """Forget cached replays: every match, or only *game_key*'s matches.
+
+        For when stored matches are deleted (uninstall, dbreset) or a game's
+        code changes (update). Loads already in flight finish for their caller
+        but are not cached, and later requests start a fresh load.
+        """
+        self._generation += 1
+        if game_key is None:
+            self._cache.clear()
+        else:
+            for match_id in [
+                mid
+                for mid, entry in self._cache.items()
+                if entry.detail.game_key == game_key
+            ]:
+                self._cache.pop(match_id, None)
+        self._inflight.clear()
+        self._autocomplete_cache.clear()
 
     async def autocomplete_matches(
         self, user_id: int, guild_id: int, *, limit: int = 25
@@ -225,6 +247,7 @@ class ReplayService:
         *,
         guild_id: int | None,
     ) -> _ReplayCacheEntry | None:
+        generation = self._generation
         try:
             cached = self._cached_entry(match_id, guild_id=guild_id)
             if cached is not None:
@@ -278,7 +301,8 @@ class ReplayService:
                     cause=exc,
                 ) from exc
             entry = _ReplayCacheEntry(detail=detail, frames=frames)
-            self._remember(match_id, entry)
+            if generation == self._generation:
+                self._remember(match_id, entry)
             return entry
         finally:
             current = self._inflight.get(match_id)

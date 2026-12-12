@@ -23,7 +23,9 @@ from tests.qa_mafia.test_logic import (
 @pytest.mark.asyncio
 async def test_mafia_who_locked_a_kill_and_left_does_not_still_kill() -> None:
     """Seat 0 picks a victim, then leaves. Seat 1 passes. The leaver's kill must not land."""
-    game = _game(6, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        6, {"mafia_count": 2, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(
         game,
         {
@@ -111,7 +113,9 @@ async def test_detective_still_learns_a_target_who_leaves_the_same_night() -> No
 
 @pytest.mark.asyncio
 async def test_forged_self_kill_is_not_a_mafia_night_kill() -> None:
-    game = _game(4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+    game = _game(
+        4, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(game, {0: "mafia", 1: "villager", 2: "villager", 3: "villager"})
     # A rejected kill leaves the table undecided, so stop before the day vote.
     ctx = await _through_night(game, [(0, "kill", {"value": "0"})])
@@ -122,11 +126,22 @@ async def test_forged_self_kill_is_not_a_mafia_night_kill() -> None:
 
 
 @pytest.mark.asyncio
-async def test_undecided_forfeit_with_a_prior_death_does_not_split_the_factions() -> None:
-    game = _game(6, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False})
+async def test_undecided_forfeit_with_a_prior_death_does_not_split_the_factions() -> (
+    None
+):
+    game = _game(
+        6, {"mafia_count": 1, "enable_doctor": False, "enable_detective": False}
+    )
     _force_roles(
         game,
-        {0: "mafia", 1: "villager", 2: "villager", 3: "villager", 4: "villager", 5: "villager"},
+        {
+            0: "mafia",
+            1: "villager",
+            2: "villager",
+            3: "villager",
+            4: "villager",
+            5: "villager",
+        },
     )
     game._eliminate_player(5)
     game.death_reason[5] = "night"
@@ -135,8 +150,14 @@ async def test_undecided_forfeit_with_a_prior_death_does_not_split_the_factions(
     factions = {game.role[seat] == "mafia" for seat in winners}
     assert outcome.summary.get("winning_faction") in {"town", "mafia"}, outcome.summary
     assert factions != {True, False}, (outcome.results, outcome.player_descriptions)
-    assert outcome.results[5] == Result.LOSS
-    assert outcome.player_descriptions[5] != "Removed from play" or outcome.results[0] != Result.WIN
+    # Town is awarded the undecided game. Seat 5 was killed, not removed, so
+    # it shares the town win as in a finished game (this used to assert a
+    # loss). The forfeiter still loses.
+    assert outcome.summary["winning_faction"] == "town"
+    assert outcome.results[5] == Result.WIN
+    assert outcome.player_descriptions[5] == "Killed by Mafia"
+    assert outcome.results[1] == Result.LOSS
+    assert outcome.results[0] == Result.LOSS
 
 
 def test_join_index_fixes_every_role_for_every_seed() -> None:
@@ -146,9 +167,7 @@ def test_join_index_fixes_every_role_for_every_seed() -> None:
     deals: list[list[str]] = []
     for seed in range(30):
         players = _game(6).players
-        seated = order_players(
-            players, "random", seating_rng(seed), creator_id=1000
-        )
+        seated = order_players(players, "random", seating_rng(seed), creator_id=1000)
         # Fresh RNG from the same seed, matching registry.create.
         roles = compose_roles(meta, 6, settings, random.Random(seed))
         by_join = [None] * 6

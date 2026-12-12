@@ -11,6 +11,24 @@ from strife.config.text import TextConfig
 from strife.engine.metadata import GameMetadata
 from strife.presentation.message import ViewSurface
 
+# Discord snowflakes are unsigned 64-bit integers.
+_SNOWFLAKE_MAX = 2**64 - 1
+
+
+def parse_snowflake(raw: object) -> int | None:
+    """A Discord id from user-controlled text (select value, typed id), or None.
+
+    isdigit() accepts '²' and other digits int() rejects; ids are ASCII 0-9 only.
+    The length cap keeps int() clear of its digit limit on pasted junk.
+    """
+    text = str(raw).strip()
+    if not (text.isascii() and text.isdecimal()) or len(text) > 20:
+        return None
+    value = int(text)
+    if not 0 < value <= _SNOWFLAKE_MAX:
+        return None
+    return value
+
 
 class LobbyGone(Exception):
     """The lobby message was deleted, so the lobby has been discarded."""
@@ -129,7 +147,7 @@ def allocate_bot_name(bots: list[QueuedBot], difficulty: str) -> str:
         if not bot.name.startswith(prefix):
             continue
         suffix = bot.name[len(prefix) :]
-        if suffix.isdigit():
+        if suffix.isascii() and suffix.isdecimal():
             used.add(int(suffix))
     n = 1
     while n in used:

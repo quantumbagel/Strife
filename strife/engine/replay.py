@@ -291,7 +291,10 @@ async def run_replay(
     except LogEnded as ended:
         if not ended.match_ended and not log_ends_match(moves):
             raise ReplayDivergence("log ends before the match does") from ended
-        if outcome is None and ended.match_ended:
+        # A forfeit by the seat play() was waiting on is handed to play() as
+        # that seat's answer, so the LogEnded that follows is a plain end of
+        # log. The match still ended on that row.
+        if outcome is None and (ended.match_ended or log_ends_match(moves)):
             outcome = _outcome_for_match_end(game, moves)
     leftover = ctx._log._moves[ctx._log.position :]
     if play_returned:

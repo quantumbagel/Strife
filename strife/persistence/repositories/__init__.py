@@ -773,13 +773,14 @@ class MatchRepository:
                 by_match[player["match_id"]].append(player)
             return [self._to_detail(row, by_match[row["id"]]) for row in rows]
 
-    async def count_live(self, game_key: str) -> int:
+    async def count_live(self, game_key: str | None = None) -> int:
+        """Live matches stored for *game_key*, or for every game when it is None."""
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
                 SELECT count(*) AS total
                 FROM matches
-                WHERE status = 'live' AND game_key = $1
+                WHERE status = 'live' AND ($1::text IS NULL OR game_key = $1)
                 """,
                 game_key,
             )

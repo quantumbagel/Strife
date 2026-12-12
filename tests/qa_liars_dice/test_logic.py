@@ -510,7 +510,9 @@ async def test_max_bid_disables_submit_and_quantity_menu_stays_within_25() -> No
 
     drive.policy = two_step
     await wide.play(drive)
-    assert captured[0] == [str(n) for n in range(1, 26)]
+    # 36 legal opening quantities: the first page is 1-23 plus a page turn to
+    # the rest (tests/qa_liars_dice/test_regressions.py walks to 36).
+    assert captured[0] == [str(n) for n in range(1, 24)] + ["page:1"]
 
 
 async def test_hidden_hands_stay_off_the_live_board_and_peek_is_per_seat() -> None:
