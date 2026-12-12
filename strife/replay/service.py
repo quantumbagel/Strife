@@ -12,6 +12,7 @@ from strife.engine.log import LOG_FORMAT
 from strife.engine.players import Player
 from strife.engine.registry import GameRegistry
 from strife.engine.replay import ReplayDivergence, run_replay
+from strife.engine.workers import run_cpu
 from strife.logging import get_logger
 from strife.persistence.repositories import (
     MatchDetail,
@@ -19,8 +20,8 @@ from strife.persistence.repositories import (
     MoveRepository,
 )
 from strife.presentation.compiler import Compiler, LayoutError
-from strife.presentation.components import LayoutView
 from strife.presentation.emoji import EmojiResolver
+from strife.presentation.message import to_discord_files
 from strife.presentation.modals import PageJumpModal, edit_pager_message
 from strife.presentation.user_error import UserErrorPresenter
 from strife.replay.view import build_replay_view
@@ -316,7 +317,7 @@ class ReplayService:
         frame: int,
         *,
         owner_id: int,
-    ) -> tuple[LayoutView, discord.ui.LayoutView] | None:
+    ) -> tuple[list[discord.File], discord.ui.LayoutView] | None:
         """Build and compile one replay frame.
 
         Reports ``common.replay_load_failed`` and returns None when the frame
@@ -361,7 +362,15 @@ class ReplayService:
             )
             await self.user_errors.send(interaction, "common.replay_load_failed")
             return None
-        return view, compiled
+        try:
+            files = await run_cpu(to_discord_files, view.files) if view.files else []
+        except Exception:
+            log.exception(
+                "Replay attachment failed for match %s frame %d", detail.id, frame
+            )
+            await self.user_errors.send(interaction, "common.replay_load_failed")
+            return None
+        return files, compiled
 
     async def open(self, interaction: discord.Interaction, match: str | int) -> None:
         """Open a replay by code (user input) or id (signed buttons/selects).
@@ -404,10 +413,7 @@ class ReplayService:
         )
         if built is None:
             return
-        view, compiled = built
-        from strife.presentation.message import to_discord_files
-
-        files = to_discord_files(getattr(view, "files", []))
+        files, compiled = built
         await interaction.followup.send(view=compiled, files=files, ephemeral=True)
 
     async def render_frame(
@@ -443,10 +449,7 @@ class ReplayService:
         built = await self._compile_frame(interaction, entry, frame, owner_id=owner_id)
         if built is None:
             return
-        view, compiled = built
-        from strife.presentation.message import to_discord_files
-
-        files = to_discord_files(getattr(view, "files", []))
+        files, compiled = built
         await edit_pager_message(interaction, view=compiled, attachments=files)
 
     async def open_jump_modal(

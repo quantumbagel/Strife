@@ -211,16 +211,13 @@ class GuildRepository:
             )
 
     async def set_default_channel(self, guild_id: int, channel_id: int) -> None:
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with self._pool.acquire() as conn:
             await conn.execute(
                 """
-                INSERT INTO guilds(guild_id) VALUES($1)
-                ON CONFLICT (guild_id) DO UPDATE SET updated_at = now()
+                INSERT INTO guilds(guild_id, default_channel_id) VALUES($1, $2)
+                ON CONFLICT (guild_id) DO UPDATE SET
+                    default_channel_id = EXCLUDED.default_channel_id, updated_at = now()
                 """,
-                guild_id,
-            )
-            await conn.execute(
-                "UPDATE guilds SET default_channel_id = $2, updated_at = now() WHERE guild_id = $1",
                 guild_id,
                 channel_id,
             )
@@ -319,11 +316,12 @@ class MatchRepository:
     ) -> None:
         if not moves:
             return
-        await conn.executemany(
+        inserted = await conn.fetchmany(
             """
             INSERT INTO moves(match_id, turn_index, actor_seat, source, arguments, kind, created_at)
             VALUES($1,$2,$3,$4,$5,$6,$7)
             ON CONFLICT (match_id, turn_index) DO NOTHING
+            RETURNING turn_index
             """,
             [
                 (
@@ -338,6 +336,11 @@ class MatchRepository:
                 for move in moves
             ],
         )
+
+        # Only collisions (including duplicate indices inside one batch) need
+        # a read-back. A fresh statement also sees a concurrent winner's commit.
+        if len(inserted) != len(moves):
+            await self._check_existing_moves(conn, match_id, moves)
 
     async def _apply_player_stats(
         self,
@@ -379,21 +382,15 @@ class MatchRepository:
             )
         return None
 
-    async def _persist_moves(
+    async def _check_existing_moves(
         self,
         conn: asyncpg.Connection,
         match_id: int,
         moves: list[MoveRecord],
-    ) -> None:
-        await self._insert_moves(conn, match_id, moves)
-        await self._reject_move_conflicts(conn, match_id, moves)
-
-    async def _reject_move_conflicts(
-        self,
-        conn: asyncpg.Connection,
-        match_id: int,
-        moves: list[MoveRecord],
-    ) -> None:
+    ) -> list[MoveRecord]:
+        """Under the match lock, verify stored rows and return any missing ones."""
+        if not moves:
+            return []
         indices = [move.turn_index for move in moves]
         stored = await conn.fetch(
             """
@@ -405,9 +402,11 @@ class MatchRepository:
             indices,
         )
         by_index = {row["turn_index"]: row for row in stored}
+        missing = []
         for move in moves:
             row = by_index.get(move.turn_index)
             if row is None:
+                missing.append(move)
                 continue
             stored_args = row["arguments"] or {}
             # Compare in stored form: JSON turns tuples into lists and int keys into strings.
@@ -419,6 +418,7 @@ class MatchRepository:
                 or stored_args != submitted_args
             ):
                 raise MoveConflict(match_id, move.turn_index)
+        return missing
 
     async def start_live(self, record: LiveMatchStart) -> tuple[int, str]:
         import random
@@ -464,14 +464,40 @@ class MatchRepository:
     async def append_moves(self, match_id: int, moves: list[MoveRecord]) -> None:
         if not moves:
             return
-        async with self._pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT status FROM matches WHERE id = $1 FOR UPDATE",
-                match_id,
-            )
-            if row is None or row["status"] != "live":
-                raise MatchNotLive(match_id, None if row is None else row["status"])
-            await self._persist_moves(conn, match_id, moves)
+        async with self._pool.acquire() as conn:
+            if len(moves) == 1:
+                # One implicit transaction on the common path. The row lock
+                # serializes this insert with finish, even if we had to wait.
+                move = moves[0]
+                inserted = await conn.fetchval(
+                    """
+                    INSERT INTO moves(match_id, turn_index, actor_seat, source, arguments, kind, created_at)
+                    SELECT id, $2, $3, $4, $5, $6, $7 FROM (
+                        SELECT id FROM matches WHERE id = $1 AND status = 'live' FOR UPDATE
+                    ) AS locked
+                    ON CONFLICT (match_id, turn_index) DO NOTHING
+                    RETURNING turn_index
+                    """,
+                    match_id,
+                    move.turn_index,
+                    move.actor_seat,
+                    move.source,
+                    move.args,
+                    move.kind.value,
+                    move.created_at or datetime.now(UTC),
+                )
+                if inserted is not None:
+                    return
+            # A miss above committed no move. Recheck status under lock and
+            # handle retries/conflicts exactly like a multi-row transaction.
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT status FROM matches WHERE id = $1 FOR UPDATE",
+                    match_id,
+                )
+                if row is None or row["status"] != "live":
+                    raise MatchNotLive(match_id, None if row is None else row["status"])
+                await self._insert_moves(conn, match_id, moves)
 
     async def set_board_message(self, match_id: int, board_message_id: int) -> None:
         async with self._pool.acquire() as conn:
@@ -545,7 +571,10 @@ class MatchRepository:
                     # Backfill any rows the live writer failed to persist.
                     # Raises MoveConflict under this same FOR UPDATE lock, matching
                     # append_moves: a differing stored row is not overwritten.
-                    await self._persist_moves(conn, match_id, record.moves)
+                    missing = await self._check_existing_moves(
+                        conn, match_id, record.moves
+                    )
+                    await self._insert_moves(conn, match_id, missing)
                     if record.players:
                         await conn.executemany(
                             """
@@ -572,7 +601,9 @@ class MatchRepository:
                                 for player in record.players
                             ],
                         )
-                    await self._apply_player_stats(conn, record.game_key, record.players)
+                    await self._apply_player_stats(
+                        conn, record.game_key, record.players
+                    )
                 return row["id"], row["code"]
             except MoveConflict:
                 # Rolled back (no stats). Same error the live writer gets.
@@ -827,15 +858,17 @@ class UserRepository:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
+    _TOUCH = """
+        INSERT INTO users(user_id, display_name)
+        VALUES($1, $2)
+        ON CONFLICT (user_id) DO UPDATE
+        SET display_name = EXCLUDED.display_name, last_seen = now()
+    """
+
     async def touch(
         self, user_id: int, display_name: str, *, conn: asyncpg.Connection | None = None
     ) -> None:
-        query = """
-            INSERT INTO users(user_id, display_name)
-            VALUES($1, $2)
-            ON CONFLICT (user_id) DO UPDATE
-            SET display_name = EXCLUDED.display_name, last_seen = now()
-        """
+        query = self._TOUCH
         if conn is not None:
             await conn.execute(query, user_id, display_name)
             return
@@ -852,8 +885,12 @@ class UserRepository:
         async def _write(connection: asyncpg.Connection) -> None:
             # Lock/update user and stat rows in key order so two finishes
             # with the same players in opposite seats cannot deadlock.
-            for result in sorted(results, key=lambda r: (r.user_id, game_key)):
-                await self.touch(result.user_id, result.display_name, conn=connection)
+            ordered = sorted(results, key=lambda r: r.user_id)
+            await connection.executemany(
+                self._TOUCH, [(r.user_id, r.display_name) for r in ordered]
+            )
+            stats = []
+            for result in ordered:
                 if result.result not in _VALID_PLAYER_RESULTS:
                     log.warning(
                         "Skipping stats for invalid result %r (user_id=%s game=%s)",
@@ -865,7 +902,9 @@ class UserRepository:
                 wins = int(result.result == "win")
                 losses = int(result.result == "loss")
                 draws = int(result.result == "draw")
-                await connection.execute(
+                stats.append((result.user_id, game_key, wins, losses, draws))
+            if stats:
+                await connection.executemany(
                     """
                     INSERT INTO user_game_stats(user_id, game_key, wins, losses, draws, played)
                     VALUES($1, $2, $3, $4, $5, 1)
@@ -875,11 +914,7 @@ class UserRepository:
                         draws = user_game_stats.draws + EXCLUDED.draws,
                         played = user_game_stats.played + 1
                     """,
-                    result.user_id,
-                    game_key,
-                    wins,
-                    losses,
-                    draws,
+                    stats,
                 )
 
         if conn is not None:

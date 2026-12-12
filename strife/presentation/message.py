@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
+from collections.abc import Sequence
 
 import discord
 
 from strife.presentation.compiler import Compiler
-from strife.presentation.components import LayoutView, ViewFile
+from strife.presentation.components import DeferredViewFile, LayoutView, ViewFile
 
 
-def to_discord_files(files: list[ViewFile] | None) -> list[discord.File]:
+def to_discord_files(
+    files: Sequence[ViewFile | DeferredViewFile] | None,
+) -> list[discord.File]:
     converted: list[discord.File] = []
     for item in files or []:
-        if not isinstance(item, ViewFile):
+        if not isinstance(item, (ViewFile, DeferredViewFile)):
             raise TypeError(
                 f"LayoutView.files entries must be ViewFile, got {type(item).__name__}"
             )
@@ -25,6 +30,14 @@ def to_discord_files(files: list[ViewFile] | None) -> list[discord.File]:
     return converted
 
 
+def _file_key(view: LayoutView) -> tuple:
+    # Don't keep a second copy of attachments for every active match.
+    return tuple(
+        (item.filename, item.description, hashlib.sha256(item.data).digest())
+        for item in view.files or ()
+    )
+
+
 class ViewSurface:
     def __init__(self, compiler: Compiler, *, prefix: str, resource_id: int) -> None:
         self.compiler = compiler
@@ -32,6 +45,8 @@ class ViewSurface:
         self._resource_id = resource_id
         self._message: discord.Message | None = None
         self._mirrors: list[discord.Message] = []
+        self._uploaded: tuple = ()
+        self._file_lock: asyncio.Lock | None = None
 
     @property
     def prefix(self) -> str:
@@ -55,6 +70,7 @@ class ViewSurface:
     def bind(self, message: discord.Message) -> None:
         """Attach this surface to an existing Discord message (resume)."""
         self._message = message
+        self._uploaded = ()
 
     async def send(
         self,
@@ -67,6 +83,7 @@ class ViewSurface:
             view, resource_id=self._resource_id, prefix=self._prefix
         )
         files = to_discord_files(view.files)
+        uploaded = _file_key(view)
         if isinstance(target, discord.Interaction):
             kwargs: dict = {"view": compiled}
             if ephemeral:
@@ -80,6 +97,7 @@ class ViewSurface:
             if files:
                 kwargs["files"] = files
             self._message = await target.send(**kwargs)
+        self._uploaded = uploaded
         return self._message
 
     async def edit_interaction(
@@ -94,6 +112,7 @@ class ViewSurface:
         kwargs: dict = {"view": compiled}
         if files:
             kwargs["attachments"] = files
+        self._uploaded = ()
         if not interaction.response.is_done():
             await interaction.response.edit_message(**kwargs)
             self._message = await interaction.original_response()
@@ -119,11 +138,24 @@ class ViewSurface:
         compiled = self.compiler.compile(
             view, resource_id=self._resource_id, prefix=self._prefix
         )
-        files = to_discord_files(view.files)
         kwargs: dict = {"content": None, "embeds": [], "view": compiled}
-        if files:
-            kwargs["attachments"] = files
-        await message.edit(**kwargs)
+        if not view.files or message is not self._message:
+            if view.files:
+                kwargs["attachments"] = to_discord_files(view.files)
+            await message.edit(**kwargs)
+            return
+        # Omitting attachments retains the message's current files. Only trust
+        # confirmed writes to this exact binding, never a mirror or a resume.
+        if self._file_lock is None:
+            self._file_lock = asyncio.Lock()
+        async with self._file_lock:
+            uploaded = _file_key(view)
+            if message is not self._message or uploaded != self._uploaded:
+                kwargs["attachments"] = to_discord_files(view.files)
+            self._uploaded = ()  # an interrupted edit may have reached Discord
+            await message.edit(**kwargs)
+            if self._message is message:
+                self._uploaded = uploaded
 
     async def send_to_thread(
         self, thread: discord.Thread, view: LayoutView
@@ -135,7 +167,9 @@ class ViewSurface:
         kwargs: dict = {"view": compiled}
         if files:
             kwargs["files"] = files
+        uploaded = _file_key(view)
         self._message = await thread.send(**kwargs)
+        self._uploaded = uploaded
         return self._message
 
     async def update(self, view: LayoutView) -> None:
@@ -158,6 +192,7 @@ class ViewSurface:
                 continue
             try:
                 view = discord.ui.LayoutView.from_message(message)
+                view.stop()
                 for item in view.walk_children():
                     if hasattr(item, "disabled"):
                         item.disabled = True

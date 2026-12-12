@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import random
+from dataclasses import dataclass
 from datetime import UTC, timedelta
+from functools import lru_cache
 
 import chess
 import chess.svg
@@ -32,6 +34,7 @@ from strife.engine import (
 )
 from strife.presentation.components import (
     Container,
+    DeferredViewFile,
     LayoutView,
     MediaGallery,
     MediaGalleryItem,
@@ -97,6 +100,28 @@ _MOVE_ECHO_LIMIT = 80
 # outages are logged and credited before this check (``_credit_pauses``);
 # a restart writes no such row, so its downtime still relies on this.
 _LATE_FLAG_GRACE = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class _BoardImage:
+    # Only these three values affect chess.svg's pixels. In particular, never
+    # retain a Board (and its growing undo stack) in a replay frame or cache.
+    placement: str
+    last_move: str | None
+    check: int | None
+
+    def __call__(self) -> bytes:
+        return _board_png(self)
+
+
+@lru_cache(maxsize=16)
+def _board_png(image: _BoardImage) -> bytes:
+    svg = chess.svg.board(
+        chess.BaseBoard(image.placement),
+        lastmove=chess.Move.from_uci(image.last_move) if image.last_move else None,
+        check=image.check,
+    )
+    return resvg_py.svg_to_bytes(svg_string=svg, width=450, height=450)
 
 
 def _without_ep_suffix(text: str) -> str:
@@ -600,12 +625,18 @@ class Chess(TurnBasedGame):
     async def final_view(
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
-        return await run_cpu(
-            self.render,
-            ctx,
-            lead=outcome.description,
-            status_emoji=self._outcome_emoji(outcome),
+        return await self._render_turn(
+            ctx, outcome.description, self._outcome_emoji(outcome)
         )
+
+    async def _render_turn(
+        self, ctx: GameContext, lead: str, status_emoji: str
+    ) -> LayoutView:
+        if ctx.is_replay:
+            # Replay is already on a worker. Keep the rebuild timeout cancellable.
+            await asyncio.sleep(0)
+            return self.render(ctx, lead=lead, status_emoji=status_emoji)
+        return await run_cpu(self.render, ctx, lead=lead, status_emoji=status_emoji)
 
     async def _play_for_timed_out(self, ctx: GameContext, seat: int) -> str | None:
         """Untimed timeout: play a random legal move for ``seat``.
@@ -657,18 +688,16 @@ class Chess(TurnBasedGame):
                     if error_msg:
                         lead = f"**{error_msg}**\n{lead}"
 
-                    view = await run_cpu(
-                        self.render,
-                        ctx,
-                        lead=lead,
-                        status_emoji="loading",
-                    )
+                    view = await self._render_turn(ctx, lead, "loading")
 
-                    # Accept both UCI and SAN notation, and the slash command "move"
-                    sources = {m.uci() for m in self.board.legal_moves} | {
-                        self.board.san(m) for m in self.board.legal_moves
-                    }
-                    sources.add("move")
+                    # Replay consumes the logged answer directly. Only live routing
+                    # needs the full UCI/SAN offer; both paths still parse the move.
+                    sources = None
+                    if not ctx.is_replay:
+                        sources = {"move"}
+                        for legal in self.board.legal_moves:
+                            sources.add(legal.uci())
+                            sources.add(self.board.san(legal))
 
                     move = await ctx.request_input(
                         view,
@@ -741,14 +770,16 @@ class Chess(TurnBasedGame):
     ) -> tuple[LayoutView, Container]:
         view = LayoutView()
 
-        lastmove = self.board.peek() if self.board.move_stack else None
-        check = self.board.king(self.board.turn) if self.board.is_check() else None
-        svg_data = chess.svg.board(self.board, lastmove=lastmove, check=check)
-        png_data = resvg_py.svg_to_bytes(svg_string=svg_data, width=450, height=450)
+        image = _BoardImage(
+            self.board.board_fen(promoted=False),
+            self.board.peek().uci() if self.board.move_stack else None,
+            self.board.king(self.board.turn) if self.board.is_check() else None,
+        )
         filename = f"board_{len(self.board.move_stack)}.png"
-        view.files = [
-            ViewFile(data=png_data, filename=filename, description="Chess board")
-        ]
+        if ctx.is_replay:
+            view.files.append(DeferredViewFile(image, filename, "Chess board"))
+        else:
+            view.files.append(ViewFile(image(), filename, "Chess board"))
 
         container = game_container(
             ctx, lead=lead or status or title, prefix_emoji=status_emoji or "loading"

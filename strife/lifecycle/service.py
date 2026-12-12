@@ -226,7 +226,10 @@ class LifecycleService:
 
     async def _tick(self) -> None:
         await self.rematch.expire_stale()
-        for session in list(self.registries.active_games.values()):
+        warning_limits: dict[str, float] = {}
+        due = []
+        # No awaits or task starts during this scan; snapshot only the work.
+        for session in self.registries.active_games.values():
             # Nobody on a disconnected shard can act, and play() may be stuck
             # on Discord calls. Warnings, timeouts and the hang/stall watchdog
             # wait; ``gateway_connected`` credits the time back.
@@ -239,6 +242,26 @@ class LifecycleService:
                 # Still working on this match (e.g. ending it); its next
                 # check waits so nothing for it runs twice at once.
                 continue
+            # A warning can never start earlier than the configured window.
+            # Read without yielding, only to rule out work; the locked path
+            # still handles missing deadlines, stall credit and all actions.
+            if (
+                session.pending
+                and session._bot_stall_since is None
+                and not session.lock.locked()
+            ):
+                key = session.game_key
+                if key not in warning_limits:
+                    cfg = self.config.games.for_game(key)
+                    warning_limits[key] = max(0, cfg.turn_warning_seconds or 0)
+                cutoff = time.monotonic() + warning_limits[key]
+                for pending in session.pending.values():
+                    if pending.deadline_at is None or pending.deadline_at <= cutoff:
+                        break
+                else:
+                    continue
+            due.append(session)
+        for session in due:
             task = asyncio.create_task(
                 self._tick_session(session),
                 name=f"strife-afk-{session.thread_id}",

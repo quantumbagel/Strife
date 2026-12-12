@@ -1376,6 +1376,11 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
     )
     blob = replay.text()
     assert finished["code"] in blob
+    # If the takeover bot answered before Bob forfeited, the opening prompt
+    # predates the takeover. Its banner belongs to the following board.
+    if any(source.startswith("tile_") for source in sources):
+        next_frame = await harness.alice.click(replay.view(), source="next")
+        blob = next_frame.text()
     assert harness.shows(blob, "replay.notice_bot_takeover"), blob
 
 

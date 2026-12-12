@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -235,12 +235,25 @@ class ViewFile:
     description: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DeferredViewFile:
+    """Replay-only attachment. The renderer must own a snapshot, not a live game."""
+
+    render: Callable[[], bytes]
+    filename: str
+    description: str | None = None
+
+    @property
+    def data(self) -> bytes:
+        return self.render()
+
+
 @dataclass
 class LayoutView:
     children: list[
         Container | ActionRow | TextDisplay | Separator | MediaGallery | Section
     ] = field(default_factory=list)
-    files: list[ViewFile] = field(default_factory=list)
+    files: list[ViewFile | DeferredViewFile] = field(default_factory=list)
 
     def add_container(self, container: Container) -> LayoutView:
         self.children.append(container)

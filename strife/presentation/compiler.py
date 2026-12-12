@@ -91,6 +91,10 @@ class Compiler:
                 layout.add_item(item)
         except ValueError as exc:
             raise LayoutError(str(exc)) from exc
+        # StrifeBot.on_interaction routes these signed IDs, not item callbacks.
+        # Serialisation still works after stop(); otherwise discord.py keeps
+        # each timeout=None view (including every button) in its ViewStore.
+        layout.stop()
         return layout
 
     def _count(self) -> None:

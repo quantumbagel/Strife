@@ -71,10 +71,11 @@ class StrifeCommandTree(app_commands.CommandTree):
 
 class StrifeBot(commands.AutoShardedBot):
     def __init__(self, settings: Settings):
-        intents = discord.Intents.default()
-        intents.message_content = True
-        intents.guilds = True
-        intents.members = True
+        # Channel/thread and member removals, message deletes, and owner
+        # commands (including DMs). Interactions need no additional intents.
+        intents = discord.Intents(
+            guilds=True, members=True, messages=True, message_content=True
+        )
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
@@ -436,6 +437,16 @@ class StrifeBot(commands.AutoShardedBot):
                 pass
             except Exception:
                 log.exception("Session task failed during shutdown")
+
+    async def on_message(self, message: discord.Message) -> None:
+        # The separate AdminCommands listener still receives strife/ messages.
+        # Avoid building a commands.Context for every line of unrelated chat.
+        if (
+            self.command_prefix is commands.when_mentioned
+            and not message.content.startswith("<@")
+        ):
+            return
+        await self.process_commands(message)
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         if interaction.type is discord.InteractionType.component and self.router:
