@@ -17,9 +17,9 @@ from strife.presentation.components import (
     Select,
     SelectChoice,
 )
-from strife.presentation.game_ui import message_lead, query_panel
+from strife.presentation.game_ui import game_container, query_panel
 from strife.presentation.roster import member_line
-from strife.presentation.style import add_body, add_section, history_block
+from strife.presentation.style import add_body, add_meta, add_section, history_block
 
 
 class Spyfall(Game):
@@ -68,6 +68,7 @@ class Spyfall(Game):
         self._passes: set[int] = set()
         self._accused_seats: set[int] = set()
         self._notice: str | None = None
+        self._final_winner: str | None = None
 
     def active_seats(self) -> set[int]:
         return set(self.alive)
@@ -129,8 +130,20 @@ class Spyfall(Game):
             if not (seat in self._passes and self.players[seat].is_bot)
         }
 
-    def _phase_status(self, ctx: GameContext) -> str:
-        return "Ask questions. Accuse a player or guess the location at any time."
+    def _private_view(self, ctx: GameContext, seat: int) -> LayoutView:
+        if seat == self.spy:
+            return query_panel(
+                ctx,
+                title="You are the spy",
+                prefix_emoji="private",
+                body="Blend in. You have one guess at the location. A wrong guess loses the game.",
+            )
+        return query_panel(
+            ctx,
+            title="You are a villager",
+            prefix_emoji="private",
+            body=f"Secret location: **{self.location}**\nFind the spy without giving it away.",
+        )
 
     async def play(self, ctx: GameContext) -> GameOutcome:
         # 1. Setup secret PMs
@@ -143,24 +156,7 @@ class Spyfall(Game):
         )
 
         for p in self.players:
-            priv_view = LayoutView()
-            priv_container = Container()
-            if p.seat == self.spy:
-                message_lead(
-                    priv_container,
-                    "You are the spy. Blend in and guess the location.",
-                    emoji=ctx.emoji,
-                    prefix_emoji="game",
-                )
-            else:
-                message_lead(
-                    priv_container,
-                    f"Secret location: **{self.location}**",
-                    emoji=ctx.emoji,
-                    prefix_emoji="learn",
-                )
-            priv_view.add_container(priv_container)
-            await ctx.send_private(p.seat, priv_view)
+            await ctx.send_private(p.seat, self._private_view(ctx, p.seat))
 
         # 2. Main Gameplay Loop
         winner_faction = None
@@ -432,6 +428,11 @@ class Spyfall(Game):
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
+        if self._final_winner is not None:
+            view = self._result_view(ctx, self._final_winner, self.spy)
+            if self.accused_player is not None:
+                self._add_voters(view.containers[0])
+            return view
         if self.accused_player is not None:
             view = self._voting_view_replay(ctx)
         else:
@@ -453,10 +454,10 @@ class Spyfall(Game):
         return f"Round {self.turn}"
 
     def _discussion_view_replay(self, ctx: GameContext) -> LayoutView:
-        view = LayoutView()
-        container = Container()
-        message_lead(
-            container, self._phase_status(ctx), emoji=ctx.emoji, prefix_emoji="timer"
+        container = game_container(
+            ctx,
+            lead=f"Round {self.turn} of {self.max_turns} · Discussion",
+            prefix_emoji="timer",
         )
 
         roster_lines = [
@@ -465,34 +466,29 @@ class Spyfall(Game):
                 user_id=p.user_id,
                 display_name=p.display_name,
                 is_bot=p.is_bot,
-                bot_difficulty=p.bot_difficulty,
             )
             for p in self.players
+            if p.seat in self.alive
         ]
-        add_section(
-            container,
-            "Players",
-            "\n".join(roster_lines) if roster_lines else "_None_",
-        )
-        add_section(
-            container,
-            "Locations",
-            "\n".join(
-                f"{ctx.emoji.get('bullet', base=True)} {loc}" for loc in self.LOCATIONS
-            ),
-        )
+        add_section(container, "Players", " · ".join(roster_lines) or "_None_")
+        add_section(container, "Locations", " · ".join(self.LOCATIONS))
         block = history_block(self.history, ctx.emoji, limit=5)
         if block:
             add_body(container, block)
-        view.add_container(container)
-        return view
+        return LayoutView().add_container(container)
 
     def _discussion_view(self, ctx: GameContext) -> LayoutView:
         view = self._discussion_view_replay(ctx)
         container = view.containers[0]
         add_body(
             container,
-            "-# Accuse someone else. Only the spy can guess the location.",
+            "Ask questions. Select another player and press **Accuse**, or **Pass** for now.\n"
+            "Only the spy can choose a location and press **Guess Location**.",
+        )
+        add_meta(
+            container,
+            f"One accusation each per game · {len(self._passes)}/{len(self.alive)} passed · "
+            "The round ends when all pass or time runs out.",
         )
         if self._notice:
             add_body(container, self._notice)
@@ -508,7 +504,7 @@ class Spyfall(Game):
         row1.add_select(
             Select(
                 source="target",
-                placeholder="Accuse a player of being the spy",
+                placeholder="Choose a Player to Accuse",
                 choices=other_choices,
                 form=True,
             )
@@ -520,7 +516,7 @@ class Spyfall(Game):
         row2.add_select(
             Select(
                 source="location",
-                placeholder="Guess location (Spy only)",
+                placeholder="Choose a Location (Spy Only)",
                 choices=loc_choices,
                 form=True,
             )
@@ -531,14 +527,14 @@ class Spyfall(Game):
         row3.add_button(
             Button(
                 source="accuse",
-                label="Submit Accusation",
+                label="Accuse",
                 style=ButtonStyle.DANGER,
             )
         )
         row3.add_button(
             Button(
                 source="guess_location",
-                label="Guess Location (Spy only)",
+                label="Guess Location",
                 style=ButtonStyle.SUCCESS,
             )
         )
@@ -552,7 +548,7 @@ class Spyfall(Game):
         row3.add_button(
             Button(
                 source="peek",
-                label="Peek Info",
+                label="Peek Role",
                 emoji="peek",
                 style=ButtonStyle.SECONDARY,
                 query=True,
@@ -561,33 +557,33 @@ class Spyfall(Game):
         container.add_action_row(row3)
         return view
 
-    def _voting_view_replay(self, ctx: GameContext) -> LayoutView:
-        view = LayoutView()
-        container = Container()
-        accused_name = self._name(self.accused_player)
-        message_lead(
-            container,
-            f"Is **{accused_name}** the Spy? (Unanimous vote required)",
-            emoji=ctx.emoji,
-            prefix_emoji="ban",
-        )
-
-        vote_lines = []
+    def _add_voters(self, container: Container) -> None:
+        voters = []
         for p in self.players:
-            # Someone who already left is not a voter.
             if p.seat == self.accused_player or p.seat not in self.alive:
                 continue
-            v_status = self.votes.get(p.seat, "Pending")
-            vote_lines.append(f"{p.mention}: **{v_status.title()}**")
-        add_section(
-            container, "Votes", "\n".join(vote_lines) if vote_lines else "_None_"
+            vote = self.votes.get(p.seat)
+            voters.append(f"{p.mention}: **{vote.title()}**" if vote else p.mention)
+        add_section(container, "Voters", "\n".join(voters) or "_None_")
+
+    def _voting_view_replay(self, ctx: GameContext) -> LayoutView:
+        container = game_container(
+            ctx,
+            lead=f"Round {self.turn} of {self.max_turns} · Accusation Vote",
+            prefix_emoji="ban",
         )
-        view.add_container(container)
-        return view
+        add_body(container, f"Is {self._name(self.accused_player)} the spy?")
+        self._add_voters(container)
+        return LayoutView().add_container(container)
 
     def _voting_view(self, ctx: GameContext) -> LayoutView:
         view = self._voting_view_replay(ctx)
         container = view.containers[0]
+        add_body(
+            container,
+            "The accuser votes too. The accused sits out.\n"
+            "Only a unanimous **Guilty** vote convicts.",
+        )
         row = ActionRow()
         row.add_button(
             Button(
@@ -603,63 +599,50 @@ class Spyfall(Game):
                 style=ButtonStyle.SUCCESS,
             )
         )
-        container.add_action_row(row)
-
-        row2 = ActionRow()
-        row2.add_button(
+        row.add_button(
             Button(
                 source="peek",
-                label="Peek Info",
+                label="Peek Role",
                 emoji="peek",
                 style=ButtonStyle.SECONDARY,
                 query=True,
             )
         )
-        container.add_action_row(row2)
+        container.add_action_row(row)
         return view
 
     async def final_view(
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         summary = outcome.summary or {}
-        winner = summary.get("winner_faction", "villagers")
-        spy_name = self._name(summary.get("spy", 0))
-        # Discord already bolds bot names. Wrapping those again yields ****Name**.
-        if "**" not in spy_name:
-            spy_name = f"**{spy_name}**"
-        view = LayoutView()
-        container = Container()
-        message_lead(
-            container,
-            f"The {winner} won. The spy was {spy_name}. The location was **{self.location}**.",
-            emoji=ctx.emoji,
-            prefix_emoji="success",
+        self._final_winner = summary.get("winner_faction", "villagers")
+        return self._result_view(ctx, self._final_winner, summary.get("spy", self.spy))
+
+    def _result_view(self, ctx: GameContext, winner: str, spy: int) -> LayoutView:
+        container = game_container(
+            ctx, lead=f"The {winner} won!", prefix_emoji="success"
         )
-        block = history_block(self.history, ctx.emoji, limit=10)
+        name = self._name(spy)
+        add_body(container, f"The spy was {name}.\nLocation: **{self.location}**")
+        # Keep the complete reveal in the event log, but don't repeat it on the card.
+        events = self.history[-10:]
+        if events:
+            events[-1] = (
+                events[-1]
+                .removesuffix(f" The real spy was {name}.")
+                .removesuffix(f" The Spy was {name}.")
+                .removesuffix(f" The location was {self.location}.")
+            )
+        block = history_block(events, ctx.emoji, limit=10)
         if block:
             add_body(container, block)
-        view.add_container(container)
-        return view
+        return LayoutView().add_container(container)
 
     async def bot_move(self, request: BotRequest) -> Move:
         return await run_cpu(choose_move, self, request)
 
     async def handle_query(self, seat: int, source: str, ctx: GameContext) -> bool:
         if source == "peek":
-            if seat == self.spy:
-                view = query_panel(
-                    ctx,
-                    title="You are the spy",
-                    prefix_emoji="game",
-                    body="Blend in and guess the location.",
-                )
-            else:
-                view = query_panel(
-                    ctx,
-                    title="Secret location",
-                    prefix_emoji="learn",
-                    body=f"**{self.location}**",
-                )
-            await ctx.respond_query(view)
+            await ctx.respond_query(self._private_view(ctx, seat))
             return True
         return await super().handle_query(seat, source, ctx)

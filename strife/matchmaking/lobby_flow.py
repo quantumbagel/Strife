@@ -24,8 +24,9 @@ from strife.persistence.repositories import (
     MatchPlayer,
     generate_match_code,
 )
-from strife.presentation.components import Container, LayoutView, TextDisplay, TextSize
+from strife.presentation.components import LayoutView
 from strife.presentation.message import ViewSurface
+from strife.presentation.style import notice_view
 from strife.routing import prefixes as P
 from strife.routing.custom_id import Route
 from strife.session import GameSession
@@ -293,7 +294,11 @@ class LobbyFlowMixin:
             await self._option_modal(lobby, route, interaction)
             return
         if not interaction.response.is_done():
-            if route.prefix == P.LOBBY_SETTINGS and route.source != "tab":
+            # Only update a panel that actually offered this navigation button.
+            # A copied tab ID must never turn a public lobby into host settings.
+            if route.prefix == P.LOBBY_SETTINGS and (
+                route.source != "tab" or not self._panel_offers(interaction)
+            ):
                 await interaction.response.defer(ephemeral=True, thinking=True)
             else:
                 await interaction.response.defer()
@@ -359,6 +364,20 @@ class LobbyFlowMixin:
                 interaction, lobby, require_channel_access=False
             ):
                 return
+            # Moderation handlers redraw Access after mutating the lists. Keep
+            # the signed cursors local to that click, never on the shared lobby.
+            if "approved_page" in route.payload or "blocked_page" in route.payload:
+                if route.prefix != P.LOBBY_SETTINGS:
+                    check_choice = route.prefix in (
+                        P.LOBBY_REMOVE_BLACKLIST,
+                        P.LOBBY_REVOKE_APPROVAL,
+                    )
+                    if not self._panel_offers(interaction, check_choice=check_choice):
+                        await self._error(
+                            interaction, "errors.unknown_user", lobby=lobby
+                        )
+                        return
+                interaction.extras["lobby_access_pages"] = route.payload
             if route.prefix == P.LOBBY_READY:
                 should_start = await self._ready(lobby, route, interaction)
             else:
@@ -950,7 +969,7 @@ class LobbyFlowMixin:
             ended_view = self._build_notice_card(
                 meta,
                 self.text.get("lobby.game_started", mention=thread.mention),
-                emoji=self.emoji.get("logo"),
+                title_key="lobby.started_title",
             )
             try:
                 await lobby.surface.update(ended_view)
@@ -1170,19 +1189,12 @@ class LobbyFlowMixin:
                 "Failed to report start failure for lobby %s", lobby.thread_id
             )
 
-    def _build_notice_card(self, meta, body: str, *, emoji: str) -> LayoutView:
-        """A control-free lobby card: the title plus one line of status."""
-        view = LayoutView()
-        container = Container()
-        container.add_text(
-            TextDisplay(
-                markdown_content=f"### {emoji} {self.text.get('lobby.title', game_name=meta.name)}",
-                size_style=TextSize.HEADER,
-            )
+    def _build_notice_card(self, meta, body: str, *, title_key: str) -> LayoutView:
+        return notice_view(
+            title=self.text.get(title_key, game_name=meta.name),
+            emoji=self.emoji.get_game_emoji(meta.key),
+            body=body,
         )
-        container.add_text(TextDisplay(markdown_content=body, size_style=TextSize.BODY))
-        view.add_container(container)
-        return view
 
     def begin_closing_game(self, key: str) -> None:
         """Close *key* to new lobbies and starts; pair each call with ``end_closing_game``.
@@ -1323,7 +1335,7 @@ class LobbyFlowMixin:
             view = self._build_notice_card(
                 meta,
                 self.text.get(reason_key),
-                emoji=self.emoji.get_game_emoji(meta.key),
+                title_key="lobby.closed_title",
             )
             await lobby.surface.update(view)
         except Exception as exc:  # noqa: BLE001

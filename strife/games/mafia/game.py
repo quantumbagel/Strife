@@ -26,11 +26,19 @@ from strife.presentation.components import (
     LayoutView,
     Select,
     SelectChoice,
-    TextDisplay,
 )
-from strife.presentation.game_ui import message_lead, query_panel
+from strife.presentation.game_ui import game_container, query_panel
 from strife.presentation.roster import member_line
-from strife.presentation.style import history_block
+from strife.presentation.style import (
+    add_body,
+    add_divider,
+    add_header,
+    add_meta,
+    add_section,
+    add_subtitle,
+    history_block,
+    notice_view,
+)
 
 
 class Mafia(Game):
@@ -70,7 +78,9 @@ class Mafia(Game):
         if same < 2 and name != "Skip":
             return name
         player = self.players[seat]
-        suffix = f" ({player.user_id})" if player.user_id is not None else f" ({seat + 1})"
+        suffix = (
+            f" ({player.user_id})" if player.user_id is not None else f" ({seat + 1})"
+        )
         room = 100 - len(suffix)
         if room <= 0:
             return suffix[:100]
@@ -80,13 +90,30 @@ class Mafia(Game):
         key = self._ROLE_EMOJI.get(role)
         if key is None:
             return ctx.emoji.get("user", base=True)
+        # Older installs have the specialist icons under their setting names.
+        # The old Doctor fallback is the Villager glyph, not a medical icon.
+        if role in {"doctor", "detective"}:
+            entries = ctx.emoji.config.entries
+            icon = entries.get(f"mafia_{key}")
+            if not icon or icon.id is None:
+                legacy = entries.get(f"enable_{key}")
+                if legacy and legacy.id is not None:
+                    return ctx.emoji.bind_game(None).get(f"enable_{key}")
+                return ctx.emoji.get("user", base=True)
         return ctx.emoji.get(key)
 
-    def _roster_with_roles(self, ctx: GameContext) -> str:
+    def _roster_with_roles(
+        self,
+        ctx: GameContext,
+        *,
+        show_status: bool,
+        roles: dict[int, str] | None = None,
+    ) -> str:
+        role_map = roles if roles is not None else self.role
         forward = ctx.emoji.get("forward", base=True)
         lines = []
         for player in self.players:
-            role = self.role.get(player.seat, "unknown")
+            role = role_map.get(player.seat, "unknown")
             role_emoji = self._role_emoji(ctx, role)
             name = member_line(
                 ctx.emoji,
@@ -95,18 +122,15 @@ class Mafia(Game):
                 is_bot=player.is_bot,
                 bot_difficulty=player.bot_difficulty,
             )
-            if player.seat in self.alive:
-                status = "Alive"
-            else:
-                reason = self.death_reason.get(player.seat, "out")
-                status = f"Dead ({reason})"
-            bullet = ctx.emoji.get("bullet", base=True)
-            lines.append(
-                f"{bullet} {name} {forward} {role_emoji} **{role.title()}** · {status}"
-            )
-        return "**Players (roles revealed)**\n" + (
-            "\n".join(lines) if lines else "_None_"
-        )
+            line = f"{name} {forward} {role_emoji} **{role.title()}**"
+            if show_status:
+                if player.seat in self.alive:
+                    line += " · Alive"
+                else:
+                    reason = self.death_reason.get(player.seat, "out")
+                    line += f" · Out ({reason})"
+            lines.append(line)
+        return "\n".join(lines) or "_None_"
 
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
@@ -114,29 +138,12 @@ class Mafia(Game):
         if self._final_winner is not None:
             # The last frame is the finished match, as the thread showed it.
             return self._game_over_view(ctx, self._final_winner)
-        view = LayoutView()
-        container = Container()
-        if self._phase == "day":
-            message_lead(
-                container,
-                "Discussion and vote.",
-                emoji=ctx.emoji,
-                prefix_emoji="loading",
-            )
-        else:
-            message_lead(
-                container,
-                "Night falls across the town...",
-                emoji=ctx.emoji,
-                prefix_emoji="timer",
-            )
-        container.add_text(TextDisplay(markdown_content=self._roster_with_roles(ctx)))
-        history_block = self._history_block(ctx)
-        if history_block:
-            container.add_separator()
-            container.add_text(TextDisplay(markdown_content=history_block))
-        view.add_container(container)
-        return view
+        container = game_container(ctx, lead=self.replay_label(), prefix_emoji="timer")
+        add_section(
+            container, "Roles Revealed", self._roster_with_roles(ctx, show_status=True)
+        )
+        self._add_history(ctx, container)
+        return LayoutView().add_container(container)
 
     def replay_label(self) -> str | None:
         label = "Day" if self._phase == "day" else "Night"
@@ -150,52 +157,30 @@ class Mafia(Game):
                 user_id=self.players[s].user_id,
                 display_name=self.players[s].display_name,
                 is_bot=self.players[s].is_bot,
-                bot_difficulty=self.players[s].bot_difficulty,
             )
             for s in seats
         ]
-        return "**Players**\n" + ("\n".join(lines) if lines else "_None_")
+        return " · ".join(lines) or "_None_"
 
-    def _history_block(
-        self, ctx: GameContext, history: list[str] | None = None
-    ) -> str | None:
-        entries = history if history is not None else self.history
-        return history_block(entries, ctx.emoji)
+    def _add_history(self, ctx: GameContext, container: Container) -> None:
+        block = history_block(self.history, ctx.emoji)
+        if block:
+            add_divider(container)
+            add_body(container, block)
 
     def _game_over_view(
         self, ctx: GameContext, winner: str, roles: dict[int, str] | None = None
     ) -> LayoutView:
-        role_map = roles if roles is not None else self.role
-        view = LayoutView()
-        container = Container()
-        message_lead(
-            container,
-            f"{winner.title()} wins!",
-            emoji=ctx.emoji,
-            prefix_emoji="success",
+        container = game_container(
+            ctx, lead=f"{winner.title()} wins!", prefix_emoji="success"
         )
-        forward = ctx.emoji.get("forward", base=True)
-        lines = []
-        for player in self.players:
-            role = role_map.get(player.seat, "unknown")
-            role_emoji = self._role_emoji(ctx, role)
-            name = member_line(
-                ctx.emoji,
-                user_id=player.user_id,
-                display_name=player.display_name,
-                is_bot=player.is_bot,
-                bot_difficulty=player.bot_difficulty,
-            )
-            lines.append(
-                f"{ctx.emoji.get('bullet', base=True)} {name} {forward} {role_emoji} **{role.title()}**"
-            )
-        container.add_text(TextDisplay(markdown_content="\n".join(lines)))
-        recent_history = self._history_block(ctx)
-        if recent_history:
-            container.add_separator()
-            container.add_text(TextDisplay(markdown_content=recent_history))
-        view.add_container(container)
-        return view
+        add_section(
+            container,
+            "Roles Revealed",
+            self._roster_with_roles(ctx, show_status=False, roles=roles),
+        )
+        self._add_history(ctx, container)
+        return LayoutView().add_container(container)
 
     async def play(self, ctx: GameContext) -> GameOutcome:
         await ctx.record_event("roles_assigned", {"roles": self.role})
@@ -247,34 +232,33 @@ class Mafia(Game):
             return None
         return seat
 
+    def _role_view(self, ctx: GameContext, seat: int) -> LayoutView:
+        role = self.role.get(seat, "unknown")
+        instructions = next(
+            (r.instructions for r in self.metadata.roles if r.key == role), None
+        )
+        sections = []
+        if role == "mafia":
+            teammates = [
+                self._name(p.seat)
+                for p in self.players
+                if self.role.get(p.seat) == "mafia" and p.seat != seat
+            ]
+            if teammates:
+                sections.append(("Mafia teammates", ", ".join(teammates)))
+        findings = self.investigations.get(seat)
+        if findings:
+            sections.append(("Investigations", "\n".join(findings)))
+        return notice_view(
+            title=f"Your role: {role.title()}",
+            emoji=self._role_emoji(ctx, role),
+            body=instructions,
+            sections=sections,
+        )
+
     async def _send_role_dms(self, ctx: GameContext) -> None:
         async def send_one(player: Player) -> None:
-            role = self.role[player.seat]
-            role_emoji = self._role_emoji(ctx, role)
-            instructions = next(
-                (r.instructions for r in self.metadata.roles if r.key == role), ""
-            )
-            view = LayoutView()
-            container = Container()
-            message_lead(
-                container, instructions or f"Your Role: {role.title()}", emoji=ctx.emoji
-            )
-            if role == "mafia":
-                teammates = [
-                    self._name(p.seat)
-                    for p in self.players
-                    if self.role[p.seat] == "mafia" and p.seat != player.seat
-                ]
-                if teammates:
-                    container.add_separator()
-                    container.add_text(
-                        TextDisplay(
-                            markdown_content=(
-                                f"{role_emoji} **Mafia teammates:** {', '.join(teammates)}"
-                            )
-                        )
-                    )
-            view.add_container(container)
+            view = self._role_view(ctx, player.seat)
             # After a restart, catch-up re-sends each seat's latest DM only to
             # the seats the next request waits on. By day that is a role DM
             # for plain villagers and a night DM for everyone else, so an
@@ -289,7 +273,7 @@ class Mafia(Game):
         await ctx.update(
             self._public_view(
                 ctx,
-                lead="Night falls across the town...",
+                lead="Use **Peek Role** to check your role privately.",
                 prefix_emoji="timer",
             )
         )
@@ -318,27 +302,27 @@ class Mafia(Game):
             private = LayoutView()
             container = Container()
             source = source_map[role]
+            action = {
+                "mafia": "Vote to Eliminate",
+                "doctor": "Protect a Player",
+                "detective": "Investigate a Player",
+            }[role]
+            add_header(
+                container,
+                f"Night {self.day} · {action}",
+                emoji=self._role_emoji(ctx, role),
+            )
             if choices:
-                message_lead(
-                    container,
-                    f"Choose a target as **{role.title()}**",
-                    emoji=ctx.emoji,
-                    prefix_emoji="loading",
-                )
+                add_body(container, f"Choose a target as **{role.title()}**.")
                 row = ActionRow()
                 row.add_select(
                     Select(
-                        source=source, placeholder="Choose a target", choices=choices
+                        source=source, placeholder="Choose a Player", choices=choices
                     )
                 )
                 container.add_action_row(row)
             else:
-                message_lead(
-                    container,
-                    "No valid targets tonight.",
-                    emoji=ctx.emoji,
-                    prefix_emoji="hmm",
-                )
+                add_body(container, "No valid targets tonight.")
             private.add_container(container)
             private_views[seat] = private
             per_seat[seat] = SeatPrompt(sources={source})
@@ -358,7 +342,7 @@ class Mafia(Game):
         )
         public = self._public_view(
             ctx,
-            lead="Waiting for night actions...",
+            lead="If your role acts tonight, use **Night Action** or check your DMs.",
             prefix_emoji="loading",
         )
         moves = await ctx.request_inputs(
@@ -435,15 +419,11 @@ class Mafia(Game):
                 alignment = "mafia" if self.role.get(target) == "mafia" else "town"
                 finding = f"{self._name(target)} is **{alignment.upper()}**"
                 self.investigations.setdefault(seat, []).append(finding)
-                reveal = LayoutView()
-                container = Container()
-                message_lead(
-                    container,
-                    finding,
-                    emoji=ctx.emoji,
-                    prefix_emoji="detective",
+                reveal = notice_view(
+                    title=f"Night {self.day} · Investigation Result",
+                    emoji=self._role_emoji(ctx, "detective"),
+                    body=finding,
                 )
-                reveal.add_container(container)
                 # A failed DM must not name the detective in the thread.
                 # Peek keeps the same result when the DM never arrives.
                 await ctx.send_private(seat, reveal, announce_failure=False)
@@ -495,28 +475,29 @@ class Mafia(Game):
             },
         )
 
-    def _public_view_replay(
+    def _public_board(
         self,
         ctx: GameContext,
-        *,
-        lead: str | None = None,
-        prefix_emoji: str | None = None,
+        title: str,
+        prefix_emoji: str,
         alive: set[int] | None = None,
         history: list[str] | None = None,
-    ) -> LayoutView:
-        view = LayoutView()
+    ) -> Container:
         container = Container()
-        message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
-        if self._setup_note:
-            container.add_text(TextDisplay(markdown_content=self._setup_note))
-        container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx, alive)))
-        history_block = self._history_block(ctx, history)
-        if history_block:
-            container.add_separator()
-            container.add_text(TextDisplay(markdown_content=history_block))
-
-        view.add_container(container)
-        return view
+        add_header(container, title, emoji=ctx.emoji.get(prefix_emoji))
+        add_subtitle(container, self._setup_note)
+        events = history_block(
+            self.history if history is None else history, ctx.emoji, limit=2
+        )
+        if events:
+            add_body(container, events)
+        remaining = self.alive if alive is None else alive
+        add_section(
+            container,
+            f"Remaining Players ({len(remaining)})",
+            self._alive_roster(ctx, remaining),
+        )
+        return container
 
     def _public_view(
         self,
@@ -527,10 +508,11 @@ class Mafia(Game):
         alive: set[int] | None = None,
         history: list[str] | None = None,
     ) -> LayoutView:
-        view = self._public_view_replay(
-            ctx, lead=lead, prefix_emoji=prefix_emoji, alive=alive, history=history
+        container = self._public_board(
+            ctx, f"Night {self.day}", prefix_emoji or "timer", alive, history
         )
-        container = view.containers[0]
+        if lead:
+            add_body(container, lead)
         row = ActionRow()
         row.add_button(
             Button(
@@ -552,31 +534,10 @@ class Mafia(Game):
                 )
             )
         container.add_action_row(row)
-        return view
-
-    def _day_view_replay(self, ctx: GameContext) -> LayoutView:
-        view = LayoutView()
-        container = Container()
-        message_lead(
-            container,
-            "Discussion and vote — cast your ballot below.",
-            emoji=ctx.emoji,
-            prefix_emoji="loading",
-        )
-        if self._setup_note:
-            container.add_text(TextDisplay(markdown_content=self._setup_note))
-        container.add_text(TextDisplay(markdown_content=self._alive_roster(ctx)))
-        history_block = self._history_block(ctx)
-        if history_block:
-            container.add_separator()
-            container.add_text(TextDisplay(markdown_content=history_block))
-
-        view.add_container(container)
-        return view
+        return LayoutView().add_container(container)
 
     def _day_view(self, ctx: GameContext) -> LayoutView:
-        view = self._day_view_replay(ctx)
-        container = view.containers[0]
+        container = self._public_board(ctx, f"Day {self.day} · Vote", "timer")
         row = ActionRow()
         shown = sorted(self.alive)
         choices = [
@@ -584,16 +545,13 @@ class Mafia(Game):
             for s in shown
         ]
         choices.append(SelectChoice(label="Skip", value="skip"))
-        container.add_text(
-            TextDisplay(
-                markdown_content=(
-                    "-# A player is lynched only with more votes than Skip and "
-                    "than anyone else. A tie means no lynch."
-                )
-            )
+        add_body(container, "Discuss, then vote for a player or choose **Skip**.")
+        add_meta(
+            container,
+            "A player needs more votes than Skip and every other player. A tie means no lynch.",
         )
         row.add_select(
-            Select(source="vote", placeholder="Cast your vote", choices=choices)
+            Select(source="vote", placeholder="Cast Your Vote", choices=choices)
         )
         container.add_action_row(row)
 
@@ -608,7 +566,7 @@ class Mafia(Game):
             )
         )
         container.add_action_row(row2)
-        return view
+        return LayoutView().add_container(container)
 
     def _winner(self) -> str | None:
         mafia_alive = sum(1 for s in self.alive if self.role[s] == "mafia")
@@ -733,39 +691,16 @@ class Mafia(Game):
 
     async def handle_query(self, seat: int, source: str, ctx: GameContext) -> bool:
         if source == "peek":
-            role = self.role.get(seat, "unknown")
-            instructions = next(
-                (r.instructions for r in self.metadata.roles if r.key == role), ""
-            )
-            sections: list[tuple[str, str]] = []
-            if role == "mafia":
-                teammates = [
-                    self._name(p.seat)
-                    for p in self.players
-                    if self.role.get(p.seat) == "mafia" and p.seat != seat
-                ]
-                if teammates:
-                    sections.append(("Mafia teammates", ", ".join(teammates)))
-            findings = self.investigations.get(seat) or []
-            if findings:
-                sections.append(("Investigations", "\n".join(findings)))
-            view = query_panel(
-                ctx,
-                title=f"Your role: {role.title()}",
-                prefix_emoji=self._ROLE_EMOJI.get(role, "user"),
-                body=instructions or None,
-                sections=sections or None,
-            )
-            await ctx.respond_query(view)
+            await ctx.respond_query(self._role_view(ctx, seat))
             return True
         if source == "night_act":
             view = self._night_views.get(seat)
             if view is None:
                 notice = query_panel(
                     ctx,
-                    title="No night action",
-                    prefix_emoji="hmm",
-                    body="You have no night action right now. Villagers can peek their role if DMs are closed.",
+                    title="No Night Action",
+                    prefix_emoji="private",
+                    body="Use **Peek Role** to review your role.",
                 )
                 await ctx.respond_query(notice)
                 return True

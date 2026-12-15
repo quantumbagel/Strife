@@ -250,7 +250,7 @@ async def test_settings_creator_only_and_applied_in_started_match(
     harness: BotHarness,
 ) -> None:
     lobby = await _create_tictactoe(harness, harness.alice)
-    assert "First Move: Creator" in _blob(lobby)
+    assert "First Move: Host" in _blob(lobby)
 
     outsider = await harness.carol.click(lobby, source="settings")
     assert harness.shows(outsider.text(), "errors.not_in_lobby")
@@ -260,14 +260,8 @@ async def test_settings_creator_only_and_applied_in_started_match(
     bob_view = await open_settings(harness.bob, lobby)
     bob_blob = _blob(bob_view)
     assert harness.shows(bob_blob, "lobby.settings_readonly_hint"), describe(bob_view)
-    how_to = harness.t("lobby.how_to_play")
-    assert all(
-        b.disabled
-        for b in buttons(bob_view)
-        if (b.source or "") != "tab" and (b.label or "") != how_to
-    ), describe(bob_view)
-    for sel in selects(bob_view):
-        assert sel.disabled, f"non-creator could use {sel.placeholder!r}"
+    assert "First Move: Host" in bob_blob
+    assert not buttons(bob_view) and not selects(bob_view), describe(bob_view)
     blocked_option = await harness.bob.slash(
         "strife",
         subcommand="lobby option",
@@ -338,7 +332,17 @@ async def test_creator_cancel_releases_members(harness: BotHarness) -> None:
     lobby_id = int(lobby["id"])
 
     view = await _lobby_settings_tab(harness.alice, lobby, "general")
-    end = await harness.alice.click(view, source="end")
+    prompt = await harness.alice.click(view, source="end")
+    assert harness.shows(
+        prompt.text(),
+        "lobby.confirm_end_title",
+        game_name=harness.game_name("tictactoe"),
+    )
+    assert harness.discord.get_message(lobby_id) is not None
+    assert harness.bot.sessions.location_of(harness.bob.id) is not None
+    end = await harness.alice.click(
+        refresh_message(harness, view), source="confirm_end"
+    )
     assert harness.shows(end.text(), "lobby.closed")
     assert harness.discord.get_message(lobby_id) is None
     assert await harness.db.fetchval("SELECT count(*) FROM matches") == 0

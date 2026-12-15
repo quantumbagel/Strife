@@ -6,22 +6,26 @@ import discord
 
 from strife.config.text import TextConfig
 from strife.engine.registry import GameRegistry
-from strife.persistence.repositories import MatchRepository, UserRepository
+from strife.lifecycle.results import result_icon
+from strife.persistence.repositories import (
+    MatchRepository,
+    UserMatchSummary,
+    UserRepository,
+    UserStats,
+)
+from strife.presentation import style
 from strife.presentation.compiler import Compiler
 from strife.presentation.components import (
     ActionRow,
     Button,
     ButtonStyle,
     Container,
-    DescribedSelect,
     LayoutView,
     Select,
     SelectChoice,
-    Separator,
-    TextDisplay,
-    TextSize,
+    small_text,
 )
-from strife.presentation.modals import PageJumpModal, edit_pager_message
+from strife.presentation.modals import edit_pager_message, open_page_jump
 from strife.replay.service import ReplayService
 from strife.routing import prefixes as P
 from strife.routing.custom_id import Route
@@ -45,70 +49,105 @@ class ProfileService:
         self.replay = replay
         self._page_size = 6
 
-    def _game_name(self, game_key: str) -> str | None:
-        if self.registry is None:
-            return None
-        try:
-            return self.registry.metadata(game_key).name
-        except KeyError:
-            return None
+    def _game_name(self, game_key: str) -> str:
+        if self.registry is not None:
+            try:
+                return self.registry.metadata(game_key).name
+            except KeyError:
+                pass  # History can outlive an installed game.
+        return game_key
 
-    @staticmethod
-    def _duration_str(m) -> str | None:
-        if m.started_at and m.ended_at:
-            seconds = int((m.ended_at - m.started_at).total_seconds())
+    def _duration_str(self, match: UserMatchSummary) -> str | None:
+        if match.started_at and match.ended_at:
+            seconds = int((match.ended_at - match.started_at).total_seconds())
             mins, secs = divmod(seconds, 60)
-            return f"{mins}m {secs}s"
-        if m.total_turns:
-            return f"{m.total_turns} actions"
+            return f"{mins}m {secs}s" if mins else f"{secs}s"
+        if match.total_turns == 1:
+            return self.text.get("profile.action_count")
+        if match.total_turns:
+            return self.text.get("profile.actions_count", count=match.total_turns)
         return None
 
-    def _result_desc(self, m) -> tuple[str, str]:
-        """Return (status_emoji_name, player-facing result description)."""
-        result = getattr(m, "result", None)
-        seat_index = getattr(m, "seat_index", None)
+    def _result_desc(self, match: UserMatchSummary) -> tuple[str, str]:
+        """Keep the stored seat's result icon even with a game-specific caption."""
+        result = match.result
+        if result in {"win", "loss", "draw"}:
+            label = self.text.get(f"profile.result_{result}")
+        elif result:
+            label = result.capitalize()
+        else:
+            label = self.text.get("profile.result_completed")
 
-        if m.status == "completed":
-            summary = m.outcome.get("summary") or m.outcome
-            player_descriptions = (
-                m.outcome.get("player_descriptions")
-                or (
-                    summary.get("player_descriptions")
-                    if isinstance(summary, dict)
-                    else None
-                )
-                or {}
+        if match.status == "completed":
+            outcome = match.outcome or {}
+            summary = outcome.get("summary") or {}
+            descriptions = outcome.get("player_descriptions") or (
+                summary.get("player_descriptions")
+                if isinstance(summary, dict)
+                else None
             )
-            player_desc = None
-            if seat_index is not None:
-                player_desc = player_descriptions.get(str(seat_index))
-            if not player_desc:
-                if result == "win":
-                    player_desc = self.text.get("profile.result_win")
-                elif result == "loss":
-                    player_desc = self.text.get("profile.result_loss")
-                elif result == "draw":
-                    player_desc = self.text.get("profile.result_draw")
-                else:
-                    player_desc = (
-                        result.capitalize()
-                        if result
-                        else self.text.get("profile.result_completed")
-                    )
-            return "success", player_desc
-        if m.status == "abandoned":
-            if result == "win":
-                stored = self.text.get("profile.result_win")
-            elif result == "loss":
-                stored = self.text.get("profile.result_loss")
-            elif result == "draw":
-                stored = self.text.get("profile.result_draw")
-            elif result:
-                stored = result.capitalize()
-            else:
-                return "error", self.text.get("profile.result_abandoned")
-            return "error", self.text.get("profile.result_forfeit", result=stored)
+            if descriptions and match.seat_index is not None:
+                label = descriptions.get(str(match.seat_index)) or label
+            return result_icon(result), label
+        if match.status == "abandoned":
+            if result:
+                return "error", self.text.get("profile.result_forfeit", result=label)
+            return "error", self.text.get("profile.result_abandoned")
         return "loading", self.text.get("profile.result_active")
+
+    def _add_history(
+        self, container: Container, matches: list[UserMatchSummary]
+    ) -> None:
+        emoji = self.compiler.emoji
+        text = self.text
+        style.add_section(container, text.get("profile.recent"))
+        choices = []
+        for match in matches:
+            game_name = self._game_name(match.game_key)
+            game_icon = emoji.get_game_emoji(match.game_key)
+            icon, result = self._result_desc(match)
+            role = f" ({match.role_key.title()})" if match.role_key else ""
+            details = []
+            if match.player_count == 1:
+                details.append(text.get("profile.player_count"))
+            elif match.player_count is not None:
+                details.append(
+                    text.get("profile.players_count", count=match.player_count)
+                )
+            duration = self._duration_str(match)
+            if duration:
+                details.append(duration)
+            started = match.started_at or match.created_at
+            meta = " • ".join(
+                [f"`#{match.code}`", *details, f"<t:{int(started.timestamp())}:R>"]
+            )
+            style.add_body(
+                container,
+                f"{game_icon} **{game_name}**  {emoji.get(icon)} {result}{role}\n{small_text(meta)}",
+            )
+            if match.status == "completed":
+                choices.append(
+                    SelectChoice(
+                        label=f"{game_name} — #{match.code}",
+                        value=match.code,
+                        description=" • ".join([result, *details]),
+                        emoji=icon,
+                    )
+                )
+
+        if choices:
+            container.add_action_row(
+                ActionRow().add_select(
+                    Select(
+                        source="open",
+                        placeholder=text.get("profile.replay_select_placeholder"),
+                        choices=choices,
+                        route_prefix=P.R_NAV,
+                    )
+                )
+            )
+        else:
+            style.add_meta(container, text.get("profile.no_completed_replays"))
 
     def _build_view(
         self,
@@ -117,176 +156,76 @@ class ProfileService:
         game: str | None,
         page: int,
         pages: int,
-        stats,
-        matches,
+        stats: UserStats,
+        matches: list[UserMatchSummary],
         rate: int,
     ) -> LayoutView:
-        view = LayoutView()
         container = Container()
-
         emoji = self.compiler.emoji
         text = self.text
-        user_emoji = emoji.get("user")
         forward = emoji.get("forward")
-
-        header = f"### {user_emoji} {text.get('profile.title', name=user.display_name, forward=forward)}"
+        name = discord.utils.escape_markdown(user.display_name)
+        title = text.get("profile.title", name=name, forward=forward)
         if game:
-            game_name = self._game_name(game) or game
-            header += f" {forward} {emoji.get_game_emoji(game)} {game_name}"
-        container.add_text(
-            TextDisplay(
-                markdown_content=header,
-                size_style=TextSize.HEADER,
-            )
-        )
-        container.add_separator(Separator(visible=False))
+            title += f" {forward} {emoji.get_game_emoji(game)} {self._game_name(game)}"
+        style.add_header(container, title, emoji=emoji.get("user"))
+        style.add_spacer(container)
 
-        stats_line = text.get(
-            "profile.stats",
-            success=emoji.get("success"),
-            error=emoji.get("error"),
-            hmm=emoji.get("hmm"),
-            wins=stats.wins,
-            losses=stats.losses,
-            draws=stats.draws,
-        )
-        stats_sub = text.get("profile.stats_sub", played=stats.played, rate=rate)
-        container.add_text(
-            TextDisplay(
-                markdown_content=(
-                    f"{emoji.get('difficulty')} **{text.get('profile.stats_title')}**\n"
-                    f"{stats_line}\n"
-                    f"-# {emoji.get('game')} {stats_sub}"
-                ),
-                size_style=TextSize.BODY,
-            )
-        )
-        container.add_separator()
-
-        game_emoji = emoji.get("game")
-        replay_choices: list[SelectChoice] = []
+        actions = ActionRow()
         if matches:
-            lines = []
-            for m in matches:
-                g_emoji = emoji.get_game_emoji(m.game_key)
-                role_key = getattr(m, "role_key", None)
-                status_emoji_name, player_desc = self._result_desc(m)
-                status_emoji = emoji.get(status_emoji_name)
-
-                role_suffix = f" ({role_key.title()})" if role_key else ""
-
-                players_str = ""
-                if m.player_count is not None:
-                    players_str = (
-                        f" • {text.get('profile.players_count', count=m.player_count)}"
-                    )
-
-                start_time = m.started_at or m.created_at
-                started_str = f" • <t:{int(start_time.timestamp())}:R>"
-
-                duration = self._duration_str(m)
-                duration_str = f" ({duration})" if duration else ""
-
-                lines.append(
-                    f"{g_emoji} `#{m.code}` {status_emoji} {player_desc}{role_suffix}{players_str}{started_str}{duration_str}"
-                )
-
-                if m.status == "completed":
-                    game_name = self._game_name(m.game_key) or m.game_key
-                    desc_parts = [player_desc]
-                    if m.player_count is not None:
-                        desc_parts.append(
-                            text.get("profile.players_count", count=m.player_count)
-                        )
-                    if duration:
-                        desc_parts.append(duration)
-                    replay_choices.append(
-                        SelectChoice(
-                            label=f"#{m.code} — {game_name}",
-                            value=m.code,
-                            description=" • ".join(desc_parts),
-                            emoji="spectate",
-                        )
-                    )
-
-            recent_title = text.get("profile.recent", page=page + 1, pages=pages)
-            container.add_text(
-                TextDisplay(
-                    markdown_content=f"{game_emoji} **{recent_title}**\n"
-                    + "\n".join(lines),
-                    size_style=TextSize.BODY,
-                )
+            style.add_section(
+                container,
+                text.get("profile.stats_title"),
+                text.get(
+                    "profile.stats",
+                    wins=stats.wins,
+                    losses=stats.losses,
+                    draws=stats.draws,
+                ),
             )
+            style.add_meta(
+                container, text.get("profile.stats_sub", played=stats.played, rate=rate)
+            )
+            style.add_divider(container)
+            self._add_history(container, matches)
+            if pages > 1:
+                style.add_pager(
+                    container,
+                    text,
+                    page=page,
+                    pages=pages,
+                    prefix=P.PROF_NAV,
+                    payload={"user": user.id, "game": game},
+                )
         else:
-            container.add_text(
-                TextDisplay(
-                    markdown_content=(
-                        f"{game_emoji} **{text.get('profile.recent_title')}**\n"
-                        f"{text.get('profile.no_matches')}"
-                    ),
-                    size_style=TextSize.BODY,
+            style.add_body(
+                container,
+                text.get(
+                    "profile.no_filtered_matches" if game else "profile.no_matches"
+                ),
+            )
+            actions.add_button(
+                Button(
+                    source="catalog",
+                    label=text.get("errors.browse_games"),
+                    style=ButtonStyle.PRIMARY,
+                    emoji="game",
+                    route_prefix=P.CAT_NAV,
+                    payload={"page": 0},
                 )
             )
-
-        if replay_choices:
-            container.add_described_select(
-                DescribedSelect(
-                    description=text.get("profile.replay_select_desc"),
-                    select=Select(
-                        source="open",
-                        placeholder=text.get("profile.replay_select_placeholder"),
-                        choices=replay_choices,
-                        route_prefix=P.R_NAV,
-                    ),
+        if game:
+            actions.add_button(
+                Button(
+                    source="clear_filter",
+                    label=text.get("profile.clear_filter"),
+                    route_prefix=P.PROF_NAV,
+                    payload={"user": user.id, "game": None, "page": 0},
                 )
             )
-        elif matches:
-            container.add_text(
-                TextDisplay(
-                    markdown_content=text.get("profile.no_completed_replays"),
-                    size_style=TextSize.BODY,
-                )
-            )
-
-        nav = ActionRow()
-        nav.add_button(
-            Button(
-                source="prev",
-                label=text.get("common.prev"),
-                style=ButtonStyle.SECONDARY,
-                emoji="previous",
-                route_prefix=P.PROF_NAV,
-                payload={"game": game, "page": max(0, page - 1), "user": user.id},
-                disabled=page <= 0,
-            )
-        )
-        nav.add_button(
-            Button(
-                source="jump",
-                label=text.get("catalog.page", page=page + 1, pages=pages),
-                style=ButtonStyle.SECONDARY,
-                route_prefix=P.PROF_NAV,
-                payload={
-                    "game": game,
-                    "jump": True,
-                    "pages": pages,
-                    "page": page,
-                    "user": user.id,
-                },
-            )
-        )
-        nav.add_button(
-            Button(
-                source="next",
-                label=text.get("common.next"),
-                style=ButtonStyle.SECONDARY,
-                emoji="next",
-                route_prefix=P.PROF_NAV,
-                payload={"game": game, "page": page + 1, "user": user.id},
-                disabled=page + 1 >= pages,
-            )
-        )
-        container.add_action_row(nav)
+        if game or not matches:
+            container.add_action_row(actions)
+        view = LayoutView()
         view.add_container(container)
         return view
 
@@ -314,9 +253,7 @@ class ProfileService:
         total_matches = await self.matches.count_for_user(
             user.id, game, guild_id=guild_id
         )
-        pages = (
-            max(1, math.ceil(total_matches / self._page_size)) if total_matches else 1
-        )
+        pages = max(1, math.ceil(total_matches / self._page_size))
         page = max(0, min(page, pages - 1))
         match_list = await self.matches.list_for_user(
             user.id,
@@ -338,11 +275,11 @@ class ProfileService:
         compiled = self.compiler.compile(view, resource_id=user.id, prefix=P.PROF_NAV)
         await edit_pager_message(interaction, view=compiled)
 
-    async def navigate(self, interaction: discord.Interaction, route: Route) -> None:
+    async def _show_page(
+        self, interaction: discord.Interaction, route: Route, page: int
+    ) -> None:
         if not interaction.response.is_done():
             await interaction.response.defer()
-        page = int(route.payload.get("page", 0))
-        game = route.payload.get("game")
         user_id = route.payload.get("user")
         if user_id is not None:
             user = interaction.client.get_user(int(user_id))
@@ -350,39 +287,24 @@ class ProfileService:
                 user = await interaction.client.fetch_user(int(user_id))
         else:
             user = interaction.user
-        await self.show(interaction, user, game, page, edit=True)
+        await self.show(interaction, user, route.payload.get("game"), page, edit=True)
+
+    async def navigate(self, interaction: discord.Interaction, route: Route) -> None:
+        await self._show_page(interaction, route, int(route.payload.get("page", 0)))
 
     async def open_jump_modal(
         self, interaction: discord.Interaction, route: Route
     ) -> None:
-        pages = int(route.payload.get("pages", 1))
-        page = int(route.payload.get("page", 0))
-        game = route.payload.get("game")
-        user_id = route.payload.get("user")
-
         async def on_submit(
             modal_interaction: discord.Interaction, new_page: int
         ) -> None:
-            if not modal_interaction.response.is_done():
-                await modal_interaction.response.defer()
-            if user_id is not None:
-                user = modal_interaction.client.get_user(int(user_id))
-                if user is None:
-                    user = await modal_interaction.client.fetch_user(int(user_id))
-            else:
-                user = modal_interaction.user
-            await self.show(modal_interaction, user, game, new_page, edit=True)
+            await self._show_page(modal_interaction, route, new_page)
 
-        modal = PageJumpModal(
-            title=self.text.get("profile.jump_modal_title"),
-            label=self.text.get("common.jump_page_label"),
-            placeholder=self.text.get("common.jump_page_placeholder"),
-            current=page + 1,
-            total=pages,
-            on_submit_cb=on_submit,
-            error_message=self.text.get("common.invalid_page"),
-            compiler=self.compiler,
-            emoji=self.compiler.emoji,
-            text=self.text,
+        await open_page_jump(
+            interaction,
+            self.compiler,
+            self.text,
+            int(route.payload.get("page", 0)),
+            int(route.payload.get("pages", 1)),
+            on_submit,
         )
-        await interaction.response.send_modal(modal)

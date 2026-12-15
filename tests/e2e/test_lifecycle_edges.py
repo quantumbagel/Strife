@@ -1021,8 +1021,16 @@ async def test_forfeit_button_on_busy_error_ends_the_match(harness: BotHarness) 
     assert harness.shows(busy.text(), "errors.already_in_session")
     view = busy.view()
     assert any(b.source == "forfeit" and not b.disabled for b in buttons(view))
-    result = await harness.alice.click(view, source="forfeit")
+    prompt = await harness.alice.click(view, source="forfeit")
+    assert harness.shows(prompt.text(), "forfeit.title")
+    panel = prompt.view()
+    assert panel in harness.alice.ephemerals()
+    assert all(b.disabled for b in buttons(refresh_message(harness, view)))
+    live = await harness.match_row(thread_id=thread.id)
+    assert live is not None and live["status"] == "live"
+    result = await harness.alice.click(panel, source="confirm")
     assert harness.shows(result.text(), "match.forfeited")
+    assert panel not in harness.alice.ephemerals()
     finished = await harness.wait_status(row, "abandoned", "completed")
     assert is_finished_status(finished["status"])
     players = await harness.player_results(int(row["id"]))
@@ -1045,7 +1053,9 @@ async def test_forfeit_button_still_works_when_disable_edit_fails(
     harness.discord.fail_next(
         "PATCH", "/channels/{channel_id}/messages/{message_id}", status=500
     )
-    result = await harness.alice.click(view, source="forfeit")
+    prompt = await harness.alice.click(view, source="forfeit")
+    assert harness.shows(prompt.text(), "forfeit.title")
+    result = await harness.alice.click(prompt.view(), source="confirm")
     assert harness.shows(result.text(), "match.forfeited")
     finished = await harness.wait_status(row, "abandoned", "completed")
     assert is_finished_status(finished["status"])
@@ -1086,7 +1096,7 @@ async def test_disable_ended_game_survives_edit_failure(harness: BotHarness) -> 
     board = find_board(harness, thread.id, source_prefix="tile_", count=9)
     tile = tile_button(board, 0, 0)
     assert tile.custom_id
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     await harness.wait_status(row, "abandoned")

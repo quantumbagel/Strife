@@ -25,6 +25,29 @@ from strife.settings import Settings
 log = get_logger("commands.admin")
 
 
+def _count(n: int, noun: str, plural: str | None = None) -> str:
+    return f"{n} {noun if n == 1 else plural or noun + 's'}"
+
+
+def _summary(
+    items: list[str], limit: int, *, sep: str = "\n", max_items: int | None = None
+) -> str:
+    """Keep entries intact and count those that don't fit in the reply."""
+    if max_items is None or len(items) <= max_items:
+        text = sep.join(items)
+        if len(text) <= limit:
+            return text
+
+    remaining = limit - len(f"… {len(items)} more")
+    shown = []
+    for item in items:
+        if len(shown) == max_items or len(item) + len(sep) > remaining:
+            break
+        shown.append(item)
+        remaining -= len(item) + len(sep)
+    return sep.join([*shown, f"… {len(items) - len(shown)} more"])
+
+
 def _refresh_changelog(bot, key: str, *, drop: bool = False) -> None:
     changelogs = getattr(bot, "changelogs", None)
     if changelogs is None:
@@ -111,28 +134,17 @@ class AdminCommands(commands.Cog):
         added_loading = await self._add_reaction_with_fallback(message, "loading", "⏳")
 
         try:
-            await handler(args, message)
-            if added_loading:
-                try:
-                    await message.remove_reaction(added_loading, self.bot.user)
-                except Exception:  # noqa: BLE001, S110
-                    pass
-            await self._add_reaction_with_fallback(message, "success", "✅")
+            try:
+                succeeded = await handler(args, message)
+            finally:
+                if added_loading:
+                    with contextlib.suppress(Exception):
+                        await message.remove_reaction(added_loading, self.bot.user)
         except PluginError as exc:
-            if added_loading:
-                try:
-                    await message.remove_reaction(added_loading, self.bot.user)
-                except Exception:  # noqa: BLE001, S110
-                    pass
             await self._add_reaction_with_fallback(message, "error", "❌")
             await message.reply(str(exc)[:1900])
         except Exception as exc:
             log.exception("strife/%s %s failed", cmd, " ".join(args))
-            if added_loading:
-                try:
-                    await message.remove_reaction(added_loading, self.bot.user)
-                except Exception:  # noqa: BLE001, S110
-                    pass
             await self._add_reaction_with_fallback(message, "error", "❌")
             try:
                 await message.reply(
@@ -141,6 +153,9 @@ class AdminCommands(commands.Cog):
                 )
             except discord.HTTPException:
                 log.exception("Could not report strife/%s failure", cmd)
+        else:
+            if succeeded:
+                await self._add_reaction_with_fallback(message, "success", "✅")
 
     def _guild_target(
         self, args: list[str], message: discord.Message, usage: str
@@ -161,15 +176,15 @@ class AdminCommands(commands.Cog):
             raise PluginError(f"Invalid target `{target}`.\n{usage}") from None
         return discord.Object(id=guild_id), f"guild {guild_id}"
 
-    async def _sync(self, args: list[str], message: discord.Message) -> None:
+    async def _sync(self, args: list[str], message: discord.Message) -> bool:
         guild, label = self._guild_target(args, message, _SYNC_USAGE)
         if guild is None:
             synced = await _sync_global_tree(self.bot)
-            await message.reply(f"Globally synced {len(synced)} commands.")
-            return
+            await message.reply(f"Globally synced {_count(len(synced), 'command')}.")
+            return True
         self.bot.tree.copy_global_to(guild=guild)
         synced = await self.bot.tree.sync(guild=guild)
-        reply = f"Synced {len(synced)} commands to {label}."
+        reply = f"Synced {_count(len(synced), 'command')} to {label}."
         clear_cmd = (
             "strife/clear local" if args[0] == "local" else f"strife/clear {args[0]}"
         )
@@ -179,52 +194,66 @@ class AdminCommands(commands.Cog):
             global_count = None
         if global_count:
             reply += (
-                f"\nWarning: {global_count} command(s) are also synced globally, so they show "
-                f"twice in {label}. Run `{clear_cmd}` to drop the guild copy."
+                f"\nAlso synced globally: {global_count}. Commands may appear twice. "
+                f"Run `{clear_cmd}` to remove the guild copy."
             )
         elif global_count is None:
             reply += (
-                f"\nIf these are also synced globally they will show twice in {label}; "
-                f"`{clear_cmd}` drops the guild copy."
+                "\nCould not check for commands synced globally. "
+                f"If you see duplicates, run `{clear_cmd}` to remove the guild copy."
             )
         await message.reply(reply)
+        return True
 
-    async def _clear(self, args: list[str], message: discord.Message) -> None:
+    async def _clear(self, args: list[str], message: discord.Message) -> bool:
         guild, label = self._guild_target(args, message, _CLEAR_USAGE)
         if guild is None:
             self.bot.tree.clear_commands(guild=None)
             await self.bot.tree.sync()
             await message.reply(
-                "Cleared global commands. Restart the bot before `strife/sync` "
-                "to register them again."
+                "Cleared global commands. Guild copies are unchanged.\n"
+                "To restore global commands, restart the bot, then run `strife/sync`."
             )
-            return
+            return True
         self.bot.tree.clear_commands(guild=guild)
         await self.bot.tree.sync(guild=guild)
-        await message.reply(f"Cleared the guild-only command copy for {label}.")
+        await message.reply(
+            f"Cleared commands for {label} only. Global commands are unchanged."
+        )
+        return True
 
-    async def _treediff(self, args: list[str], message: discord.Message) -> None:
+    async def _treediff(self, args: list[str], message: discord.Message) -> bool:
         guild = message.guild
         remote = await self.bot.tree.fetch_commands(guild=guild)
-        local = {c.name: c for c in self.bot.tree.get_commands(guild=guild)}
-        lines = [
-            f"Remote: {len(remote)} commands",
-            f"Local top-level: {len(local)} commands",
-        ]
+        local_names = {c.name for c in self.bot.tree.get_commands(guild=guild)}
         remote_names = {c.name for c in remote}
-        local_names = set(local)
+        scope = "this guild" if guild is not None else "global"
+        reply = (
+            f"Command tree: {scope}\n"
+            f"Remote: {_count(len(remote), 'command')}\n"
+            f"Local top-level: {_count(len(local_names), 'command')}"
+        )
         added = local_names - remote_names
         removed = remote_names - local_names
-        if added:
-            lines.append("Local only: " + ", ".join(sorted(added)))
-        if removed:
-            lines.append("Remote only: " + ", ".join(sorted(removed)))
-        await message.reply("\n".join(lines)[:1900])
+        if not added and not removed:
+            reply += "\nTop-level command names match."
+        # Leave room for both sides, even when one has many more names.
+        limit = (1900 - len(reply)) // (2 if added and removed else 1)
+        for label, names in (("\nLocal only: ", added), ("\nRemote only: ", removed)):
+            if names:
+                reply += label + _summary(sorted(names), limit - len(label), sep=", ")
+        await message.reply(reply)
+        return True
 
-    async def _dbreset(self, args: list[str], message: discord.Message) -> None:
+    async def _dbreset(self, args: list[str], message: discord.Message) -> bool:
         if args != ["confirm"]:
-            await message.reply("Run `strife/dbreset confirm` to wipe the database.")
-            return
+            await message.reply(
+                "Reset the Strife database for all games across all servers?\n"
+                "This permanently deletes matches, replays, stats, and all user and server records.\n"
+                "Open rematch offers will close.\n"
+                "To confirm, run `strife/dbreset confirm`."
+            )
+            return False
         # Resume may still be reading and writing live rows right after boot.
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
         registry = getattr(self.bot, "game_registry", None)
@@ -267,47 +296,54 @@ class AdminCommands(commands.Cog):
             # A vote that raced the first drop puts its offer back when it fails.
             n_offers += await _drop_rematch_offers(self.bot)
             _clear_replay_caches(getattr(self.bot, "replay", None))
-        offers_note = f" Closed {n_offers} open rematch offer(s)." if n_offers else ""
+        offers_note = (
+            f"\nClosed {_count(n_offers, 'open rematch offer')}." if n_offers else ""
+        )
         await message.reply(
-            "Database reset and migrations re-applied. Replay cache cleared. "
-            "Match numbering continues, so old replay buttons stay dead."
+            "Database reset for all servers. Migrations reapplied and replay cache cleared.\n"
+            "Match numbering continues. Old replay buttons no longer work."
             f"{offers_note}"
         )
+        return True
 
-    async def _emoji(self, args: list[str], message: discord.Message) -> None:
+    async def _emoji(self, args: list[str], message: discord.Message) -> bool:
         resolver = self.bot.emoji  # type: ignore[attr-defined]
         manager = self.bot.plugin_manager  # type: ignore[attr-defined]
         assets = Path("assets/emoji")
         plugin_dirs = manager.emoji_sources() if manager is not None else []
         result = await resolver.reupload(self.bot, assets, plugin_dirs=plugin_dirs)
+        reply = f"Uploaded {result.uploaded} application emoji and updated emoji.yaml."
         try:
             await resolver.sync(self.bot)
         except discord.HTTPException:
             log.exception("Emoji sync after re-upload failed")
-        reply = (
-            f"Uploaded {result.uploaded} application emoji(s) and updated emoji.yaml."
-        )
+            reply += "\nEmoji sync failed. See the bot log for details."
+            synced = False
+        else:
+            synced = True
         if result.failed:
-            shown = "\n".join(f"- {name}: {why}" for name, why in result.failed[:15])
-            more = len(result.failed) - 15
-            reply += (
-                f"\n{len(result.failed)} failed (those keep their Unicode fallback):\n{shown}"
-                + (f"\n…and {more} more (see log)" if more > 0 else "")
-                + "\nRun `strife/emoji` again to retry."
-            )
-        await message.reply(reply[:1900])
+            reply += f"\n{len(result.failed)} failed (using Unicode fallbacks):\n"
+            retry = "\nSee the log for details. Run `strife/emoji` to retry."
+            failures = [f"- {name}: {why}" for name, why in result.failed]
+            reply += _summary(failures, 1900 - len(reply) - len(retry), max_items=15)
+            reply += retry
+        await message.reply(reply)
+        return synced and not result.failed
 
-    async def _plugins(self, args: list[str], message: discord.Message) -> None:
+    async def _plugins(self, args: list[str], message: discord.Message) -> bool:
         manager = self.bot.plugin_manager  # type: ignore[attr-defined]
         registry = getattr(self.bot, "game_registry", None)
         loaded = {meta.key for meta in registry.all()} if registry is not None else None
         games = self.bot.config.games  # type: ignore[attr-defined]
         hidden = {key for key in loaded or () if not games.for_game(key).enabled}
         lines = manager.status_lines(loaded=loaded, hidden=hidden)
-        body = "Plugins:\n" + ("\n".join(lines) if lines else "(none)")
-        await message.reply(body[:1900])
+        header = f"Plugins: {len(lines)}\n"
+        await message.reply(
+            header + _summary(lines, 1900 - len(header)) if lines else "Plugins: none."
+        )
+        return True
 
-    async def _install(self, args: list[str], message: discord.Message) -> None:
+    async def _install(self, args: list[str], message: discord.Message) -> bool:
         if not args or len(args) > 2:
             raise PluginError("Usage: strife/install <builtin-key | git-url> [ref]")
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
@@ -353,8 +389,9 @@ class AdminCommands(commands.Cog):
         if not enabled:
             extra += " Disabled in games.yaml — set enabled: true to list it in /play."
         await message.reply(f"Installed **{key}** v{manifest.version}.{extra}")
+        return True
 
-    async def _update(self, args: list[str], message: discord.Message) -> None:
+    async def _update(self, args: list[str], message: discord.Message) -> bool:
         if not args or len(args) > 2:
             raise PluginError("Usage: strife/update <key> [ref]")
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
@@ -365,6 +402,7 @@ class AdminCommands(commands.Cog):
         async with _closing_games(self.bot, [key]):
             await _require_no_live(self.bot, key, action="update")
             await self._apply_update(key, ref, message)
+        return True
 
     async def _apply_update(
         self, key: str, ref: str | None, message: discord.Message
@@ -420,17 +458,18 @@ class AdminCommands(commands.Cog):
             f"{_describe_ref(key, update)} Match history was kept.{extra}"
         )
 
-    async def _uninstall(self, args: list[str], message: discord.Message) -> None:
+    async def _uninstall(self, args: list[str], message: discord.Message) -> bool:
         if not args:
             raise PluginError("Usage: strife/uninstall <key> confirm")
         key = args[0]
         if args[1:] != ["confirm"]:
             await message.reply(
-                f"This deletes all matches, replays, and stats for `{key}`, "
-                f"abandons live games, and removes the plugin.\n"
-                f"Run `strife/uninstall {key} confirm` to proceed."
+                f"Uninstall `{key}` across all servers?\n"
+                "This stops its live games, closes its lobbies, and removes the plugin.\n"
+                f"It permanently deletes all matches, replays, and stats for `{key}`.\n"
+                f"To confirm, run `strife/uninstall {key} confirm`."
             )
-            return
+            return False
 
         await self.bot.wait_until_live_resumed()  # type: ignore[attr-defined]
 
@@ -483,21 +522,25 @@ class AdminCommands(commands.Cog):
                 # Even a partial delete must not leave deleted matches replayable.
                 _clear_replay_caches(getattr(self.bot, "replay", None), key)
 
+            deleted = (
+                f"Deleted {_count(n_matches, 'match', 'matches')} "
+                f"and {_count(n_stats, 'stat row')}."
+            )
             if result is None:
                 if n_matches == 0 and n_stats == 0:
                     raise PluginError(f"Unknown plugin '{key}'")
                 await message.reply(
-                    f"Wiped leftover history for `{key}`: "
-                    f"{n_matches} match(es) and {n_stats} stat row(s)."
+                    f"Wiped leftover history for `{key}` across all servers.\n{deleted}"
                 )
-                return
+                return True
 
             await message.reply(
-                f"Uninstalled **{key}** ({result.origin}). "
-                f"Stopped {n_sessions} live match(es) and {n_lobbies} lobby(ies). "
-                f"Deleted {n_matches} match(es) and {n_stats} stat row(s)."
-                f"{await _sync_tree_after_plugin_change(self.bot)}"
+                f"Uninstalled **{key}** ({result.origin}) across all servers.\n"
+                f"Stopped {_count(n_sessions, 'live match', 'live matches')} "
+                f"and {_count(n_lobbies, 'lobby', 'lobbies')}.\n"
+                f"{deleted}{await _sync_tree_after_plugin_change(self.bot)}"
             )
+            return True
         finally:
             # Pairs with the begin_closing_game in _stop_live, which only runs if present.
             end = getattr(lobby_svc, "end_closing_game", None)
@@ -620,7 +663,7 @@ async def _sync_tree_after_plugin_change(bot) -> str:
     except Exception:
         log.exception("Command tree sync after plugin change failed")
         return " Run `strife/sync` so slash commands go live."
-    return f" Synced {len(synced)} command(s)."
+    return f" Synced {_count(len(synced), 'command')}."
 
 
 _STOP_LIVE_WAIT_SECONDS = 15.0

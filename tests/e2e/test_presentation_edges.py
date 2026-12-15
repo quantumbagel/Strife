@@ -1118,7 +1118,7 @@ async def test_live_replay_include_live_and_profile_pagination_end(
     by_hash = await _open_replay(harness.alice, f"#{live['code'].lower()}")
     _assert_shows(harness, by_hash.text(), "common.replay_still_live")
 
-    await harness.alice.slash("strife", subcommand="forfeit", channel=live_thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=live_thread.id)
 
     async def _live_done() -> bool:
         current = await harness.match_row(match_id=live["id"])

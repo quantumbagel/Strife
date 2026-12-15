@@ -18,6 +18,7 @@ from strife.presentation.components import (
     LayoutView,
     Select,
     SelectChoice,
+    walk_interactive,
 )
 from strife.presentation.game_ui import message_lead, query_panel
 from strife.presentation.roster import member_line
@@ -132,7 +133,7 @@ class Coup(Game):
     def _turn_wait_description(self, *, forced_coup: bool) -> str:
         if forced_coup:
             return "Must Coup — choose a target"
-        return "Select action & target, then Submit"
+        return "Choose an action, then submit"
 
     def _challenge_wait_description(
         self, actor: int, challenge_card: str, action_type: str
@@ -156,14 +157,40 @@ class Coup(Game):
             f"{claim.title()} block or pass"
         )
 
-    def _reaction_hint(self) -> str:
-        if self.state_phase == "block_challenge_window":
-            return "Anyone except the blocker can Challenge or Pass."
+    def _decision(self, ctx: GameContext) -> str:
+        actor = self.current_actor if self.current_actor is not None else self.current
+        name = self.players[actor].mention_for(ctx.emoji)
+        if self.state_phase == "lose_influence" and self.current_loser is not None:
+            loser = self.players[self.current_loser].mention_for(ctx.emoji)
+            return f"{loser} to reveal a card"
+        if self.state_phase == "exchange":
+            return f"{name} to exchange cards"
+        if self.state_phase == "turn":
+            if self.coins[actor] >= 10:
+                return f"{name} to act · Coup required"
+            return f"{name} to act"
+
         if self.state_phase == "block_window":
-            if self.current_action in ("assassinate", "steal"):
-                return "The target can Block or Pass."
-            return "Anyone except the actor can Block or Pass."
-        return "Anyone except the actor can Challenge or Pass."
+            decision = "block or pass"
+            if (
+                self.current_action in ("assassinate", "steal")
+                and self.current_target is not None
+            ):
+                target = self.players[self.current_target].mention_for(ctx.emoji)
+                return f"{target} to {decision}"
+        elif (
+            self.state_phase == "block_challenge_window"
+            and self.current_blocker is not None
+        ):
+            actor = self.current_blocker
+            decision = "challenge the block or pass"
+        else:
+            decision = "challenge or pass"
+        opponents = self.alive - {actor}
+        if len(opponents) == 1:
+            responder = self.players[next(iter(opponents))].mention_for(ctx.emoji)
+            return f"{responder} to {decision}"
+        return f"All but {self.players[actor].mention_for(ctx.emoji)}: {decision}"
 
     def _pick_challenge(self, moves: dict[int, Move]) -> tuple[int | None, Move | None]:
         # Lowest seat wins a tie, whether or not that seat is a bot.
@@ -244,21 +271,13 @@ class Coup(Game):
                     "replacement": replacement,
                 },
             )
-            await self._lose_influence(
-                ctx,
-                challenger_seat,
-                f"{self.players[challenger_seat].mention} failed challenge and must lose influence.",
-            )
+            await self._lose_influence(ctx, challenger_seat)
             return False
 
         self.history.append(
             f"{ctx.emoji.get('error', base=True)} {self.players[actor].mention} lied about **{challenge_card.title()}**."
         )
-        await self._lose_influence(
-            ctx,
-            actor,
-            f"{self.players[actor].mention} failed challenge and must lose influence.",
-        )
+        await self._lose_influence(ctx, actor)
         return True
 
     async def _resolve_block_challenge(
@@ -301,21 +320,13 @@ class Coup(Game):
                     "replacement": replacement,
                 },
             )
-            await self._lose_influence(
-                ctx,
-                challenger_seat,
-                f"{self.players[challenger_seat].mention} failed block challenge and must lose influence.",
-            )
+            await self._lose_influence(ctx, challenger_seat)
             return True, True
 
         self.history.append(
             f"{ctx.emoji.get('error', base=True)} {self.players[blocker_seat].mention} lied about **{claim.title()}**."
         )
-        await self._lose_influence(
-            ctx,
-            blocker_seat,
-            f"{self.players[blocker_seat].mention} failed block challenge.",
-        )
+        await self._lose_influence(ctx, blocker_seat)
         return False, False
 
     def _timeout_coup_target(self, actor: int) -> int | None:
@@ -339,10 +350,7 @@ class Coup(Game):
         if not opponents:
             return False
         react_moves = await ctx.request_inputs(
-            self._public_board_view(
-                ctx,
-                status=f"Challenge {self.players[actor].display_name}'s {challenge_card.title()} claim?",
-            ),
+            self._public_board_view(ctx),
             actors=opponents,
             sources={"challenge", "pass"},
             description=self._challenge_wait_description(
@@ -374,13 +382,8 @@ class Coup(Game):
             return False
         self.state_phase = "block_window"
         block_sources = self._valid_block_sources(action_type) | {"pass"}
-        if len(blockers) == 1:
-            blocker_name = self.players[next(iter(blockers))].display_name
-            status = f"Waiting for {blocker_name} to block..."
-        else:
-            status = "Waiting for blocks..."
         block_moves = await ctx.request_inputs(
-            self._public_board_view(ctx, status=status),
+            self._public_board_view(ctx),
             actors=blockers,
             sources=block_sources,
             description=self._block_wait_description(action_type),
@@ -416,10 +419,7 @@ class Coup(Game):
         if not block_challengers:
             return True
         challenge_moves = await ctx.request_inputs(
-            self._public_board_view(
-                ctx,
-                status=f"{self.players[blocker_seat].display_name} blocks with {claim.title()}. Challenge?",
-            ),
+            self._public_board_view(ctx),
             actors=block_challengers,
             sources={"challenge", "pass"},
             description=self._block_challenge_wait_description(blocker_seat, claim),
@@ -719,11 +719,7 @@ class Coup(Game):
                     self.history.append(
                         f"{ctx.emoji.get('explosion', base=True)} {self.players[actor].mention} staged a coup on {self.players[target].mention}."
                     )
-                    await self._lose_influence(
-                        ctx,
-                        target,
-                        f"{self.players[target].mention} must lose influence.",
-                    )
+                    await self._lose_influence(ctx, target)
                 elif (
                     action_type == "assassinate"
                     and target is not None
@@ -732,11 +728,7 @@ class Coup(Game):
                     self.history.append(
                         f"{self._role_emoji(ctx, 'assassin')} {self.players[actor].mention} assassinated {self.players[target].mention}."
                     )
-                    await self._lose_influence(
-                        ctx,
-                        target,
-                        f"{self.players[target].mention} must lose influence.",
-                    )
+                    await self._lose_influence(ctx, target)
                 elif action_type == "steal" and target is not None:
                     if target in self.alive:
                         stolen = min(2, self.coins[target])
@@ -757,10 +749,7 @@ class Coup(Game):
                     prior_count = len(self.hands[actor])
                     self.exchange_options[actor] = list(self.hands[actor] + drawn)
 
-                    public_view = self._public_board_view(
-                        ctx,
-                        status=f"Waiting for {self.players[actor].display_name} to exchange cards...",
-                    )
+                    public_view = self._public_board_view(ctx)
                     keep_move = await ctx.request_input(
                         public_view,
                         actor=actor,
@@ -873,9 +862,7 @@ class Coup(Game):
             },
         )
 
-    async def _lose_influence(
-        self, ctx: GameContext, seat: int, status_message: str
-    ) -> None:
+    async def _lose_influence(self, ctx: GameContext, seat: int) -> None:
         if seat not in self.alive and not self.hands.get(seat):
             return
         if seat in self.alive and len(self.alive) <= 1:
@@ -908,7 +895,7 @@ class Coup(Game):
             return
 
         # Choose a card to reveal
-        public_view = self._public_board_view(ctx, status=status_message)
+        public_view = self._public_board_view(ctx)
         move = await ctx.request_input(
             public_view,
             actor=seat,
@@ -976,12 +963,13 @@ class Coup(Game):
 
         view = LayoutView()
         container = Container()
-        message_lead(container, "Choose a card to reveal and discard", emoji=ctx.emoji)
+        message_lead(container, "Lose influence", emoji=ctx.emoji)
+        add_body(container, "Choose one card to reveal publicly and lose.")
         row = ActionRow()
         row.add_select(
             Select(
                 source="lose_influence_select",
-                placeholder="Choose a card to lose",
+                placeholder="Reveal a card",
                 choices=choices,
             )
         )
@@ -994,6 +982,9 @@ class Coup(Game):
         choices = [
             SelectChoice(
                 label=f"{role.title()} #{idx + 1}",
+                description="In your hand"
+                if idx < keep_count
+                else "Drawn from the deck",
                 value=str(idx),
                 emoji=role,
             )
@@ -1002,16 +993,14 @@ class Coup(Game):
 
         view = LayoutView()
         container = Container()
-        message_lead(
-            container,
-            f"Select {keep_count} card(s) to keep",
-            emoji=ctx.emoji,
-        )
+        count = "1 card" if keep_count == 1 else f"{keep_count} cards"
+        message_lead(container, f"Keep {count}", emoji=ctx.emoji)
+        add_meta(container, "The other cards return to the court deck.")
         row = ActionRow()
         row.add_select(
             Select(
                 source="keep",
-                placeholder="Select cards to keep",
+                placeholder=f"Choose {count} to keep",
                 choices=choices,
                 min_values=keep_count,
                 max_values=keep_count,
@@ -1022,30 +1011,28 @@ class Coup(Game):
         submit_row = ActionRow()
         submit_row.add_button(
             Button(
-                source="exchange_select", label="Keep Cards", style=ButtonStyle.PRIMARY
+                source="exchange_select",
+                label="Keep Card" if keep_count == 1 else "Keep Cards",
+                style=ButtonStyle.PRIMARY,
             )
         )
         container.add_action_row(submit_row)
         view.add_container(container)
         return view
 
-    def _build_base_board(
-        self, ctx: GameContext, status: str | None = None, is_replay: bool = False
-    ) -> tuple[LayoutView, Container]:
-        view = LayoutView()
-        container = Container()
-
-        current_status = status or f"{self.players[self.current].mention} to act"
-        if self._notice and not is_replay:
-            current_status = self._notice
-            self._notice = None
-        message_lead(container, current_status, emoji=ctx.emoji)
-
+    def _add_action(self, container: Container, ctx: GameContext) -> None:
+        if self.state_phase == "lose_influence":
+            # The proof, bluff or attack that caused the loss is already public.
+            if self.history and len(self.history[-1]) <= 400:
+                add_body(container, self.history[-1])
+            return
+        if self.state_phase in ("turn", "exchange"):
+            return
         action_desc = ""
         if self.current_action is not None and self.current_actor is not None:
-            actor_name = self.players[self.current_actor].mention
+            actor_name = self.players[self.current_actor].mention_for(ctx.emoji)
             target_name = (
-                self.players[self.current_target].mention
+                self.players[self.current_target].mention_for(ctx.emoji)
                 if self.current_target is not None
                 else ""
             )
@@ -1067,19 +1054,28 @@ class Coup(Game):
 
         block_desc = ""
         if self.current_blocker is not None and self.current_block_claim is not None:
-            blocker_name = self.players[self.current_blocker].mention
+            blocker_name = self.players[self.current_blocker].mention_for(ctx.emoji)
             block_desc = f"{self._role_emoji(ctx, self.current_block_claim)} {blocker_name} claims **{self.current_block_claim.title()}** to block"
 
+        if block_desc:
+            add_body(container, block_desc)
         if action_desc:
-            action_body = action_desc
-            if block_desc:
-                action_body = f"{action_body}\n{block_desc}"
-            add_section(container, "Current Action", action_body)
-            add_divider(container)
+            add_body(container, action_desc)
 
+    def _add_table(
+        self,
+        container: Container,
+        ctx: GameContext,
+        *,
+        reveal: bool,
+        finished: bool = False,
+    ) -> None:
+        add_divider(container)
         roster_lines = []
         for p in self.players:
-            is_active = p.seat == self.current and self.state_phase == "turn"
+            is_active = (
+                not finished and p.seat == self.current and self.state_phase == "turn"
+            )
             marker = (
                 ctx.emoji.get("pointing", base=True)
                 if is_active
@@ -1094,41 +1090,59 @@ class Coup(Game):
             )
             hand_str = (
                 self._format_hand_replay(ctx, p.seat)
-                if is_replay
+                if reveal
                 else self._format_hand(ctx, p.seat)
             )
-            coins_str = (
-                f"{self.coins[p.seat]} coins" if p.seat in self.alive else "Exiled"
+            coins = (
+                self._coin_text(self.coins[p.seat])
+                if p.seat in self.alive
+                else "Exiled"
             )
-            roster_lines.append(f"-# {marker} {name} · {hand_str} · **{coins_str}**")
+            roster_lines.append(f"{marker} {name} · {coins} · {hand_str}")
         add_section(container, "Players", "\n".join(roster_lines))
 
-        treasury_coins = self._coins_in_treasury()
-        add_meta(
-            container,
-            f"**Treasury:** {treasury_coins} coins · **Court deck:** {len(self.deck)} cards",
-        )
-        add_divider(container)
+        if not finished:
+            add_meta(
+                container,
+                f"Treasury: {self._coin_text(self._coins_in_treasury())} · Court deck: {len(self.deck)} cards",
+            )
 
-        block = history_block(self.history, ctx.emoji)
-        if block:
-            add_body(container, block)
-            add_divider(container)
+        # Keep complete entries (including Discord mentions and emoji) within the
+        # message budget. The cause of a pending loss is already above the controls.
+        end = len(self.history)
+        if end and not finished and self.state_phase == "lose_influence":
+            end -= 1
+        limit = 5 if finished else 3
+        recent = self.history[max(0, end - limit) : end]
+        while recent:
+            block = history_block(recent, ctx.emoji, limit=limit)
+            if block and len(block) <= 1200:
+                add_divider(container)
+                add_body(container, block)
+                break
+            recent.pop(0)
 
-        return view, container
-
-    def _public_board_view_replay(
-        self, ctx: GameContext, status: str | None = None
-    ) -> LayoutView:
-        view, container = self._build_base_board(ctx, status=status, is_replay=True)
-        view.add_container(container)
-        return view
+    @staticmethod
+    def _coin_text(count: int) -> str:
+        return "1 coin" if count == 1 else f"{count} coins"
 
     def _public_board_view(
-        self, ctx: GameContext, status: str | None = None
+        self, ctx: GameContext, *, replay: bool = False
     ) -> LayoutView:
-        view, container = self._build_base_board(ctx, status=status, is_replay=False)
+        container = Container()
+        message_lead(container, self._decision(ctx), emoji=ctx.emoji)
+        if self._notice and not replay:
+            add_body(container, f"{ctx.emoji.get('error', base=True)} {self._notice}")
+            self._notice = None
+        self._add_action(container, ctx)
+        if not replay:
+            self._add_controls(container)
+        self._add_table(container, ctx, reveal=replay)
+        return LayoutView().add_container(container)
+
+    def _add_controls(self, container: Container) -> None:
         actor = self.current
+        row = ActionRow()
 
         if self.state_phase == "turn":
             forced_coup = self.coins[actor] >= 10
@@ -1138,9 +1152,9 @@ class Coup(Game):
             if forced_coup:
                 action_choices.append(
                     SelectChoice(
-                        label="Coup (Forced) -7 coins",
+                        label="Coup (−7 coins)",
                         value="coup",
-                        description="Must launch a Coup when starting with 10+ coins",
+                        description="Required at 10 coins or more. Choose a target.",
                         emoji="explosion",
                         default=True,
                     )
@@ -1150,7 +1164,7 @@ class Coup(Game):
                     SelectChoice(
                         label="Income (+1 coin)",
                         value="income",
-                        description="Take 1 coin from the Treasury",
+                        description="Cannot be blocked or challenged",
                         emoji="success",
                     )
                 )
@@ -1158,33 +1172,33 @@ class Coup(Game):
                     SelectChoice(
                         label="Foreign Aid (+2 coins)",
                         value="foreign_aid",
-                        description="Take 2 coins (Can be blocked by Duke)",
+                        description="Duke can block",
                         emoji="public",
                     )
                 )
                 action_choices.append(
                     SelectChoice(
-                        label="Tax (Duke) (+3 coins)",
+                        label="Tax (+3 coins)",
                         value="tax",
-                        description="Take 3 coins claiming Duke",
+                        description="Claim Duke",
                         emoji="duke",
                     )
                 )
                 if self.coins[actor] >= 7:
                     action_choices.append(
                         SelectChoice(
-                            label="Coup (-7 coins)",
+                            label="Coup (−7 coins)",
                             value="coup",
-                            description="Force another player to lose influence",
+                            description="Target loses influence. Cannot be blocked.",
                             emoji="explosion",
                         )
                     )
                 if self.coins[actor] >= 3:
                     action_choices.append(
                         SelectChoice(
-                            label="Assassinate (-3 coins)",
+                            label="Assassinate (−3 coins)",
                             value="assassinate",
-                            description="Assassinate another player (Can be blocked by Contessa)",
+                            description="Claim Assassin. Contessa can block.",
                             emoji="assassin",
                         )
                     )
@@ -1192,7 +1206,7 @@ class Coup(Game):
                     SelectChoice(
                         label="Steal (Captain)",
                         value="steal",
-                        description="Steal 2 coins from another player (Can be blocked by Captain/Ambassador)",
+                        description="Take up to 2 coins. Captain or Ambassador can block.",
                         emoji="captain",
                     )
                 )
@@ -1209,7 +1223,7 @@ class Coup(Game):
             row_actions.add_select(
                 Select(
                     source="action",
-                    placeholder="Select action to perform",
+                    placeholder="Choose an action",
                     choices=action_choices,
                     form=True,
                 )
@@ -1221,52 +1235,56 @@ class Coup(Game):
             ]
             target_choices = [
                 SelectChoice(
-                    label=f"{p.display_name} · {self.coins[p.seat]} coins · {len(self.hands.get(p.seat, []))} influence",
+                    label=p.display_name,
+                    description=f"{self._coin_text(self.coins[p.seat])} · {len(self.hands[p.seat])} influence",
                     value=str(p.seat),
                     default=(len(others) == 1),
                 )
                 for p in others
             ]
             if target_choices:
+                targeted = [
+                    choice.value.title()
+                    for choice in action_choices
+                    if choice.value in ("steal", "assassinate", "coup")
+                ]
+                target_hint = "Choose a target"
+                if not forced_coup:
+                    target_hint = "Target for " + ", ".join(reversed(targeted))
                 row_targets = ActionRow()
                 row_targets.add_select(
                     Select(
                         source="target",
-                        placeholder="Select target player",
+                        placeholder=target_hint,
                         choices=target_choices,
                         form=True,
                     )
                 )
                 container.add_action_row(row_targets)
 
-            row_submit = ActionRow()
-            row_submit.add_button(
+            row.add_button(
                 Button(
                     source="submit_action",
-                    label="Submit Move",
+                    label="Submit Action",
                     style=ButtonStyle.PRIMARY,
                 )
             )
-            container.add_action_row(row_submit)
 
         elif self.state_phase in ("challenge_window", "block_challenge_window"):
-            add_body(container, f"-# {self._reaction_hint()}")
-            row = ActionRow()
             row.add_button(
                 Button(
                     source="challenge",
-                    label="Challenge Claim",
+                    label="Challenge Block"
+                    if self.state_phase == "block_challenge_window"
+                    else "Challenge Claim",
                     style=ButtonStyle.DANGER,
                 )
             )
             row.add_button(
                 Button(source="pass", label="Pass", style=ButtonStyle.SECONDARY)
             )
-            container.add_action_row(row)
 
         elif self.state_phase == "block_window":
-            add_body(container, f"-# {self._reaction_hint()}")
-            row = ActionRow()
             if self.current_action == "steal":
                 row.add_button(
                     Button(
@@ -1302,35 +1320,31 @@ class Coup(Game):
             row.add_button(
                 Button(source="pass", label="Pass", style=ButtonStyle.SECONDARY)
             )
-            container.add_action_row(row)
 
         elif self.state_phase == "lose_influence":
-            row = ActionRow()
             row.add_button(
                 Button(
                     source="lose_influence_open",
-                    label=f"Choose card to reveal ({self.players[self.current_loser].display_name})",
-                    style=ButtonStyle.DANGER,
-                    query=True,
-                )
-            )
-            container.add_action_row(row)
-
-        elif self.state_phase == "exchange":
-            row = ActionRow()
-            row.add_button(
-                Button(
-                    source="exchange_open",
-                    label=f"Select cards to keep ({self.players[self.current_actor].display_name})",
+                    label="Choose Card to Reveal",
                     style=ButtonStyle.PRIMARY,
                     query=True,
                 )
             )
-            container.add_action_row(row)
 
-        # Ephemeral Card Peek Button
-        row_peek = ActionRow()
-        row_peek.add_button(
+        elif self.state_phase == "exchange":
+            row.add_button(
+                Button(
+                    source="exchange_open",
+                    label="Exchange Cards",
+                    style=ButtonStyle.PRIMARY,
+                    query=True,
+                )
+            )
+
+        if len(row.items) >= 3:
+            container.add_action_row(row)
+            row = ActionRow()
+        row.add_button(
             Button(
                 source="peek",
                 label="Peek Cards",
@@ -1339,44 +1353,38 @@ class Coup(Game):
                 query=True,
             )
         )
-        container.add_action_row(row_peek)
-
-        view.add_container(container)
-        return view
+        container.add_action_row(row)
 
     async def final_view(
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
-        summary = outcome.summary or {}
-        winner_seat = summary.get("winner")
-        view = LayoutView()
-        container = Container()
-        if winner_seat is None:
-            message_lead(
-                container,
-                "Match ended by forfeit.",
-                emoji=ctx.emoji,
-                prefix_emoji="error",
-            )
-        else:
-            winner_name = self.players[winner_seat].mention
-            message_lead(
-                container,
-                f"{winner_name} wins the match!",
-                emoji=ctx.emoji,
-                prefix_emoji="success",
-            )
+        winner = (outcome.summary or {}).get("winner")
+        return self._finished_view(ctx, winner, reveal=ctx.is_replay)
 
-        block = history_block(self.history, ctx.emoji, limit=10)
-        if block:
-            add_body(container, block)
-        view.add_container(container)
-        return view
+    def _finished_view(
+        self, ctx: GameContext, winner: int | None, *, reveal: bool
+    ) -> LayoutView:
+        container = Container()
+        lead = "No winner"
+        if winner is not None:
+            lead = f"{self.players[winner].mention_for(ctx.emoji)} wins the match!"
+        message_lead(
+            container,
+            lead,
+            emoji=ctx.emoji,
+            prefix_emoji="success" if winner is not None else "error",
+        )
+        self._add_table(container, ctx, reveal=reveal, finished=True)
+        return LayoutView().add_container(container)
 
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
-        return self._public_board_view_replay(ctx)
+        if live_view is not None and not walk_interactive(live_view):
+            return live_view
+        if len(self.alive) <= 1:
+            return self._finished_view(ctx, next(iter(self.alive), None), reveal=True)
+        return self._public_board_view(ctx, replay=True)
 
     def replay_label(self) -> str | None:
         if self.state_phase != "turn":
@@ -1444,7 +1452,7 @@ class Coup(Game):
                     ctx,
                     title="Your cards",
                     prefix_emoji="peek",
-                    body=f"{self._format_hand(ctx, seat, private=True)}\n-# {self.coins.get(seat, 0)} coins",
+                    body=f"{self._format_hand(ctx, seat, private=True)}\n-# {self._coin_text(self.coins.get(seat, 0))}",
                 )
             await ctx.respond_query(view)
             return True

@@ -1,4 +1,18 @@
 [[release]]
+version = "1.2.0"
+date = "2026-12-14"
+summary = "Numbered columns line up with the grid, even when the buttons span two rows."
+added = [
+    "Each turn shows the move number and the column where the last disc landed",
+]
+changed = [
+    "Bots search for moves faster",
+]
+fixed = [
+    "The four winning markers now replace discs rather than widening the winning rows. The heading shows the winning color",
+]
+
+[[release]]
 version = "1.1.2"
 date = "2026-10-17"
 summary = "Bots stop flashing phantom discs; winning discs stand out."

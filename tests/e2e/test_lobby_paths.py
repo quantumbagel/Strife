@@ -912,7 +912,7 @@ async def test_valid_yaml_overrides_apply_typed_values(boot) -> None:
         }
     )
     ttt = await create_lobby(harness, harness.alice)
-    assert "First Move: Creator" in text(ttt)
+    assert "First Move: Host" in text(ttt)
     await harness.alice.slash(
         "strife", subcommand="lobby end", channel=harness.games_channel_id
     )

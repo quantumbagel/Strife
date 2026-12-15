@@ -1,5 +1,28 @@
-# Bot history. Shown in /strife about → Changes.
+# Bot history. Shown in /strife about → What's New.
 # Newest first. Game API versions go in platform.toml.
+
+[[release]]
+version = "1.6.0"
+date = "2026-12-14"
+summary = "Clearer turns in all seven games, simpler lobbies and easier ways to find a replay."
+added = [
+    "Confirm before forfeiting a match. The End Lobby and Reset Access buttons also ask first; their slash commands still act immediately",
+    "Profiles now offer Browse Games before your first match and Clear Filter when viewing one game",
+    "A local preview tool for developers runs scripted matches and shows command screens in a test channel without starting a second bot",
+]
+changed = [
+    "Browse Games shows player counts, play time and bot support. Create Lobby makes it clear that the lobby will be public",
+    "Hosts manage joining, bots and rules from tabs. Other players see a short settings summary without moderation lists",
+    "About now includes What's New. Jump between release pages or go back to the game list without losing your place",
+    "Results show the six-character replay code and when rematch voting closes. Recent matches show game names and individual outcomes",
+    "Slow saves and bot searches no longer hold up the turn scheduler for other matches. Chess replays render images on demand",
+]
+fixed = [
+    "Large approval and block lists are paged, so hosts can reach everyone. Full lobbies no longer point to a missing join button",
+    "Losses and draws no longer get a win icon on profiles. A forfeit no longer claims the match has already been saved",
+    "Forfeits wait for a resumed match to rebuild. Leaving or rejoining a lobby no longer carries over an old ready state",
+    "Plugin updates check for stored live matches and clear stale replay caches. Database migrations use transaction-scoped locks",
+]
 
 [[release]]
 version = "1.5.0"

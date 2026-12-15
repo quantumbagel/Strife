@@ -69,7 +69,7 @@ META = GameMetadata(
         RoleSpec(
             "mafia",
             "Mafia",
-            "Each night, pick a victim. Most mafia picks wins; ties are random.",
+            "Each night, pick a victim. The most votes decide the target. Ties are random.",
         ),
         RoleSpec(
             "doctor", "Doctor", "Each night, protect one player from elimination."

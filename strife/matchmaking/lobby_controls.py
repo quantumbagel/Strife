@@ -5,7 +5,12 @@ import discord
 from strife.commands.autocomplete import user_name_pairs
 from strife.engine.metadata import OptionType
 from strife.matchmaking.lobby import Lobby, LobbyGone
-from strife.matchmaking.settings_view import build_settings_view, normalize_settings_tab
+from strife.matchmaking.settings_view import (
+    access_pages,
+    build_lobby_confirmation,
+    build_settings_view,
+    normalize_settings_tab,
+)
 from strife.presentation.compiler import LayoutError
 from strife.presentation.modals import IntRangeModal
 from strife.presentation.settings import int_setting_bounds
@@ -14,6 +19,26 @@ from strife.routing.custom_id import Route
 
 
 class LobbyControlsMixin:
+    @staticmethod
+    def _panel_offers(
+        interaction: discord.Interaction, *, check_choice: bool = False
+    ) -> bool:
+        data = interaction.data or {}
+        custom_id = data.get("custom_id")
+        if not custom_id or interaction.message is None:
+            return False
+        panel = discord.ui.LayoutView.from_message(interaction.message)
+        for item in panel.walk_children():
+            if getattr(item, "custom_id", None) != custom_id:
+                continue
+            if check_choice and data.get("values"):
+                # The signed ID binds the page, not the user-supplied selection.
+                return isinstance(item, discord.ui.Select) and any(
+                    data["values"] == [option.value] for option in item.options
+                )
+            return True
+        return False
+
     async def _send_settings(
         self,
         lobby: Lobby,
@@ -28,19 +53,12 @@ class LobbyControlsMixin:
             tab = "general"
         readonly = interaction.user.id != lobby.creator_id
         access_names: dict[int, str] | None = None
-        if tab == "access":
-            seated_ids = {
-                member.user_id
-                for member in lobby.members
-                if member.user_id is not None
-            }
-            wanted: list[int] = []
-            seen: set[int] = set()
-            for uid in (*lobby.blacklist, *lobby.approved):
-                if uid in seated_ids or uid in seen:
-                    continue
-                seen.add(uid)
-                wanted.append(uid)
+        pages = None
+        if tab == "access" and not readonly:
+            pages = access_pages(
+                lobby, interaction.extras.get("lobby_access_pages", {})
+            )
+            wanted = [uid for page in pages for uid in page.ids]
             if wanted:
                 pairs = await user_name_pairs(
                     interaction, wanted, self.text, guild_id=lobby.guild_id
@@ -57,6 +75,7 @@ class LobbyControlsMixin:
                 readonly=readonly,
                 owner_ids=self.owner_ids(),
                 access_names=access_names,
+                pages=pages,
             )
             compiled = self.compiler.compile(
                 view, resource_id=lobby.thread_id, prefix=P.LOBBY_SETTINGS
@@ -108,17 +127,52 @@ class LobbyControlsMixin:
             return
         values = interaction.data.get("values") if interaction.data else []
         if values:
+            if values not in (["public"], ["private"]):
+                await self._error(interaction, "common.error", lobby=lobby)
+                return
             lobby.private = values[0] == "private"
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
         await self._send_settings(lobby, interaction, tab="general", edit=True)
         await self._refresh(lobby, interaction)
 
+    async def _confirmed_host_action(
+        self, lobby: Lobby, route: Route, interaction: discord.Interaction
+    ) -> bool:
+        # Both clicks go through handle's channel, live lobby, frozen state and
+        # host checks under the lobby lock. Bind the second to this host/panel too.
+        end = route.prefix == P.LOBBY_END
+        action = "end" if end else "reset_priv"
+        if not self._panel_offers(interaction):
+            await self._error(interaction, "common.error", lobby=lobby)
+            return False
+        if route.source == action:
+            view = build_lobby_confirmation(
+                lobby,
+                self._meta(lobby.game_key),
+                self.emoji,
+                self.text,
+                end=end,
+                message_id=interaction.message.id,
+            )
+            compiled = self.compiler.compile(
+                view, resource_id=lobby.thread_id, prefix=route.prefix
+            )
+            await interaction.edit_original_response(view=compiled)
+            return False
+        if (
+            route.source != f"confirm_{action}"
+            or route.payload.get("actor") != interaction.user.id
+            or route.payload.get("message") != interaction.message.id
+        ):
+            await self._error(interaction, "common.error", lobby=lobby)
+            return False
+        return True
+
     async def _reset_privacy(
         self, lobby: Lobby, route: Route, interaction: discord.Interaction
     ) -> None:
-        if interaction.user.id != lobby.creator_id:
-            await self._error(interaction, "lobby.creator_only", lobby=lobby)
+        if not await self._confirmed_host_action(lobby, route, interaction):
             return
         lobby.private = False
         lobby.approved.clear()
@@ -270,7 +324,8 @@ class LobbyControlsMixin:
     async def _end(
         self, lobby: Lobby, route: Route, interaction: discord.Interaction
     ) -> None:
-        if interaction.user.id != lobby.creator_id:
-            await self._error(interaction, "lobby.creator_only", lobby=lobby)
+        if not await self._confirmed_host_action(lobby, route, interaction):
             return
         await self._teardown(lobby, interaction)
+        # The normal close feedback is a followup; retire the confirmation panel.
+        await interaction.delete_original_response()

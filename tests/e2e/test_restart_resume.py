@@ -208,7 +208,7 @@ async def _forfeit_and_finish(
         loc = harness.bot.sessions.location_of(user.id)
         if loc is None or loc.kind != "game":
             continue
-        await user.slash("strife", subcommand="forfeit", channel=loc.thread_id)
+        await user.slash_and_confirm_forfeit(channel=loc.thread_id)
         await harness.settle()
 
     async def _done() -> bool:

@@ -796,7 +796,7 @@ async def test_api_test_game_bots_play_all_phases(boot) -> None:
     forfeit_row = await harness.match_row(thread_id=forfeited.id)
     assert forfeit_row is not None and forfeit_row["status"] == "live"
     forfeit_id = int(forfeit_row["id"])
-    await harness.alice.slash("strife", subcommand="forfeit", channel=forfeited.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=forfeited.id)
 
     async def _forfeit_done() -> bool:
         live = await harness.match_row(match_id=forfeit_id)

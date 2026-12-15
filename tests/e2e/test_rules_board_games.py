@@ -890,7 +890,7 @@ async def test_chess_check_checkmate_and_creator_black(harness: BotHarness) -> N
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
@@ -925,7 +925,7 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
     assert row is not None and row["status"] == "live"
     kingside = await _chess_notations(harness, int(row["id"]))
     assert "O-O" in kingside
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
@@ -940,7 +940,7 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
     assert row is not None
     queenside = await _chess_notations(harness, int(row["id"]))
     assert "O-O-O" in queenside
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
@@ -955,7 +955,7 @@ async def test_chess_castling_en_passant_and_promotion(harness: BotHarness) -> N
     assert row is not None and row["status"] == "live"
     ep = await _chess_notations(harness, int(row["id"]))
     assert "exd6" in ep
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(
@@ -1108,9 +1108,7 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     assert row is not None and row["status"] == "live"
     settings = row["settings"] or {}
     assert int(settings.get("clock_minutes") or 0) == 1
-    denied = await harness.alice.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    denied = await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.t("match.forfeited") in denied.text()
     finished = await harness.wait_status(int(row["id"]), "abandoned")
     results = await harness.player_results(int(finished["id"]))
@@ -1132,7 +1130,7 @@ async def test_chess_clocks_variant_and_forfeit(harness: BotHarness) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     assert "e4" in await _chess_notations(harness, int(row["id"]))
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     await harness.wait_status(int(row["id"]), "abandoned")
 
     thread = await start_match(

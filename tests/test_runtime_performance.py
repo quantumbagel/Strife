@@ -20,7 +20,7 @@ from strife.config.games import load_games_config
 from strife.engine.players import Move, Player
 from strife.engine.replay import run_replay
 from strife.engine.testing import MockContext
-from strife.games.chess.game import VARIANT_CHOICES, Chess, _board_png
+from strife.games.chess.game import BOARD_COLORS, VARIANT_CHOICES, Chess, _board_png
 from strife.lifecycle.service import LifecycleService
 from strife.matchmaking.registries import SessionRegistries
 from strife.persistence.migrator import Migrator
@@ -85,6 +85,7 @@ def _reference_png(board):
         board,
         lastmove=board.peek() if board.move_stack else None,
         check=board.king(board.turn) if board.is_check() else None,
+        colors=BOARD_COLORS,
     )
     return resvg_py.svg_to_bytes(svg_string=svg, width=450, height=450)
 

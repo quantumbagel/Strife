@@ -108,12 +108,13 @@ class UserSuccessPresenter:
 
         title = self._title(code, ctx)
         detail = self._detail(code, ctx)
+        if detail == title:
+            detail = None
         actions = self._build_actions(code, ctx)
         view = build_feedback_view(
             icon=self.emoji.get("success"),
             title=title,
             body=detail,
-            body_heading=self.text.get("common.success_next"),
             actions=actions or None,
             text=self.text,
         )

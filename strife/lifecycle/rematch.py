@@ -35,6 +35,7 @@ class RematchOffer:
     votes: set[int] = field(default_factory=set)
     expires: float = 0.0
     match_id: int = 0
+    match_code: str | None = None
     outcome: object | None = None
     game_key: str = ""
     game_name: str = ""
@@ -53,6 +54,10 @@ class RematchOffer:
     role_keys: dict[int, str | None] = field(default_factory=dict)
     blacklist: set[int] = field(default_factory=set)
     denied: set[int] = field(default_factory=set)
+
+    @property
+    def expires_at(self) -> int:
+        return int(time.time() + max(0, self.expires - time.monotonic()))
 
 
 class RematchManager:
@@ -100,10 +105,11 @@ class RematchManager:
                 channel_id = channel.parent.id
             elif channel is not None:
                 channel_id = channel.id
-        self._offers[thread_id] = RematchOffer(
+        offer = RematchOffer(
             eligible=set(eligible),
             expires=time.monotonic() + 120,
             match_id=match_id,
+            match_code=getattr(session, "_match_code", None),
             outcome=outcome,
             game_key=session.game_key,
             game_name=session.game.metadata.name,
@@ -125,6 +131,9 @@ class RematchManager:
             blacklist=set(getattr(session, "lobby_blacklist", ()) or ()),
             denied=set(getattr(session, "lobby_denied", ()) or ()),
         )
+        self._offers[thread_id] = offer
+        # The initial result renders after the session leaves the registry.
+        session.rematch_expires_at = offer.expires_at
 
     async def expire_stale(self) -> None:
         now = time.monotonic()
@@ -160,28 +169,22 @@ class RematchManager:
         if lobby_surface is None:
             return
         try:
-            results_view = build_results_view(
-                game_name=offer.game_name,
-                game_key=offer.game_key,
-                outcome=offer.outcome,
-                players=offer.result_players,
-                removed_seats=offer.removed_seats,
-                taken_over_seats=offer.taken_over_seats,
-                role_keys=offer.role_keys,
-                thread_id=thread_id,
-                match_id=offer.match_id,
-                text=self.text,
-                emoji=offer.emoji,
-                rematch_count=len(offer.votes),
-                rematch_disabled=True,
-                rematch_restarting=restarting,
+            results_view = self._progress_view(
+                thread_id, offer, expired=not restarting, restarting=restarting
             )
             await lobby_surface.update(results_view)
         except Exception:
             log.exception("Failed to disable rematch button for thread %s", thread_id)
 
-    def _progress_view(self, thread_id: int, offer: RematchOffer):
-        expires_at = int(time.time() + max(0, offer.expires - time.monotonic()))
+    def _progress_view(
+        self,
+        thread_id: int,
+        offer: RematchOffer,
+        *,
+        expired: bool = False,
+        restarting: bool = False,
+        starting: bool = False,
+    ):
         return build_results_view(
             game_name=offer.game_name,
             game_key=offer.game_key,
@@ -192,10 +195,14 @@ class RematchManager:
             role_keys=offer.role_keys,
             thread_id=thread_id,
             match_id=offer.match_id,
+            match_code=offer.match_code,
             text=self.text,
             emoji=offer.emoji,
             rematch_count=len(offer.votes),
-            rematch_expires_at=expires_at,
+            rematch_expires_at=offer.expires_at,
+            rematch_expired=expired,
+            rematch_restarting=restarting,
+            rematch_starting=starting,
         )
 
     async def vote(self, thread_id: int, user_id: int) -> None:
@@ -403,21 +410,7 @@ class RematchManager:
         # vote() re-enables it if anything below fails.
         if offer.lobby_surface is not None:
             try:
-                results_view = build_results_view(
-                    game_name=offer.game_name,
-                    game_key=offer.game_key,
-                    outcome=offer.outcome,
-                    players=offer.result_players,
-                    removed_seats=offer.removed_seats,
-                    taken_over_seats=offer.taken_over_seats,
-                    role_keys=offer.role_keys,
-                    thread_id=thread_id,
-                    match_id=offer.match_id,
-                    text=self.text,
-                    emoji=offer.emoji,
-                    rematch_count=len(offer.eligible),
-                    rematch_disabled=True,
-                )
+                results_view = self._progress_view(thread_id, offer, starting=True)
                 await offer.lobby_surface.update(results_view)
             except Exception:
                 log.exception(

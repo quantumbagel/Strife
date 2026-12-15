@@ -1,5 +1,21 @@
-# Game API history. Shown in /strife about → Changes.
+# Game API history. Shown in /strife about → What's New.
 # Bump when GameContext or types games import change.
+
+[[release]]
+version = "3.5.0"
+date = "2026-12-14"
+summary = "Replay frames can defer image rendering. Invalid event and bot arguments fail before they reach storage."
+added = [
+    "LayoutView.files accepts DeferredViewFile for replays. Capture an immutable snapshot of the frame, not a live game, and render bytes only when requested",
+]
+changed = [
+    "record_event and bot moves require arguments that can be serialized as JSON with sorted keys and finite numbers. An invalid bot move counts as a timeout",
+    'Interactive MockContext lets you choose who acts in an until="any" prompt shared by people and bots',
+]
+fixed = [
+    "A failed bot move in a first-to-act prompt no longer counts toward the stall limit while a human can still act",
+    "Replay recognizes a match-ending forfeit even when the waiting player receives it as their input",
+]
 
 [[release]]
 version = "3.4.0"

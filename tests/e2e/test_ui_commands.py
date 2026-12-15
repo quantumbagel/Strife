@@ -415,9 +415,7 @@ async def test_catalog_page_option_jump_invalid_and_play_now(
 
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal
-    invalid = await harness.alice.submit_modal(
-        jump, **modal_fields(jump.modal, "nope")
-    )
+    invalid = await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "nope"))
     _assert_shows(harness, invalid.text(), "common.invalid_page")
     still = refresh_message(harness, view)
     assert find_button(still, source="next").disabled
@@ -441,7 +439,8 @@ async def test_empty_catalog_when_every_game_is_disabled(boot) -> None:
     view = result.view()
     blob = text(view)
     _assert_shows(harness, blob, "catalog.empty")
-    _assert_shows(harness, blob, "catalog.subtitle", count=0)
+    assert not harness.shows(blob, "catalog.subtitle", count=0)
+    assert not buttons(result.view())
     assert not any(b.source == "play" for b in buttons(view))
     assert not any(b.source == "next" for b in buttons(view))
 
@@ -506,8 +505,11 @@ async def test_about_tabs_changelog_games_and_catalog_entry(
     await harness.alice.click(view, source="next")
     view = refresh_message(harness, view)
     assert text(view) != bot_page
-    await harness.alice.click(view, source="prev")
+    jump = await harness.alice.click(view, source="jump")
+    assert jump.modal
+    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "1"))
     view = refresh_message(harness, view)
+    assert text(view) == bot_page
 
     await harness.alice.click(view, source="platform")
     view = refresh_message(harness, view)
@@ -538,9 +540,7 @@ async def test_about_tabs_changelog_games_and_catalog_entry(
     view = refresh_message(harness, view)
     game_blob = text(view)
     _assert_shows(harness, game_blob, "changes.game_title")
-    game_meta = next(
-        meta for meta in harness.enabled_games() if meta.name in game_blob
-    )
+    game_meta = next(meta for meta in harness.enabled_games() if meta.name in game_blob)
     _assert_shows(
         harness, game_blob, "changes.game_subtitle", version=game_meta.version
     )
@@ -556,9 +556,18 @@ async def test_about_tabs_changelog_games_and_catalog_entry(
     _assert_shows(
         harness, text(view), "catalog.subtitle", count=len(harness.enabled_games())
     )
+    await harness.alice.click(view, source="next")
+    view = refresh_message(harness, view)
+    jump = await harness.alice.click(view, source="jump")
+    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "1"))
+    view = refresh_message(harness, view)
+    await harness.alice.click(view, source="back")
+    restored = refresh_message(harness, view)
+    assert text(restored) == blob
+    assert find_button(restored, source="background")
 
 
-async def test_huge_game_changelog_is_trimmed_and_paged(boot) -> None:
+async def test_huge_game_changelog_is_preserved_across_pages(boot) -> None:
     harness = await boot(
         plugins={"tome": _write_tome, "mute": _write_mute},
         games={"tome": {"enabled": True}, "mute": {"enabled": True}},
@@ -603,7 +612,7 @@ async def test_huge_game_changelog_is_trimmed_and_paged(boot) -> None:
     await harness.alice.click(tome_view, custom_id=game_btns[-1].custom_id)
     detail = refresh_message(harness, tome_view)
     if "Tome" not in text(detail):
-        await harness.alice.click(detail, source="games")
+        await harness.alice.click(detail, source="back")
         detail = refresh_message(harness, detail)
         while "Tome" not in text(detail) and any(
             b.source == "next" and not b.disabled for b in buttons(detail)
@@ -618,8 +627,18 @@ async def test_huge_game_changelog_is_trimmed_and_paged(boot) -> None:
     assert "Tome" in text(detail), text(detail)
     blob = text(detail)
     _assert_shows(harness, blob, "changes.game_title")
-    assert "\n…" in blob
     assert "9.9.9" in blob
+    notes = [blob]
+    for _ in range(12):
+        if find_button(detail, source="next").disabled:
+            break
+        await harness.alice.click(detail, source="next")
+        detail = refresh_message(harness, detail)
+        notes.append(text(detail))
+    assert sum(len(run) for note in notes for run in re.findall(r"W{2,}", note)) == 3800
+    assert "First note" in notes[-1]
+    await harness.alice.click(detail, source="back")
+    assert "Tome" in text(refresh_message(harness, detail))
 
 
 # ---------------------------------------------------------------------------
@@ -668,8 +687,8 @@ async def test_server_settings_set_clear_permissions_and_non_admin(
         joined,
         "errors.server_channel_missing_permissions",
         channel=f"<#{locked.id}>",
-        permissions=harness.t("lobby.permission_manage_threads"),
     )
+    assert harness.t("lobby.permission_manage_threads") in joined
     stored = await harness.db.fetchval(
         "SELECT default_channel_id FROM guilds WHERE guild_id = $1",
         harness.guild_id,
@@ -734,9 +753,8 @@ async def test_profile_empty_other_user_bot_filter_page_and_invalid_jump(
     empty_blob = text(empty_view)
     _assert_shows(harness, empty_blob, "profile.title", name="eve")
     _assert_shows(harness, empty_blob, "profile.no_matches")
-    _assert_shows(harness, empty_blob, "profile.stats", wins=0, losses=0, draws=0)
-    assert find_button(empty_view, source="prev").disabled
-    assert find_button(empty_view, source="next").disabled
+    assert harness.t("profile.stats_title") not in empty_blob
+    assert [b.source for b in buttons(empty_view)] == ["catalog"]
 
     unknown = await harness.eve.slash("strife", subcommand="profile", game="nonesuch")
     _assert_shows(harness, unknown.text(), "errors.unknown_game")
@@ -745,9 +763,7 @@ async def test_profile_empty_other_user_bot_filter_page_and_invalid_jump(
         "strife", focused="match", subcommand="replay", match=""
     )
     assert empty_replay
-    assert all(
-        str(c.get("value") or "").startswith("notice:") for c in empty_replay
-    )
+    assert all(str(c.get("value") or "").startswith("notice:") for c in empty_replay)
 
     bot_profile = await harness.alice.slash(
         "strife", subcommand="profile", user=harness.discord.bot_user_id
@@ -762,7 +778,7 @@ async def test_profile_empty_other_user_bot_filter_page_and_invalid_jump(
         thread = await start_match(
             harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
         )
-        await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+        await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
 
         async def _done(tid=thread.id) -> bool:
             row = await harness.match_row(thread_id=tid)
@@ -861,20 +877,23 @@ async def test_replay_navigation_bounds_and_jump(harness: BotHarness) -> None:
     jump = await harness.alice.click(view, source="jump")
     assert jump.modal
     invalid = await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "xyz"))
-    _assert_shows(harness, invalid.text(), "common.invalid_page")
+    _assert_shows(harness, invalid.text(), "replay.invalid_action")
     view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=1)
 
     jump = await harness.alice.click(view, source="jump")
-    await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "0"))
+    outside = await harness.alice.submit_modal(jump, **modal_fields(jump.modal, "0"))
+    _assert_shows(harness, outside.text(), "replay.invalid_action")
     view = refresh_message(harness, view)
     assert harness.shows(text(view), "replay.action_label", current=1)
 
     await harness.alice.click(view, source="last")
     view = refresh_message(harness, view)
     assert find_button(view, source="next").disabled
-    progress = harness.t("replay.action_label").replace("{current}", r"(\d+)").replace(
-        "{total}", r"(\d+)"
+    progress = (
+        harness.t("replay.action_label")
+        .replace("{current}", r"(\d+)")
+        .replace("{total}", r"(\d+)")
     )
     last_match = re.search(progress, text(view))
     assert last_match is not None
@@ -892,7 +911,7 @@ async def test_chess_replay_attaches_board_images(harness: BotHarness) -> None:
     await harness.alice.slash(
         "chess", subcommand="move", move="e4", channel=chess_thread.id
     )
-    await harness.alice.slash("strife", subcommand="forfeit", channel=chess_thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=chess_thread.id)
     chess_row = await harness.match_row(thread_id=chess_thread.id)
     assert chess_row is not None
     chess_row = await harness.wait_status(chess_row, "abandoned")
@@ -928,10 +947,11 @@ async def test_replay_of_an_old_log_format_is_refused(harness: BotHarness) -> No
 async def _finish_tictactoe_by_forfeit(
     harness: BotHarness, thread_id: int, user: FakeUser
 ) -> Any:
-    await user.slash("strife", subcommand="forfeit", channel=thread_id)
+    await user.slash_and_confirm_forfeit(channel=thread_id)
     match = await harness.match_row(thread_id=thread_id)
     assert match is not None
     return await harness.wait_status(match, "abandoned")
+
 
 async def test_replay_abandoned_match_shows_abandoned_outcome(
     harness: BotHarness,
@@ -939,7 +959,7 @@ async def test_replay_abandoned_match_shows_abandoned_outcome(
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
 
     async def _done() -> bool:
         row = await harness.match_row(thread_id=thread.id)
@@ -1012,9 +1032,7 @@ async def test_slashy_plugin_registers_params_and_enforces_turn(boot) -> None:
     assert row is not None
 
     async def _passed() -> bool:
-        return any(
-            m["source"] == "pass" for m in await harness.moves(row["id"])
-        )
+        return any(m["source"] == "pass" for m in await harness.moves(row["id"]))
 
     await harness.wait_for(_passed, message="slashy pass move never persisted")
     passes = [m for m in await harness.moves(row["id"]) if m["source"] == "pass"]
@@ -1096,9 +1114,7 @@ async def test_forfeit_slash_command_in_a_game(harness: BotHarness) -> None:
     )
     in_game = await harness.alice.slash("strife", subcommand="lobby leave")
     _assert_shows(harness, in_game.text(), "errors.in_game_use_forfeit")
-    forfeited = await harness.alice.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    forfeited = await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     _assert_shows(harness, forfeited.text(), "match.forfeited")
     assert any(
         b.source == "catalog"
@@ -1132,9 +1148,7 @@ async def test_int_range_modal_valid_invalid_and_out_of_range(
     opened = await harness.alice.click(
         refresh_message(harness, view), source="opt_modal"
     )
-    oob = await harness.alice.submit_modal(
-        opened, **modal_fields(opened.modal, "9999")
-    )
+    oob = await harness.alice.submit_modal(opened, **modal_fields(opened.modal, "9999"))
     _assert_shows(harness, oob.text(), "lobby.int_option_out_of_range")
 
     opened = await harness.alice.click(
@@ -1393,6 +1407,5 @@ async def test_restart_leaves_open_rematch_disabled(harness: BotHarness) -> None
     assert restarted is not None
     vote = find_button(restarted, source="vote")
     assert vote.disabled
-    assert harness.t("match.rematch_restarting") in (vote.label or "")
-
-
+    assert harness.t("match.rematch_restarting") in text(restarted)
+    assert "<t:" not in vote.label

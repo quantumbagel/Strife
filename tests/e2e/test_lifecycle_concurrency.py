@@ -186,7 +186,7 @@ async def test_forfeit_during_catchup_waits_for_rebuild(
         assert session.ctx._catching_up
 
         forfeit = asyncio.create_task(
-            harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+            harness.alice.slash_and_confirm_forfeit(channel=thread.id)
         )
         await asyncio.sleep(0.75)
         assert not forfeit.done(), "forfeit did not wait for catch-up"

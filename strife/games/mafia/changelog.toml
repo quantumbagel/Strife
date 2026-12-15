@@ -1,4 +1,17 @@
 [[release]]
+version = "1.5.0"
+date = "2026-12-14"
+summary = "Numbered nights and days make it easier to follow the vote and find your private action."
+changed = [
+    "Role messages and Peek Role now agree on your role and instructions. Daytime voting shows recent events and remaining players",
+]
+fixed = [
+    "A failed private message no longer gives away who has a night action",
+    "A player must beat both Skip and every other player to be eliminated. A tie means no elimination",
+    "Players who leave take a loss, while eliminated town members can still share a town win",
+]
+
+[[release]]
 version = "1.4.0"
 date = "2026-12-06"
 summary = "The lobby shows the deal you will get."

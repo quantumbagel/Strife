@@ -112,7 +112,7 @@ async def _forfeit_tictactoe(harness: BotHarness) -> dict:
         return row is not None and row["status"] == "live"
 
     await harness.wait_for(_live, message="forfeit target never went live")
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
 
     async def _done() -> bool:
         row = await harness.match_row(thread_id=thread.id)
@@ -185,7 +185,10 @@ async def test_profile_self_and_other_records_paging_and_jump(
     assert harness.alice.name in blob
     assert harness.shows(blob, "profile.stats", wins=1, losses=6)
     assert harness.shows(blob, "profile.stats_sub", played=7)
-    assert harness.shows(blob, "profile.recent", page=1, pages=2)
+    assert harness.shows(blob, "profile.recent")
+    assert find_button(shown, source="jump").label == harness.t(
+        "common.page", page=1, pages=2
+    )
     assert alice_win["code"] in blob or bob_win["code"] in blob
     page1_codes = set(_match_codes(blob))
     assert page1_codes
@@ -196,7 +199,9 @@ async def test_profile_self_and_other_records_paging_and_jump(
     await harness.alice.click(shown, custom_id=next_btn.custom_id)
     shown = refresh_message(harness, shown)
     page2 = text(shown)
-    assert harness.shows(page2, "profile.recent", page=2, pages=2)
+    assert find_button(shown, source="jump").label == harness.t(
+        "common.page", page=2, pages=2
+    )
     page2_codes = set(_match_codes(page2))
     assert page2_codes
     assert page2_codes != page1_codes
@@ -205,7 +210,9 @@ async def test_profile_self_and_other_records_paging_and_jump(
 
     await harness.alice.click(shown, source="prev")
     shown = refresh_message(harness, shown)
-    assert harness.shows(text(shown), "profile.recent", page=1, pages=2)
+    assert find_button(shown, source="jump").label == harness.t(
+        "common.page", page=1, pages=2
+    )
     assert set(_match_codes(text(shown))) == page1_codes
 
     jump = await harness.alice.click(shown, source="jump")
@@ -213,7 +220,9 @@ async def test_profile_self_and_other_records_paging_and_jump(
     await harness.alice.submit_modal(jump, **_modal_value(jump.modal, "2"))
     shown = refresh_message(harness, shown)
     jumped = text(shown)
-    assert harness.shows(jumped, "profile.recent", page=2, pages=2)
+    assert find_button(shown, source="jump").label == harness.t(
+        "common.page", page=2, pages=2
+    )
     assert set(_match_codes(jumped)) == page2_codes
 
     other = await harness.alice.slash("strife", subcommand="profile", user=harness.bob)
@@ -303,7 +312,7 @@ async def test_replay_chess_board_image_does_not_crash(harness: BotHarness) -> N
 
     await harness.wait_for(_live, timeout=12.0, message="chess match did not go live")
     await harness.alice.slash("chess", subcommand="move", move="e4", channel=thread.id)
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
 
     async def _ended() -> bool:
         row = await harness.match_row(thread_id=thread.id)
@@ -350,7 +359,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     page2 = text(view)
     assert page2 != blob
     jump_btn = find_button(view, source="jump")
-    assert harness.shows(jump_btn.label or "", "catalog.page", page=2), jump_btn.label
+    assert harness.shows(jump_btn.label or "", "common.page", page=2), jump_btn.label
     second_names = [name for name in enabled_names if name in page2]
     assert second_names
     assert set(second_names) != set(first_page_names)
@@ -370,7 +379,7 @@ async def test_catalog_lists_games_details_play_now_and_paging(
     assert set(last_names) != set(first_page_names)
     assert harness.shows(
         find_button(view, source="jump").label or "",
-        "catalog.page",
+        "common.page",
         page=last_page,
     )
 

@@ -378,8 +378,8 @@ async def test_concurrent_two_player_forfeits_end_once(harness: BotHarness) -> N
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
     alice_res, bob_res = await asyncio.gather(
-        harness.alice.slash("strife", subcommand="forfeit", channel=thread.id),
-        harness.bob.slash("strife", subcommand="forfeit", channel=thread.id),
+        harness.alice.slash_and_confirm_forfeit(channel=thread.id),
+        harness.bob.slash_and_confirm_forfeit(channel=thread.id),
     )
     blobs = (alice_res.text(), bob_res.text())
     forfeited = [b for b in blobs if harness.shows(b, "match.forfeited")]
@@ -466,9 +466,7 @@ async def test_remove_player_exception_abandons_match(boot) -> None:
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    result = await harness.carol.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.carol.slash_and_confirm_forfeit(channel=thread.id)
     blob = result.text()
     assert harness.shows(blob, "match.forfeited"), blob
     await harness.wait_for(
@@ -719,9 +717,7 @@ async def test_rematch_after_creator_forfeit_reassigns_host(boot) -> None:
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
-    forfeited = await harness.alice.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    forfeited = await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.shows(forfeited.text(), "match.forfeited")
     await harness.wait_for(
         lambda: any(

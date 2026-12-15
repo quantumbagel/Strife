@@ -71,7 +71,7 @@ class PageJumpModal(ui.Modal):
         self._emoji = emoji
         self._text = text
         self.page_input = ui.TextInput(
-            label=label,
+            label=f"{label} (1–{self._total})",
             placeholder=placeholder,
             default=str(current),
             min_length=1,
@@ -85,16 +85,41 @@ class PageJumpModal(ui.Modal):
         try:
             page = int(raw)
         except ValueError:
+            page = 0
+        if not 1 <= page <= self._total:
             await send_modal_error(
                 interaction,
-                self._error_message,
+                f"{self._error_message} (1–{self._total})",
                 compiler=self._compiler,
                 emoji=self._emoji,
                 text=self._text,
             )
             return
-        page = max(1, min(page, self._total))
         await self._on_submit_cb(interaction, page - 1)
+
+
+async def open_page_jump(
+    interaction: discord.Interaction,
+    compiler: Compiler,
+    text: TextConfig,
+    page: int,
+    pages: int,
+    on_submit: Callable[[discord.Interaction, int], Awaitable[None]],
+) -> None:
+    await interaction.response.send_modal(
+        PageJumpModal(
+            title=text.get("common.jump_modal_title"),
+            label=text.get("common.jump_page_label"),
+            placeholder=text.get("common.jump_page_placeholder"),
+            current=page + 1,
+            total=pages,
+            on_submit_cb=on_submit,
+            error_message=text.get("common.invalid_page"),
+            compiler=compiler,
+            emoji=compiler.emoji,
+            text=text,
+        )
+    )
 
 
 class IntRangeModal(ui.Modal):

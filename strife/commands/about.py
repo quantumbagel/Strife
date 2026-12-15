@@ -10,6 +10,7 @@ from strife.presentation.about_view import build_about_view
 from strife.presentation.changelog_view import build_changes_view
 from strife.presentation.compiler import Compiler
 from strife.presentation.emoji import EmojiResolver
+from strife.presentation.modals import open_page_jump
 from strife.routing import prefixes as P
 
 
@@ -42,6 +43,7 @@ class AboutService:
         scope: str = "hub",
         game_key: str | None = None,
         page: int = 0,
+        games_page: int = 0,
     ):
         if tab == "changes":
             return build_changes_view(
@@ -52,6 +54,7 @@ class AboutService:
                 scope=scope,
                 game_key=game_key,
                 page=page,
+                games_page=games_page,
             )
         return build_about_view(self.emoji, self.text, active_tab=tab)
 
@@ -70,9 +73,29 @@ class AboutService:
             game_key = str(game_key)
         if route.source == "game" and game_key:
             scope = "game"
+
+        async def show_page(target: discord.Interaction, page: int) -> None:
+            view = self.build(
+                tab,
+                scope=scope,
+                game_key=game_key,
+                page=page,
+                games_page=int(route.payload.get("games_page", 0)),
+            )
+            compiled = self.compiler.compile(
+                view, resource_id=target.user.id, prefix=P.ABOUT_NAV
+            )
+            await target.response.edit_message(view=compiled)
+
         page = int(route.payload.get("page", 0))
-        view = self.build(tab, scope=scope, game_key=game_key, page=page)
-        compiled = self.compiler.compile(
-            view, resource_id=interaction.user.id, prefix=P.ABOUT_NAV
-        )
-        await interaction.response.edit_message(view=compiled)
+        if route.source == "jump":
+            await open_page_jump(
+                interaction,
+                self.compiler,
+                self.text,
+                page,
+                int(route.payload["pages"]),
+                show_page,
+            )
+        else:
+            await show_page(interaction, page)

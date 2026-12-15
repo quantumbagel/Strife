@@ -558,6 +558,8 @@ async def test_resume_deferred_forfeit_says_resuming_until_resumed(
     )
     assert harness.shows(busy.text(), "errors.already_in_session")
     assert any(b.source == "forfeit" and not b.disabled for b in buttons(busy.view()))
+    prompt = await harness.alice.slash("strife", subcommand="forfeit")
+    assert harness.shows(prompt.text(), "forfeit.title")
 
     async def _down(_url, _config, _plugins) -> None:
         harness.discord.auto_archive_thread(thread.id)
@@ -571,6 +573,9 @@ async def test_resume_deferred_forfeit_says_resuming_until_resumed(
     clicked = await harness.alice.click(busy.view(), source="forfeit")
     assert harness.shows(clicked.text(), "errors.match_resuming"), clicked.text()
     assert any(b.source == "forfeit" and not b.disabled for b in buttons(busy.view()))
+    retry = await harness.alice.click(prompt.view(), source="confirm")
+    assert harness.shows(retry.text(), "errors.match_resuming"), retry.text()
+    assert any(b.source == "confirm" and not b.disabled for b in buttons(prompt.view()))
     for user, channel in (
         (harness.alice, thread.id),
         (harness.bob, harness.games_channel_id),
@@ -585,7 +590,9 @@ async def test_resume_deferred_forfeit_says_resuming_until_resumed(
     harness.discord.clear_fault(*_THREAD_FETCH)
     await wait_resumed(harness, thread.id)
     clicked = await harness.alice.click(busy.view(), source="forfeit")
-    assert harness.shows(clicked.text(), "match.forfeited"), clicked.text()
+    assert harness.shows(clicked.text(), "forfeit.title"), clicked.text()
+    confirmed = await harness.alice.click(prompt.view(), source="confirm")
+    assert harness.shows(confirmed.text(), "match.forfeited"), confirmed.text()
     await harness.wait_status(match_id, "abandoned", "completed")
     results = await harness.player_results(match_id)
     assert results[harness.alice.id] == "loss"
@@ -931,9 +938,7 @@ async def test_resume_forfeit_removed_in_log(harness: BotHarness) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     match_id = int(row["id"])
-    result = await harness.carol.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.carol.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.shows(result.text(), "match.forfeited")
 
     async def _removed() -> bool:

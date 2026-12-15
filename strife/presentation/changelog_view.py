@@ -1,12 +1,16 @@
-"""About → Changes: bot, platform, and per-game changelog.toml notes."""
+"""About → What's New: player updates and Game API release notes."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
+from textwrap import shorten
 
 from strife.changelog import Changelog, ChangelogCatalog, Release
 from strife.config.text import TextConfig
 from strife.engine.metadata import GameMetadata
+from strife.presentation import style
+from strife.presentation.about_view import add_back
 from strife.presentation.components import (
     ActionRow,
     Button,
@@ -14,393 +18,237 @@ from strife.presentation.components import (
     Container,
     LayoutView,
     Section,
-    Separator,
     TextDisplay,
-    TextSize,
 )
 from strife.presentation.emoji import EmojiResolver
 from strife.routing import prefixes as P
 
-RELEASES_PER_PAGE = 3
 GAMES_PER_PAGE = 3
 HUB_GAME_PREVIEWS = 3
-# Discord caps the combined text of a Components V2 message at 4000 characters.
-MESSAGE_TEXT_LIMIT = 4000
-# Headroom for button labels and anything else counted against the cap.
-TEXT_SAFETY_MARGIN = 250
+# Leave room for the breadcrumb and controls. Bound height as well as text:
+# a dozen short bullets can take up more screen than a paragraph.
+PAGE_CHARS = 950
+PAGE_LINES = 11
+
+# Highlight API calls, settings and identifiers, leaving authored code and links alone.
+_CODE = re.compile(
+    r"`[^`]*`|\[[^\]]*\]\([^)]+\)|https?://\S+|"
+    r"(?P<code>/strife \w+|\b(?:"
+    r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:\([^()\n]*\))+"  # calls
+    r"|(?:ctx|[A-Z]\w*)\.\w+(?:\.\w+)*"  # API attributes
+    r"|[A-Za-z]\w*_\w+(?:=\w+)?\b|[A-Z][a-z]+[A-Z]\w*\b))"
+)
 
 
-def _payload(
-    *,
-    scope: str = "hub",
-    game: str | None = None,
-    page: int = 0,
-) -> dict:
-    data: dict = {"tab": "changes", "scope": scope, "page": page}
-    if game:
-        data["game"] = game
-    return data
+def _inline_code(note: str) -> str:
+    return _CODE.sub(lambda m: f"`{m['code']}`" if m["code"] else m[0], note)
 
 
-def _scope_button(
-    text: TextConfig,
-    *,
-    source: str,
-    label_key: str,
-    scope: str,
-    current: str,
-    emoji: str,
-    game: str | None = None,
-) -> Button:
-    active = current == scope and (scope != "game" or game is None)
-    return Button(
-        source=source,
-        label=text.get(label_key),
-        style=ButtonStyle.PRIMARY if active else ButtonStyle.SECONDARY,
-        emoji=emoji,
-        disabled=active,
-        route_prefix=P.ABOUT_NAV,
-        payload=_payload(scope=scope),
+def _note_parts(note: str) -> Iterator[str]:
+    """Split an exceptional single note, preferring whitespace to a hard cut."""
+    start = 0
+    while start < len(note):
+        end = min(len(note), start + 700)
+        lines = note[start:end].splitlines(keepends=True)
+        if len(lines) > 7:
+            end = start + sum(map(len, lines[:7]))
+        elif end < len(note):
+            space = note.rfind(" ", start + 350, end)
+            if space != -1:
+                end = space + 1
+        if part := note[start:end].strip():
+            yield _inline_code(part)
+        start = end
+
+
+def _release_blocks(
+    release: Release, emoji: EmojiResolver, text: TextConfig, *, bot: bool
+) -> Iterator[str]:
+    """Keep a group heading with its notes, repeating context on continuation pages."""
+    heading = f"**v{release.version}**"
+    if release.date:
+        heading += f" · {release.date}"
+    bullet = emoji.get("bullet", base=True)
+    block = heading
+    # Show changes to matches before new server configuration on the bot page.
+    kinds = (
+        ("changed", "fixed", "added", "removed")
+        if bot
+        else ("added", "changed", "fixed", "removed")
     )
+    for kind in ("summary", *kinds):
+        summary = kind == "summary"
+        notes = (release.summary,) if summary else getattr(release, kind)
+        group = "" if summary else f"\n\n**{text.get(f'changes.{kind}')}**"
+        prefix = group
+        for note in notes:
+            for part in _note_parts(note):
+                line = f"\n{part}" if summary else f"\n{bullet} {part}"
+                candidate = block + prefix + line
+                if block != heading and (
+                    len(candidate) > PAGE_CHARS or candidate.count("\n") >= PAGE_LINES
+                ):
+                    yield block
+                    block = f"{heading} · {text.get('changes.continued')}{group}{line}"
+                else:
+                    block = candidate
+                prefix = ""
+    yield block
 
 
-def _back_row(text: TextConfig, *, to_hub: bool = False) -> ActionRow:
-    row = ActionRow()
-    row.add_button(
-        Button(
-            source="back",
-            label=text.get("about.back_btn"),
-            style=ButtonStyle.SECONDARY,
-            emoji="previous",
-            route_prefix=P.ABOUT_NAV,
-            payload=_payload() if to_hub else {"tab": "main"},
-        )
-    )
-    return row
-
-
-def _page_row(
-    text: TextConfig,
-    *,
-    page: int,
-    pages: int,
-    scope: str,
-    game: str | None = None,
-) -> ActionRow | None:
-    if pages <= 1:
-        return None
-    row = ActionRow()
-    row.add_button(
-        Button(
-            source="prev",
-            label=text.get("common.prev"),
-            style=ButtonStyle.SECONDARY,
-            emoji="previous",
-            disabled=page <= 0,
-            route_prefix=P.ABOUT_NAV,
-            payload=_payload(scope=scope, game=game, page=max(0, page - 1)),
-        )
-    )
-    row.add_button(
-        Button(
-            source="page",
-            label=text.get("changes.page", page=page + 1, pages=pages),
-            style=ButtonStyle.SECONDARY,
-            disabled=True,
-            route_prefix=P.ABOUT_NAV,
-            payload=_payload(scope=scope, game=game, page=page),
-        )
-    )
-    row.add_button(
-        Button(
-            source="next",
-            label=text.get("common.next"),
-            style=ButtonStyle.SECONDARY,
-            emoji="next",
-            disabled=page >= pages - 1,
-            route_prefix=P.ABOUT_NAV,
-            payload=_payload(scope=scope, game=game, page=min(pages - 1, page + 1)),
-        )
-    )
-    return row
-
-
-def _scope_row(text: TextConfig, current: str) -> ActionRow:
-    row = ActionRow()
-    row.add_button(
-        _scope_button(
-            text,
-            source="bot",
-            label_key="changes.bot_btn",
-            scope="bot",
-            current=current,
-            emoji="logo",
-        )
-    )
-    row.add_button(
-        _scope_button(
-            text,
-            source="platform",
-            label_key="changes.platform_btn",
-            scope="platform",
-            current=current,
-            emoji="configure",
-        )
-    )
-    row.add_button(
-        _scope_button(
-            text,
-            source="games",
-            label_key="changes.games_btn",
-            scope="games",
-            current=current,
-            emoji="game",
-        )
-    )
-    return row
-
-
-def format_release(release: Release, emoji: EmojiResolver) -> str:
-    bullet = emoji.get("bullet")
-    date = f" · {release.date}" if release.date else ""
-    lines: list[str] = [f"**{release.version}**{date}"]
-    if release.summary:
-        lines.append(release.summary)
-    labels = (
-        ("added", release.added),
-        ("changed", release.changed),
-        ("fixed", release.fixed),
-        ("removed", release.removed),
-    )
-    for kind, items in labels:
-        title = kind.capitalize()
-        for item in items:
-            lines.append(f"{bullet} **{title}** {item}")
-    return "\n".join(lines)
-
-
-def _latest_line(release: Release | None, *, fallback: str) -> str:
-    if release is None:
-        return fallback
-    date = f" · {release.date}" if release.date else ""
-    summary = release.summary or fallback
-    return f"**{release.version}**{date}\n{summary}"
-
-
-def _add_header(
-    container: Container,
-    emoji: EmojiResolver,
-    text: TextConfig,
-    *,
-    title_key: str,
-    subtitle: str,
-    **title_kwargs: object,
-) -> int:
-    """Add the title block; return how many characters of text it used."""
-    logo = emoji.get("logo")
-    forward = emoji.get("forward")
-    title = text.get(title_key, logo=logo, forward=forward, **title_kwargs)
-    container.add_text(
-        TextDisplay(
-            markdown_content=title,
-            size_style=TextSize.HEADER,
-        )
-    )
-    container.add_text(TextDisplay(markdown_content=subtitle))
-    container.add_separator(Separator(visible=False))
-    container.add_separator()
-    return len(title) + len(subtitle)
-
-
-def _fit(block: str, budget: int) -> str:
-    """Trim a release that alone exceeds a page, at a line break when possible."""
-    if len(block) <= budget:
-        return block
-    cut = block.rfind("\n", 0, budget - 2)
-    if cut <= 0:
-        cut = budget - 2
-    return block[:cut] + "\n…"
-
-
-def _paginate_releases(blocks: list[str], budget: int) -> list[list[str]]:
-    """Group formatted releases into pages that stay under ``budget`` characters."""
+def _release_pages(
+    log: Changelog, emoji: EmojiResolver, text: TextConfig
+) -> list[list[str]]:
     pages: list[list[str]] = []
-    current: list[str] = []
-    used = 0
-    for block in blocks:
-        block = _fit(block, budget)
-        if current and (
-            len(current) >= RELEASES_PER_PAGE or used + len(block) > budget
-        ):
-            pages.append(current)
-            current, used = [], 0
-        current.append(block)
-        used += len(block)
-    if current:
-        pages.append(current)
+    for release in log.releases:
+        blocks = list(_release_blocks(release, emoji, text, bot=log.kind == "bot"))
+        # An entire short release can share the preceding page, but never split
+        # one just to fill the remaining space.
+        if len(blocks) == 1 and pages and len(pages[-1]) == 1:
+            pair = pages[-1][0] + "\n\n" + blocks[0]
+            if len(pair) <= PAGE_CHARS and pair.count("\n") < PAGE_LINES:
+                pages[-1].append(blocks[0])
+                continue
+        pages.extend([block] for block in blocks)
     return pages
 
 
+def _preview(name: str, icon: str, release: Release | None, text: TextConfig) -> str:
+    heading = f"{icon} **{name}**"
+    if not release:
+        return f"{heading}\n{text.get('changes.empty')}"
+    date = f" · {release.date}" if release.date else ""
+    notes = release.added or release.changed or release.fixed or release.removed
+    summary = release.summary or (notes[0] if notes else text.get("changes.empty"))
+    # Only previews are abbreviated. Every note is available in the detail view.
+    snippet = shorten(summary, width=145, placeholder="…")
+    if snippet == "…" and len(summary) > 145:
+        snippet = summary[:144] + "…"
+    return f"{heading} · v{release.version}{date}\n{_inline_code(snippet)}"
+
+
 def _hub(
+    container: Container,
     emoji: EmojiResolver,
     text: TextConfig,
     changelogs: ChangelogCatalog,
     games: Sequence[GameMetadata],
-) -> LayoutView:
-    view = LayoutView()
-    container = Container()
-    time_emoji = emoji.get("time")
-    _add_header(
-        container,
-        emoji,
-        text,
-        title_key="changes.title",
-        subtitle=text.get("changes.subtitle", time=time_emoji),
-    )
-
-    bot_latest = changelogs.bot.latest
-    platform_latest = changelogs.platform.latest
-    container.add_text(
-        TextDisplay(
-            markdown_content=(
-                f"{emoji.get('logo')} **{text.get('changes.bot_heading')}**\n"
-                f"{_latest_line(bot_latest, fallback=text.get('changes.empty'))}"
-            )
-        )
-    )
-    container.add_separator()
-    container.add_text(
-        TextDisplay(
-            markdown_content=(
-                f"{emoji.get('configure')} **{text.get('changes.platform_heading')}**\n"
-                f"{_latest_line(platform_latest, fallback=text.get('changes.empty'))}"
-            )
-        )
-    )
-
-    previews = [meta for meta in games if changelogs.latest_for_game(meta.key)][
-        :HUB_GAME_PREVIEWS
+) -> None:
+    latest = [
+        (meta, release)
+        for meta in games
+        if (release := changelogs.latest_for_game(meta.key)) is not None
     ]
-    if previews:
-        container.add_separator()
-        blocks: list[str] = []
-        for meta in previews:
-            latest = changelogs.latest_for_game(meta.key)
-            assert latest is not None
-            date = f" · {latest.date}" if latest.date else ""
-            blocks.append(
-                f"{emoji.get_game_emoji(meta.key)} **{meta.name}** {latest.version}{date}\n"
-                f"{latest.summary}"
-            )
-        container.add_text(TextDisplay(markdown_content="\n\n".join(blocks)))
+    # Dates are ISO strings; undated releases sort last, ties keep catalog order.
+    latest.sort(key=lambda item: item[1].date, reverse=True)
+    if latest:
+        previews = [
+            _preview(meta.name, emoji.get_game_emoji(meta.key), release, text)
+            for meta, release in latest[:HUB_GAME_PREVIEWS]
+        ]
+        style.add_section(
+            container, text.get("changes.games_heading"), "\n\n".join(previews)
+        )
+        style.add_divider(container)
+    for scope, icon, log in (
+        ("bot", "logo", changelogs.bot),
+        ("platform", "configure", changelogs.platform),
+    ):
+        heading = text.get(f"changes.{scope}_heading")
+        style.add_body(container, _preview(heading, emoji.get(icon), log.latest, text))
 
-    container.add_action_row(_scope_row(text, "hub"))
-    container.add_action_row(_back_row(text))
-    view.add_container(container)
-    return view
 
-
-def _detail(
-    emoji: EmojiResolver,
-    text: TextConfig,
-    changelog: Changelog,
-    *,
-    title_key: str,
-    subtitle: str,
-    scope: str,
-    page: int,
-    title_kwargs: dict | None = None,
-) -> LayoutView:
-    view = LayoutView()
-    container = Container()
-    header_chars = _add_header(
+def _add_pager(
+    container: Container, text: TextConfig, page: int, pages: int, payload: dict
+) -> None:
+    style.add_pager(
         container,
-        emoji,
         text,
-        title_key=title_key,
-        subtitle=subtitle,
-        **(title_kwargs or {}),
+        page=page,
+        pages=pages,
+        prefix=P.ABOUT_NAV,
+        payload=payload,
     )
-    budget = MESSAGE_TEXT_LIMIT - TEXT_SAFETY_MARGIN - header_chars
-    blocks = [format_release(release, emoji) for release in changelog.releases]
-    release_pages = _paginate_releases(blocks, budget)
-    pages = max(1, len(release_pages))
-    page = max(0, min(page, pages - 1))
-    chunk = release_pages[page] if release_pages else []
-    if not chunk:
-        container.add_text(TextDisplay(markdown_content=text.get("changes.empty")))
-    else:
-        for index, block in enumerate(chunk):
-            if index > 0:
-                container.add_separator()
-            container.add_text(TextDisplay(markdown_content=block))
-    nav = _page_row(text, page=page, pages=pages, scope=scope, game=changelog.key)
-    if nav is not None:
-        container.add_action_row(nav)
-    container.add_action_row(_scope_row(text, scope))
-    container.add_action_row(_back_row(text, to_hub=True))
-    view.add_container(container)
-    return view
 
 
 def _games_list(
+    container: Container,
     emoji: EmojiResolver,
     text: TextConfig,
     changelogs: ChangelogCatalog,
     games: Sequence[GameMetadata],
-    *,
     page: int,
-) -> LayoutView:
-    view = LayoutView()
-    container = Container()
-    game_emoji = emoji.get("game")
-    _add_header(
-        container,
-        emoji,
-        text,
-        title_key="changes.games_title",
-        subtitle=text.get("changes.games_subtitle", game=game_emoji, count=len(games)),
-    )
+) -> None:
     if not games:
-        container.add_text(TextDisplay(markdown_content=text.get("changes.no_games")))
-    else:
-        pages = max(1, (len(games) + GAMES_PER_PAGE - 1) // GAMES_PER_PAGE)
-        page = max(0, min(page, pages - 1))
-        chunk = games[page * GAMES_PER_PAGE : (page + 1) * GAMES_PER_PAGE]
-        for index, meta in enumerate(chunk):
-            if index > 0:
-                container.add_separator()
-            latest = changelogs.latest_for_game(meta.key)
-            date = f" · {latest.date}" if latest and latest.date else ""
-            summary = latest.summary if latest else text.get("changes.empty")
-            version = latest.version if latest else meta.version
-            section = Section(
-                accessory=Button(
-                    source="game",
-                    label=text.get("changes.view_btn"),
-                    style=ButtonStyle.SECONDARY,
-                    emoji="learn",
-                    route_prefix=P.ABOUT_NAV,
-                    payload=_payload(scope="game", game=meta.key),
-                )
+        style.add_body(container, text.get("changes.no_games"))
+        return
+    pages = (len(games) + GAMES_PER_PAGE - 1) // GAMES_PER_PAGE
+    page = max(0, min(page, pages - 1))
+    start = page * GAMES_PER_PAGE
+    for index, meta in enumerate(games[start : start + GAMES_PER_PAGE]):
+        if index:
+            style.add_divider(container)
+        release = changelogs.latest_for_game(meta.key)
+        section = Section(
+            accessory=Button(
+                source="game",
+                label=text.get("changes.view_btn"),
+                emoji="learn",
+                route_prefix=P.ABOUT_NAV,
+                payload={
+                    "tab": "changes",
+                    "scope": "game",
+                    "game": meta.key,
+                    "games_page": page,
+                    "page": 0,
+                },
             )
-            section.add_text(
-                TextDisplay(
-                    markdown_content=(
-                        f"{emoji.get_game_emoji(meta.key)} **{meta.name}**\n"
-                        f"{summary}\n"
-                        f"-# v{version}{date}"
-                    )
-                )
+        )
+        preview = _preview(meta.name, emoji.get_game_emoji(meta.key), release, text)
+        section.add_text(TextDisplay(markdown_content=preview))
+        container.add_section(section)
+    _add_pager(container, text, page, pages, {"tab": "changes", "scope": "games"})
+
+
+def _detail(
+    container: Container,
+    emoji: EmojiResolver,
+    text: TextConfig,
+    log: Changelog,
+    page: int,
+    games_page: int,
+) -> None:
+    pages = _release_pages(log, emoji, text)
+    if not pages:
+        style.add_body(container, text.get("changes.empty"))
+        return
+    page = max(0, min(page, len(pages) - 1))
+    for index, block in enumerate(pages[page]):
+        if index:
+            style.add_divider(container)
+        style.add_body(container, block)
+    payload = {"tab": "changes", "scope": log.kind}
+    if log.kind == "game":
+        payload.update(game=log.key, games_page=games_page)
+    _add_pager(container, text, page, len(pages), payload)
+
+
+def _tabs(container: Container, text: TextConfig, scope: str) -> None:
+    row = ActionRow()
+    for target, icon in (("games", "game"), ("bot", "logo"), ("platform", "configure")):
+        active = target == scope
+        row.add_button(
+            Button(
+                source=target,
+                label=text.get(f"changes.{target}_btn"),
+                style=ButtonStyle.PRIMARY if active else ButtonStyle.SECONDARY,
+                emoji=icon,
+                disabled=active,
+                route_prefix=P.ABOUT_NAV,
+                payload={"tab": "changes", "scope": target},
             )
-            container.add_section(section)
-        nav = _page_row(text, page=page, pages=pages, scope="games")
-        if nav is not None:
-            container.add_action_row(nav)
-    container.add_action_row(_scope_row(text, "games"))
-    container.add_action_row(_back_row(text, to_hub=True))
-    view.add_container(container)
-    return view
+        )
+    container.add_action_row(row)
 
 
 def build_changes_view(
@@ -412,48 +260,53 @@ def build_changes_view(
     scope: str = "hub",
     game_key: str | None = None,
     page: int = 0,
+    games_page: int = 0,
 ) -> LayoutView:
-    if scope == "bot":
-        latest = changelogs.bot.latest
-        version = latest.version if latest else "—"
-        return _detail(
-            emoji,
-            text,
-            changelogs.bot,
-            title_key="changes.bot_title",
-            subtitle=text.get("changes.bot_subtitle", version=version),
-            scope="bot",
-            page=page,
-        )
-    if scope == "platform":
-        latest = changelogs.platform.latest
-        version = latest.version if latest else "—"
-        return _detail(
-            emoji,
-            text,
-            changelogs.platform,
-            title_key="changes.platform_title",
-            subtitle=text.get("changes.platform_subtitle", version=version),
-            scope="platform",
-            page=page,
-        )
+    container = Container()
+    forward = emoji.get("forward")
     if scope == "game" and game_key:
         meta = next((item for item in games if item.key == game_key), None)
-        name = meta.name if meta else game_key
-        changelog = changelogs.for_game(game_key)
-        latest = changelog.latest
-        version = latest.version if latest else (meta.version if meta else "—")
-        game_emoji = emoji.get_game_emoji(game_key)
-        return _detail(
-            emoji,
-            text,
-            changelog,
-            title_key="changes.game_title",
-            subtitle=text.get("changes.game_subtitle", version=version),
-            scope="game",
-            page=page,
-            title_kwargs={"game": name, "game_emoji": game_emoji},
+        title = text.get(
+            "changes.game_title",
+            forward=forward,
+            game=meta.name if meta else game_key,
+            game_emoji=emoji.get_game_emoji(game_key),
         )
-    if scope == "games":
-        return _games_list(emoji, text, changelogs, games, page=page)
-    return _hub(emoji, text, changelogs, games)
+        style.add_header(container, title, emoji=emoji.get("logo"))
+        log = changelogs.for_game(game_key)
+        if meta and not log.latest:
+            style.add_meta(
+                container, text.get("changes.game_subtitle", version=meta.version)
+            )
+        _detail(container, emoji, text, log, page, games_page)
+        add_back(
+            container,
+            text,
+            label_key="changes.back_games_btn",
+            payload={"tab": "changes", "scope": "games", "page": games_page},
+        )
+    elif scope in ("bot", "platform", "games"):
+        title = text.get(f"changes.{scope}_title", forward=forward)
+        style.add_header(container, title, emoji=emoji.get("logo"))
+        style.add_subtitle(
+            container, text.get(f"changes.{scope}_subtitle", count=len(games))
+        )
+        _tabs(container, text, scope)
+        style.add_divider(container)
+        if scope == "games":
+            _games_list(container, emoji, text, changelogs, games, page)
+        else:
+            log = changelogs.bot if scope == "bot" else changelogs.platform
+            _detail(container, emoji, text, log, page, games_page)
+        add_back(container, text, payload={"tab": "changes", "scope": "hub"})
+    else:
+        style.add_header(
+            container,
+            text.get("changes.title", forward=forward),
+            emoji=emoji.get("logo"),
+        )
+        _tabs(container, text, "hub")
+        style.add_divider(container)
+        _hub(container, emoji, text, changelogs, games)
+        add_back(container, text)
+    return LayoutView().add_container(container)

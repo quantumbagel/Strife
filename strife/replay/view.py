@@ -3,15 +3,16 @@ from __future__ import annotations
 from datetime import datetime
 
 from strife.config.text import TextConfig
+from strife.lifecycle.results import outcome_caption
 from strife.persistence.repositories import MatchDetail
+from strife.presentation import style
 from strife.presentation.components import (
     ActionRow,
     Button,
     ButtonStyle,
     Container,
     LayoutView,
-    TextDisplay,
-    TextSize,
+    small_text,
 )
 from strife.presentation.emoji import EmojiResolver
 from strife.presentation.roster import bot_label, player_mention
@@ -47,7 +48,8 @@ def _meta_line(match: MatchDetail, emoji: EmojiResolver) -> str | None:
     if match.started_at and match.ended_at:
         seconds = int((match.ended_at - match.started_at).total_seconds())
         mins, secs = divmod(seconds, 60)
-        parts.append(f"{emoji.get('timer')} {mins}m {secs}s")
+        duration = f"{mins}m {secs}s" if mins else f"{secs}s"
+        parts.append(f"{emoji.get('timer')} {duration}")
 
     if not parts:
         return None
@@ -71,32 +73,22 @@ def build_replay_view(
     view = LayoutView()
     container = Container()
 
-    game_emoji = emoji.get_game_emoji(match.game_key)
-    forward_emoji = emoji.get("forward")
-    container.add_text(
-        TextDisplay(
-            markdown_content=f"### {game_emoji} {text.get('replay.title', code=match.code, game_name=game_name, forward_emoji=forward_emoji)}",
-            size_style=TextSize.HEADER,
-        )
+    title = text.get(
+        "replay.title",
+        code=match.code,
+        game_name=game_name,
+        forward_emoji=emoji.get("forward"),
     )
-
+    style.add_header(container, title, emoji=emoji.get_game_emoji(match.game_key))
     meta = _meta_line(match, emoji)
     if meta:
-        container.add_text(
-            TextDisplay(
-                markdown_content=f"-# {meta}",
-                size_style=TextSize.BODY,
-            )
-        )
+        style.add_subtitle(container, meta)
 
     outcome_dict = match.outcome or {}
     summary = outcome_dict.get("summary") or outcome_dict
     winner_seat = summary.get("winner")
-    description = outcome_dict.get("description") or summary.get("description")
-
-    if description:
-        outcome_text = description
-    elif winner_seat is not None and isinstance(winner_seat, int):
+    winner_label = summary.get("winning_faction") or summary.get("winner_faction")
+    if isinstance(winner_seat, int):
         winner_player = next(
             (p for p in match.players if p.seat_index == winner_seat), None
         )
@@ -107,24 +99,22 @@ def build_replay_view(
                 is_bot=winner_player.is_bot,
                 emoji=emoji,
             )
-            outcome_text = text.get("match.winner", winner=winner_label)
         else:
-            outcome_text = text.get("match.winner", winner=f"Seat {winner_seat}")
-    elif "winning_faction" in summary:
-        outcome_text = text.get("match.winner", winner=summary["winning_faction"])
-    elif match.status != "completed":
-        outcome_text = text.get("replay.abandoned")
-    else:
-        outcome_text = text.get("match.draw")
+            winner_label = f"Seat {winner_seat}"
+    caption = outcome_caption(
+        description=outcome_dict.get("description") or summary.get("description"),
+        winner=winner_label,
+        results=(player.result for player in match.players),
+        status=match.status,
+        text=text,
+        emoji=emoji,
+    )
 
-    if match.status == "abandoned":
-        result_emoji = emoji.get("error")
-    elif winner_seat is not None or "winning_faction" in summary:
-        result_emoji = emoji.get("success")
-    else:
-        result_emoji = emoji.get("hmm")
-
-    if turn_label and turn_label != f"Action {frame_index + 1}":
+    # The engine's default Step N is zero-based, unlike the action counter.
+    if turn_label and turn_label not in {
+        f"Action {frame_index + 1}",
+        f"Step {frame_index}",
+    }:
         turn_info = text.get(
             "replay.action_label_detail",
             current=frame_index + 1,
@@ -136,21 +126,10 @@ def build_replay_view(
             "replay.action_label", current=frame_index + 1, total=total
         )
     if timestamp:
-        ts_val = int(timestamp.timestamp())
-        turn_info = f"{turn_info} • <t:{ts_val}:f> (<t:{ts_val}:R>)"
-
-    outcome_line = text.get(
-        "replay.outcome_line",
-        result_emoji=result_emoji,
-        outcome=outcome_text,
-    )
-    container.add_text(
-        TextDisplay(
-            markdown_content=(f"{outcome_line}\n-# {emoji.get('time')} {turn_info}"),
-            size_style=TextSize.BODY,
-        )
-    )
-    container.add_separator()
+        turn_info += f" • <t:{int(timestamp.timestamp())}:f>"
+    style.add_body(container, f"{caption}\n{small_text(turn_info)}")
+    if takeover_info or frame_view:
+        style.add_divider(container)
 
     if takeover_info:
         display_name = takeover_info.get("display_name")
@@ -192,26 +171,18 @@ def build_replay_view(
                 name=name_label,
                 action=action_str,
             )
-        container.add_text(
-            TextDisplay(
-                markdown_content=notice,
-                size_style=TextSize.BODY,
-            )
-        )
-        container.add_separator()
+        style.add_body(container, notice)
+        if frame_view:
+            style.add_divider(container)
 
     if frame_view:
         _merge_frame_into(container, frame_view)
         if getattr(frame_view, "files", None):
             view.files.extend(frame_view.files)
-    else:
-        container.add_text(
-            TextDisplay(
-                markdown_content=text.get(
-                    "replay.action_label", current=frame_index + 1, total=total
-                )
-            )
-        )
+
+    view.add_container(container)
+    if total <= 1:
+        return view
 
     nav = ActionRow()
     nav.add_button(
@@ -239,7 +210,7 @@ def build_replay_view(
     nav.add_button(
         Button(
             source="jump",
-            label=text.get("replay.action_label", current=frame_index + 1, total=total),
+            label=text.get("replay.jump"),
             style=ButtonStyle.SECONDARY,
             route_prefix=P.R_NAV,
             payload={
@@ -273,5 +244,4 @@ def build_replay_view(
         )
     )
     container.add_action_row(nav)
-    view.add_container(container)
     return view

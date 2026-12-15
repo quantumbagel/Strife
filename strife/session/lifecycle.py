@@ -362,6 +362,9 @@ class SessionLifecycleMixin:
                 await self._notify_thread(self.text.get("match.save_pending"))
             else:
                 await self._notify_thread(self.text.get("match.save_failed"))
+            # Rematch offers snapshot the code for subsequent result-card edits.
+            self._match_id = match_id
+            self._match_code = code
             if persist_ok and not self._guild_gone:
                 try:
                     self._finalizer.notify_match_end(
@@ -371,8 +374,6 @@ class SessionLifecycleMixin:
                     log.exception(
                         "Failed to register rematch offer for thread %s", self.thread_id
                     )
-            self._match_id = match_id
-            self._match_code = code
 
             await self._finalizer.session_complete(self)
             released = True
@@ -414,8 +415,10 @@ class SessionLifecycleMixin:
                     players=self.players,
                     thread_id=self.thread_id,
                     match_id=match_id,
+                    match_code=code,
                     text=self.text,
                     emoji=self.surface.compiler.emoji,
+                    rematch_expires_at=getattr(self, "rematch_expires_at", None),
                     rematch_disabled=not persist_ok,
                     replay_disabled=not persist_ok,
                     match_status=status,

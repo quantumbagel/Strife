@@ -91,7 +91,6 @@ def build_error_view(
         icon=emoji.get("error"),
         title=title,
         body=help_text,
-        body_heading=text.get("common.error_fix"),
         actions=actions,
         text=text,
     )

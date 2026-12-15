@@ -517,7 +517,7 @@ async def test_double_timeout_returns_the_turn_without_discs() -> None:
 @pytest.mark.asyncio
 async def test_replay_frames_show_every_disc_and_hide_controls() -> None:
     columns = [0, 1, 0, 1, 0, 1, 0]
-    game, ctx, outcome, first = await _play_script(8, columns, 0)
+    _game_played, ctx, outcome, first = await _play_script(8, columns, 0)
     replay = _game(8, 0)
     frames = await run_replay(replay, ctx.recorded, emoji=EMOJI, started_at=None)
     assert frames
@@ -527,8 +527,14 @@ async def test_replay_frames_show_every_disc_and_hide_controls() -> None:
     final = frames[-1]
     assert final.turn_label == "Final"
     body = _board_body(final.view)
-    assert body.count(RED) == 4
-    assert body.count(YELLOW) == 3
+    rows = [line.split() for line in body.splitlines()]
+    assert len(rows) == 6 and all(len(row) == 7 for row in rows)
+    assert [row[0] for row in rows] == [EMPTY] * 2 + [
+        EMOJI.get("success", base=True)
+    ] * 4
+    assert [row[1] for row in rows] == [EMPTY] * 3 + [YELLOW] * 3
+    assert RED in _texts(final.view)[0]
+    assert body.count(EMPTY) == 35
     assert "won" in "\n".join(_texts(final.view)).lower()
     assert _buttons(final.view) == []
     for frame in frames:

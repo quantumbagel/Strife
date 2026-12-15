@@ -20,6 +20,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from strife.presentation.components import (
+    ActionRow,
+    Button,
     Container,
     LayoutView,
     Separator,
@@ -29,6 +31,7 @@ from strife.presentation.components import (
 )
 
 if TYPE_CHECKING:
+    from strife.config.text import TextConfig
     from strife.presentation.emoji import EmojiResolver
 
 
@@ -86,6 +89,47 @@ def add_divider(container: Container) -> Container:
 
 def add_spacer(container: Container) -> Container:
     container.add_separator(Separator(visible=False))
+    return container
+
+
+def add_pager(
+    container: Container,
+    text: TextConfig,
+    *,
+    page: int,
+    pages: int,
+    prefix: str,
+    payload: dict | None = None,
+) -> Container:
+    """Keep the caller's navigation context; routes use zero-based pages."""
+    if pages <= 1:
+        return container
+    row = ActionRow()
+    for source, label, icon, delta in (
+        ("prev", text.get("common.prev"), "previous", -1),
+        (
+            "jump",
+            text.get("common.page", page=page + 1, pages=pages),
+            None,
+            0,
+        ),
+        ("next", text.get("common.next"), "next", 1),
+    ):
+        target = min(max(0, page + delta), pages - 1)
+        data = {**(payload or {}), "page": target}
+        if source == "jump":
+            data.update(jump=True, pages=pages)
+        row.add_button(
+            Button(
+                source=source,
+                label=label,
+                emoji=icon,
+                disabled=source != "jump" and target == page,
+                route_prefix=prefix,
+                payload=data,
+            )
+        )
+    container.add_action_row(row)
     return container
 
 

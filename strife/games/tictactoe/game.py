@@ -23,7 +23,8 @@ from strife.presentation.components import (
     Container,
     LayoutView,
 )
-from strife.presentation.game_ui import message_lead
+from strife.presentation.game_ui import action_status, message_lead
+from strife.presentation.style import add_meta
 
 
 @game_metadata_from(
@@ -67,6 +68,7 @@ class TicTacToe(TurnBasedGame):
 
     def reset(self) -> None:
         self.board: list[int | None] = [None] * 9
+        self._last_cell: int | None = None
         if self._opening_seat is None:
             self._opening_seat = self._starting_seat()
         first_mover = self._opening_seat
@@ -95,9 +97,25 @@ class TicTacToe(TurnBasedGame):
         return f"Move {self._turn_number()}"
 
     def _action_status(self, ctx: GameContext, seat: int) -> str:
-        player = self.players[seat]
+        return action_status(ctx, self.players[seat], prefix_emoji=self.marks[seat])
+
+    def _turn_hint(self, ctx: GameContext) -> str:
+        if self._last_cell is None:
+            return "Choose an empty square. Three in a row wins."
+        position = (
+            "top left",
+            "top middle",
+            "top right",
+            "middle left",
+            "center",
+            "middle right",
+            "bottom left",
+            "bottom middle",
+            "bottom right",
+        )[self._last_cell]
+        seat = self.board[self._last_cell]
         mark = ctx.emoji.get(self.marks[seat])
-        return f"{mark} {player.mention} to act"
+        return f"Move {self._turn_number()} · Last: {mark} {position}"
 
     def _final_status(self, outcome: GameOutcome) -> tuple[str, str]:
         summary = outcome.summary or {}
@@ -123,7 +141,8 @@ class TicTacToe(TurnBasedGame):
         if not move.source.startswith("tile_") or move.actor_seat is None:
             return
         col, row = int(move.source[5]), int(move.source[6])
-        self.board[self._idx(col, row)] = move.actor_seat
+        self._last_cell = self._idx(col, row)
+        self.board[self._last_cell] = move.actor_seat
         self.current = 1 - move.actor_seat
 
     def on_timeout(self, move: Move) -> None:
@@ -196,6 +215,8 @@ class TicTacToe(TurnBasedGame):
         view = LayoutView()
         container = Container()
         message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
+        if interactive:
+            add_meta(container, self._turn_hint(ctx))
         for row in range(3):
             action = ActionRow()
             for col in range(3):
@@ -245,11 +266,7 @@ class TicTacToe(TurnBasedGame):
         self, seat: int, board: list[int | None] | None = None
     ) -> list[list[int]]:
         cells = self.board if board is None else board
-        return [
-            line
-            for line in self._lines()
-            if all(cells[i] == seat for i in line)
-        ]
+        return [line for line in self._lines() if all(cells[i] == seat for i in line)]
 
     def _winning_line(
         self, seat: int, board: list[int | None] | None = None
@@ -262,9 +279,7 @@ class TicTacToe(TurnBasedGame):
         winner = summary.get("winner")
         if not isinstance(winner, int) or not isinstance(stored, list):
             return None
-        cells = [
-            idx for line in self._completed_lines(winner) for idx in line
-        ]
+        cells = [idx for line in self._completed_lines(winner) for idx in line]
         if not cells:
             return list(stored)
         return list(dict.fromkeys(cells))

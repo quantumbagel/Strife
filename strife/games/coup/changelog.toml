@@ -1,4 +1,16 @@
 [[release]]
+version = "1.3.0"
+date = "2026-12-14"
+summary = "See who can challenge, block or pass before scrolling through the table."
+changed = [
+    "The decision and controls now come first, followed by coins, influence and recent events",
+    "The target menu names the actions that need a target. Card reveals and exchanges open a private choice",
+]
+fixed = [
+    "Leaving during a declaration can no longer drive coins below zero or force the last survivor to lose influence",
+]
+
+[[release]]
 version = "1.2.0"
 date = "2026-10-17"
 summary = "Exchange works, the treasury runs out, and leaving mid-challenge is fair."

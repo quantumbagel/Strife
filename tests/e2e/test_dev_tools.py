@@ -1353,7 +1353,7 @@ async def test_live_host_forfeit_and_bot_takeover_replay(boot) -> None:
         return any(m["source"] == "bot_takeover" for m in moves)
 
     await harness.wait_for(_taken, timeout=15.0, message="bot takeover never logged")
-    result = await harness.bob.slash("strife", subcommand="forfeit", channel=thread.id)
+    result = await harness.bob.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.t("match.forfeited") in result.text()
 
     async def _done() -> bool:
@@ -1411,9 +1411,7 @@ async def test_live_window_timeout_then_replay(boot) -> None:
     await harness.wait_for(
         _window, timeout=15.0, message="until=any window timeout never logged"
     )
-    result = await harness.alice.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.t("match.forfeited") in result.text()
 
     async def _done() -> bool:

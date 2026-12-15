@@ -30,6 +30,7 @@ htmlcov/
 Thumbs.db
 
 # Local scratch
+/.preview/
 .playwright-mcp/
 .grok/
 changes.diff

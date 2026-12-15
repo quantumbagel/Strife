@@ -41,7 +41,15 @@ from strife.presentation.components import (
     ViewFile,
 )
 from strife.presentation.game_ui import game_container
-from strife.presentation.style import add_meta
+from strife.presentation.style import add_body, add_meta
+
+BOARD_COLORS = {
+    "square light": "#f0d9b5",
+    "square dark": "#b58863",
+    "square light lastmove": "#f6f58b",
+    "square dark lastmove": "#c8cb58",
+    "margin": "#26282e",
+}
 
 VARIANT_STANDARD = "standard"
 VARIANT_CHESS960 = "chess960"
@@ -120,6 +128,7 @@ def _board_png(image: _BoardImage) -> bytes:
         chess.BaseBoard(image.placement),
         lastmove=chess.Move.from_uci(image.last_move) if image.last_move else None,
         check=image.check,
+        colors=BOARD_COLORS,
     )
     return resvg_py.svg_to_bytes(svg_string=svg, width=450, height=450)
 
@@ -424,7 +433,7 @@ class Chess(TurnBasedGame):
 
     def _format_clocks(self) -> str:
         clocks = (
-            f"White: `{self._format_time(self.clocks[self.white_seat])}` | "
+            f"White: `{self._format_time(self.clocks[self.white_seat])}` · "
             f"Black: `{self._format_time(self.clocks[1 - self.white_seat])}`"
         )
         if self.increment:
@@ -529,8 +538,18 @@ class Chess(TurnBasedGame):
     def _action_status(self, ctx: GameContext, seat: int) -> str:
         player = self.players[seat]
         color = "White" if seat == self.white_seat else "Black"
-        check_str = " (in check)" if self.board.is_check() else ""
+        check_str = " · In check" if self.board.is_check() else ""
+        if player.is_bot:
+            return f"{color} to move · {player.mention}{check_str}"
         return f"{color} ({player.mention}) to act{check_str}"
+
+    def _last_move_label(self) -> str | None:
+        if not self.board.move_stack:
+            return None
+        # SAN needs the position before the move. Never pop the live board.
+        previous = self.board.copy(stack=1)
+        move = previous.pop()
+        return previous.variation_san([move])
 
     def _clock_loss_outcome(self, loser_seat: int) -> GameOutcome:
         """``loser_seat`` ran out of time.
@@ -626,17 +645,36 @@ class Chess(TurnBasedGame):
         self, ctx: GameContext, outcome: GameOutcome
     ) -> LayoutView | None:
         return await self._render_turn(
-            ctx, outcome.description, self._outcome_emoji(outcome)
+            ctx, outcome.description, self._outcome_emoji(outcome), finished=True
         )
 
     async def _render_turn(
-        self, ctx: GameContext, lead: str, status_emoji: str
+        self,
+        ctx: GameContext,
+        lead: str,
+        status_emoji: str,
+        *,
+        notice: str | None = None,
+        finished: bool = False,
     ) -> LayoutView:
         if ctx.is_replay:
             # Replay is already on a worker. Keep the rebuild timeout cancellable.
             await asyncio.sleep(0)
-            return self.render(ctx, lead=lead, status_emoji=status_emoji)
-        return await run_cpu(self.render, ctx, lead=lead, status_emoji=status_emoji)
+            return self.render(
+                ctx,
+                lead=lead,
+                status_emoji=status_emoji,
+                notice=notice,
+                finished=finished,
+            )
+        return await run_cpu(
+            self.render,
+            ctx,
+            lead=lead,
+            status_emoji=status_emoji,
+            notice=notice,
+            finished=finished,
+        )
 
     async def _play_for_timed_out(self, ctx: GameContext, seat: int) -> str | None:
         """Untimed timeout: play a random legal move for ``seat``.
@@ -685,10 +723,7 @@ class Chess(TurnBasedGame):
             async with ctx.turn_deadline(budget):
                 while True:
                     lead = self._action_status(ctx, seat)
-                    if error_msg:
-                        lead = f"**{error_msg}**\n{lead}"
-
-                    view = await self._render_turn(ctx, lead, "loading")
+                    view = await self._render_turn(ctx, lead, "game", notice=error_msg)
 
                     # Replay consumes the logged answer directly. Only live routing
                     # needs the full UCI/SAN offer; both paths still parse the move.
@@ -767,6 +802,7 @@ class Chess(TurnBasedGame):
         status: str | None = None,
         status_emoji: str | None = None,
         lead: str | None = None,
+        notice: str | None = None,
     ) -> tuple[LayoutView, Container]:
         view = LayoutView()
 
@@ -776,19 +812,25 @@ class Chess(TurnBasedGame):
             self.board.king(self.board.turn) if self.board.is_check() else None,
         )
         filename = f"board_{len(self.board.move_stack)}.png"
+        last_move = self._last_move_label()
+        alt = f"Chess board after {last_move}" if last_move else "Chess board"
         if ctx.is_replay:
-            view.files.append(DeferredViewFile(image, filename, "Chess board"))
+            view.files.append(DeferredViewFile(image, filename, alt))
         else:
-            view.files.append(ViewFile(image(), filename, "Chess board"))
+            view.files.append(ViewFile(image(), filename, alt))
 
         container = game_container(
-            ctx, lead=lead or status or title, prefix_emoji=status_emoji or "loading"
+            ctx, lead=lead or status or title, prefix_emoji=status_emoji or "game"
         )
-
+        if notice:
+            add_body(container, f"{ctx.emoji.get('error', base=True)} {notice}")
+        details = []
         if self._variant() != VARIANT_STANDARD:
-            add_meta(
-                container, f"{ctx.emoji.get('game', base=True)} {self._ruleset_label()}"
-            )
+            details.append(self._ruleset_label())
+        if last_move:
+            details.append(f"Last move: `{last_move}`")
+        if details:
+            add_meta(container, " · ".join(details))
         if self.time_control_active:
             add_meta(
                 container,
@@ -813,9 +855,7 @@ class Chess(TurnBasedGame):
 
         gallery = MediaGallery()
         gallery.add_item(
-            MediaGalleryItem(
-                media_url=f"attachment://{filename}", description="Chess board"
-            )
+            MediaGalleryItem(media_url=f"attachment://{filename}", description=alt)
         )
         container.set_gallery(gallery)
 
@@ -830,6 +870,8 @@ class Chess(TurnBasedGame):
         title: str | None = None,
         status: str | None = None,
         status_emoji: str | None = None,
+        notice: str | None = None,
+        finished: bool = False,
     ) -> LayoutView:
         view, container = self._render_base(
             ctx,
@@ -837,16 +879,13 @@ class Chess(TurnBasedGame):
             status=status,
             status_emoji=status_emoji or prefix_emoji,
             lead=lead,
+            notice=notice,
         )
-        if isinstance(self.board, chess.variant.CrazyhouseBoard):
-            add_meta(
-                container,
-                "Use `/chess move` with SAN or UCI — `e4`, `Nf3`, `e2e4`, or drops like `N@f3`.",
-            )
-        else:
-            add_meta(
-                container, "Use `/chess move` with SAN or UCI — `e4`, `Nf3`, or `e2e4`."
-            )
+        if not finished and not ctx.is_replay:
+            hint = "`/chess move` · SAN `Nf3` or UCI `g1f3`"
+            if isinstance(self.board, chess.variant.CrazyhouseBoard):
+                hint += " · Piece drops like `N@f3`"
+            add_meta(container, hint)
         view.add_container(container)
         return view
 

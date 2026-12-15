@@ -209,7 +209,7 @@ async def test_text_toml_format_error_still_opens_lobby(boot) -> None:
     def _break_title(_db: str, config_dir: Path, _plugins: Path) -> None:
         path = config_dir / "text.toml"
         body = path.read_text(encoding="utf-8")
-        target = 'title = "Queueing for {game_name}..."'
+        target = '[lobby]\ntitle = "{game_name} Lobby"'
         if target not in body:
             raise AssertionError("lobby.title missing from copied text.toml")
         # Extra placeholder is not passed by the lobby renderer → KeyError,
@@ -217,7 +217,7 @@ async def test_text_toml_format_error_still_opens_lobby(boot) -> None:
         path.write_text(
             body.replace(
                 target,
-                'title = "Queueing for {game_name} {undefined}..."',
+                '[lobby]\ntitle = "{game_name} Lobby {undefined}"',
                 1,
             ),
             encoding="utf-8",
@@ -927,11 +927,11 @@ async def test_missing_text_key_renders_the_key_name(boot) -> None:
     def _drop_title(_db: str, config_dir: Path, _plugins: Path) -> None:
         path = config_dir / "text.toml"
         body = path.read_text(encoding="utf-8")
-        target = 'title = "Queueing for {game_name}..."'
+        target = '[lobby]\ntitle = "{game_name} Lobby"'
         if target not in body:
             raise AssertionError("lobby.title missing from copied text.toml")
         # Drop the key so TextConfig.get logs and returns the dotted key.
-        path.write_text(body.replace(target + "\n", "", 1), encoding="utf-8")
+        path.write_text(body.replace(target, "[lobby]", 1), encoding="utf-8")
 
     harness = await boot(before_boot=_drop_title)
     await harness.alice.slash(

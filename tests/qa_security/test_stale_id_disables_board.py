@@ -139,7 +139,11 @@ async def test_dead_lobby_custom_id_does_not_disable_a_live_board(
     assert join.custom_id
     settings = await open_settings(harness.alice, lobby)
     end = button_by_source(settings, "end")
-    await harness.alice.click(settings, custom_id=end.custom_id)
+    prompt = await harness.alice.click(settings, custom_id=end.custom_id)
+    assert harness.shows(prompt.text(), "lobby.confirm_end_title")
+    assert harness.bot.sessions.location_of(harness.alice.id) is not None
+    confirm = button_by_source(prompt.view(), "confirm_end")
+    await harness.alice.click(prompt.view(), custom_id=confirm.custom_id)
     await harness.wait_for(
         lambda: harness.bot.sessions.location_of(harness.alice.id) is None,
         timeout=10.0,

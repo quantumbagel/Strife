@@ -14,14 +14,33 @@ from strife.presentation.components import (
     LayoutView,
     Select,
     SelectChoice,
+    walk_interactive,
 )
 from strife.presentation.game_ui import message_lead, query_panel
 from strife.presentation.roster import member_line
-from strife.presentation.style import add_body, add_section, history_block
+from strife.presentation.style import (
+    add_body,
+    add_divider,
+    add_meta,
+    add_section,
+    history_block,
+)
 
 # Discord caps a string select at 25 options.
 _MAX_SELECT_OPTIONS = 25
 _PAGE_PREFIX = "page:"
+_FACE_NAMES = ("one", "two", "three", "four", "five", "six")
+
+
+def _bid_text(quantity: int, face: int) -> str:
+    name = _FACE_NAMES[face - 1]
+    if quantity != 1:
+        name += "es" if face == 6 else "s"
+    return f"{quantity} {name}"
+
+
+def _dice_text(count: int) -> str:
+    return "1 die" if count == 1 else f"{count} dice"
 
 
 class LiarsDice(Game):
@@ -269,17 +288,19 @@ class LiarsDice(Game):
         actual_count: int,
     ) -> str:
         bid_q, bid_v = bid
-        bullet = ctx.emoji.get("bullet", base=True)
+        result = "Bid too high" if actual_count < bid_q else "Bid held"
+        actual = f"{actual_count} {'match' if actual_count == 1 else 'matches'}"
+        if self.settings.get("wild_ones", True):
+            wilds = sum(hand.count(1) for hand in hands.values())
+            actual += f" ({wilds} wild)"
         lines = [
-            f"**Bid:** {bid_q} × {self._die_emoji(ctx, bid_v)}",
-            f"**Actual count:** {actual_count} × {self._die_emoji(ctx, bid_v)}",
-            "",
+            f"**{result}:** {_bid_text(bid_q, bid_v)} · Actual: {actual}",
             "**All dice revealed**",
         ]
-        for reveal_seat in sorted(hands):
+        for seat in sorted(hands):
             lines.append(
-                f"{bullet} {self.players[reveal_seat].mention}: "
-                f"{self._format_hand(ctx, hands[reveal_seat])}"
+                f"{self.players[seat].mention_for(ctx.emoji)}: "
+                f"{self._format_hand(ctx, hands[seat])}"
             )
         return "\n".join(lines)
 
@@ -287,6 +308,7 @@ class LiarsDice(Game):
         if not self.last_reveal:
             return
         bid = self.last_reveal["bid"]
+        add_divider(container)
         add_section(
             container,
             "Last round",
@@ -379,9 +401,14 @@ class LiarsDice(Game):
         outcome_container = Container()
         message_lead(
             outcome_container,
-            verdict,
+            "Challenge succeeded" if is_liar else "Challenge failed",
             emoji=ctx.emoji,
-            prefix_emoji="success" if loser == bidder else "error",
+            prefix_emoji="success" if is_liar else "error",
+        )
+        loss = "loses 1 die" if self.dice_counts[loser] else "is eliminated"
+        add_body(
+            outcome_container,
+            f"{challenger_name} called liar on {bidder_name}.\n{loser_name} {loss}.",
         )
         add_body(
             outcome_container,
@@ -422,11 +449,39 @@ class LiarsDice(Game):
         return ctx.emoji.get(f"die_{val}") or fallback
 
     def _format_hand(self, ctx: GameContext, hand: list[int]) -> str:
-        return " ".join(self._die_emoji(ctx, v) for v in sorted(hand))
+        values = sorted(hand)
+        faces = [self._die_emoji(ctx, v) for v in values]
+        roll = " ".join(faces)
+        # Discord displays fallback die glyphs at text size, too small to count pips.
+        if any(face in "⚀⚁⚂⚃⚄⚅" for face in faces):
+            return f"`{' '.join(map(str, values))}`  {roll}"
+        return roll
+
+    def _wild_rule(self) -> str:
+        if self.settings.get("wild_ones", True):
+            return "1s are wild · Bid on faces 2–6"
+        return "No wilds · Bid on faces 1–6"
+
+    def _private_view(self, ctx: GameContext, seat: int) -> LayoutView:
+        hand = self.hands.get(seat)
+        return query_panel(
+            ctx,
+            title="Your dice",
+            prefix_emoji="game",
+            body=(
+                f"Your rolled hand: {self._format_hand(ctx, hand)}\n-# {self._wild_rule()}"
+                if hand
+                else "You have no dice left in this round."
+            ),
+        )
 
     def _action_status(self, ctx: GameContext, seat: int) -> str:
-        player = self.players[seat]
-        return f"{player.mention} to bid or challenge"
+        name = self.players[seat].mention_for(ctx.emoji)
+        if self._is_max_bid():
+            return f"{name} to act · Call Liar!"
+        if self._can_challenge():
+            return f"{name} to bid or call liar"
+        return f"{name} to bid first"
 
     async def play(self, ctx: GameContext) -> GameOutcome:
         while len(self.alive) > 1:
@@ -450,15 +505,7 @@ class LiarsDice(Game):
 
             # Send private hands
             for seat in self.alive:
-                priv_view = LayoutView()
-                priv_container = Container()
-                message_lead(
-                    priv_container,
-                    f"Your rolled hand: {self._format_hand(ctx, self.hands[seat])}",
-                    emoji=ctx.emoji,
-                )
-                priv_view.add_container(priv_container)
-                await ctx.send_private(seat, priv_view)
+                await ctx.send_private(seat, self._private_view(ctx, seat))
 
             self.current_bid = None
             self.last_bidder = None
@@ -481,14 +528,8 @@ class LiarsDice(Game):
                 self._reset_draft()
                 async with ctx.turn_deadline():
                     while True:
-                        lead = self._notice or self._action_status(ctx, seat)
-                        prefix = "error" if self._notice else "loading"
+                        view = self._round_view(ctx)
                         self._notice = None
-                        view = self._round_view(
-                            ctx,
-                            lead=lead,
-                            prefix_emoji=prefix,
-                        )
 
                         sources = {"bid", "challenge", "quantity", "value"}
                         move = await ctx.request_input(
@@ -611,7 +652,6 @@ class LiarsDice(Game):
         )
 
     def _roster_lines(self, ctx: GameContext, *, reveal: bool) -> list[str]:
-        die_mark = ctx.emoji.get("game")
         roster_lines = []
         for p in self.players:
             name = member_line(
@@ -626,55 +666,49 @@ class LiarsDice(Game):
                 if reveal and hand:
                     dice = self._format_hand(ctx, hand)
                 else:
-                    dice = die_mark * self.dice_counts[p.seat]
-                roster_lines.append(f"{name}: {dice}")
+                    dice = _dice_text(self.dice_counts[p.seat])
+            elif p.seat in self.hands:
+                hand = self.hands[p.seat]
+                roll = self._format_hand(ctx, hand) if reveal else _dice_text(len(hand))
+                dice = f"Left · {roll} in play"
             else:
-                roster_lines.append(f"{name}: {ctx.emoji.get('error', base=True)} Out")
+                dice = "Out"
+            roster_lines.append(f"{name} · {dice}")
         return roster_lines
 
-    def _round_view_replay(
-        self,
-        ctx: GameContext,
-        *,
-        lead: str | None = None,
-        prefix_emoji: str | None = None,
-        reveal: bool = True,
-    ) -> LayoutView:
-        view = LayoutView()
-        container = Container()
-        message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
-
-        add_section(
-            container, "Players", "\n".join(self._roster_lines(ctx, reveal=reveal))
-        )
-
-        pointing = ctx.emoji.get("pointing", base=True)
-        if self.current_bid is not None:
-            bid_q, bid_v = self.current_bid
-            bidder_name = (
-                self.players[self.last_bidder].mention
-                if self.last_bidder is not None
-                else "?"
+    def _bid_summary(self, ctx: GameContext, quantities: list[int]) -> str:
+        lines = []
+        if self.current_bid is not None and self.last_bidder is not None:
+            bidder = self.players[self.last_bidder].mention_for(ctx.emoji)
+            lines.append(
+                f"**Current bid:** at least {_bid_text(*self.current_bid)} by {bidder}"
             )
-            add_body(
-                container,
-                f"{pointing} **Current bid:** {bid_q} × {self._die_emoji(ctx, bid_v)} (by {bidder_name})",
+        if self._is_max_bid():
+            lines.append("**Max bid** · No higher bid is possible.")
+        elif quantities and self._draft_quantity is not None:
+            minimum = quantities[0]
+            lowest = (minimum, self._bid_values(minimum)[0])
+            quantity, face = self._draft_quantity, self._draft_value
+            selected = (
+                _bid_text(quantity, face)
+                if face is not None
+                else f"{_dice_text(quantity)} · Choose a higher face"
             )
-        else:
-            add_body(container, f"{pointing} **Current bid:** none — opening bid")
-
-        self._add_last_round(container, ctx)
-
-        view.add_container(container)
-        return view
+            if (quantity, face) == lowest:
+                lines.append(f"**Selected bid:** {selected} (minimum)")
+            else:
+                lines.append(
+                    f"**Selected bid:** {selected} · Minimum: {_bid_text(*lowest)}"
+                )
+        return "\n".join(lines)
 
     def _finished_view(self, ctx: GameContext, winner_seat: int | None) -> LayoutView:
         view = LayoutView()
         container = Container()
         if winner_seat is not None:
-            lead = f"{self.players[winner_seat].mention} wins the match!"
+            lead = f"{self.players[winner_seat].mention_for(ctx.emoji)} wins the match!"
         else:
-            lead = "No one remains. Nobody wins the match."
+            lead = "No one remains"
         message_lead(
             container,
             lead,
@@ -682,7 +716,7 @@ class LiarsDice(Game):
             prefix_emoji="success" if winner_seat is not None else "error",
         )
         self._add_last_round(container, ctx)
-        block = history_block(self.history, ctx.emoji, limit=10)
+        block = history_block(self.history, ctx.emoji, limit=4)
         if block:
             add_body(container, block)
         view.add_container(container)
@@ -691,13 +725,12 @@ class LiarsDice(Game):
     def render_replay(
         self, ctx: GameContext, live_view: LayoutView | None
     ) -> LayoutView | None:
+        # A challenge update is already a public reveal, not another bidding turn.
+        if live_view is not None and not walk_interactive(live_view):
+            return live_view
         if len(self.alive) <= 1:
             return self._finished_view(ctx, next(iter(self.alive), None))
-        if self.current in self.alive:
-            lead = self._action_status(ctx, self.current)
-        else:
-            lead = "Bidding round"
-        return self._round_view_replay(ctx, lead=lead, prefix_emoji="loading")
+        return self._round_view(ctx, replay=True)
 
     def replay_label(self) -> str | None:
         if self.current_bid is not None:
@@ -711,42 +744,72 @@ class LiarsDice(Game):
         *,
         lead: str | None = None,
         prefix_emoji: str | None = None,
+        replay: bool = False,
     ) -> LayoutView:
-        view = self._round_view_replay(
-            ctx, lead=lead, prefix_emoji=prefix_emoji, reveal=False
+        container = Container()
+        message_lead(
+            container,
+            lead or self._action_status(ctx, self.current),
+            emoji=ctx.emoji,
+            prefix_emoji=prefix_emoji,
         )
-        container = view.containers[0]
+        if self._notice:
+            add_body(container, f"{ctx.emoji.get('error', base=True)} {self._notice}")
+        pages = self._quantity_pages()
+        if summary := self._bid_summary(ctx, pages[0]):
+            add_body(container, summary)
+        add_meta(
+            container,
+            f"{_dice_text(self._dice_in_play())} in play · {self._wild_rule()}",
+        )
+        if not replay:
+            self._add_bid_controls(container, pages)
+        add_divider(container)
+        add_section(
+            container,
+            "Revealed hands" if replay else "Players",
+            "\n".join(self._roster_lines(ctx, reveal=replay)),
+        )
+        # Replay already has a separate reveal frame for the previous round.
+        if not replay:
+            if self.history:
+                add_meta(container, f"Latest: {self.history[-1]}")
+            self._add_last_round(container, ctx)
+        return LayoutView().add_container(container)
 
+    def _add_bid_controls(self, container: Container, pages: list[list[int]]) -> None:
         at_max_bid = self._is_max_bid()
         # Picks are real moves: each one redraws the board, so the face menu
         # only offers faces that beat the current bid at the picked quantity.
-        quantity_choices = self._quantity_choices()
+        page = max(0, min(self._quantity_page, len(pages) - 1))
+        quantity_choices = self._quantity_choices(pages, page)
+        # Unicode dice (⚀–⚅) are text symbols, not valid Discord option emoji.
         value_choices = [
             SelectChoice(
-                label=f"Value {v}",
+                label=f"Face: {v}",
                 value=str(v),
-                emoji=f"die_{v}",
                 default=v == self._draft_value,
             )
             for v in self._bid_values(self._draft_quantity)
         ]
 
-        if at_max_bid:
-            add_body(container, "**Max bid — Call Liar!**")
-        elif self._draft_quantity is not None or self._draft_value is not None:
-            quantity = (
-                str(self._draft_quantity) if self._draft_quantity is not None else "?"
-            )
-            face = str(self._draft_value) if self._draft_value is not None else "?"
-            # Plain numbers: die art here would read like a revealed hand.
-            add_body(container, f"**Next bid:** {quantity} × {face}s")
-
         if quantity_choices:
+            placeholder = "Choose quantity"
+            if len(pages) > 1:
+                current_range = f"{pages[page][0]}–{pages[page][-1]}"
+                placeholder += f" · {current_range}"
+                ranges = [f"Quantity menu: {current_range}"]
+                ranges.extend(
+                    c.label
+                    for c in quantity_choices
+                    if c.value.startswith(_PAGE_PREFIX)
+                )
+                add_meta(container, " · ".join(ranges))
             row1 = ActionRow()
             row1.add_select(
                 Select(
                     source="quantity",
-                    placeholder="Choose quantity",
+                    placeholder=placeholder,
                     choices=quantity_choices,
                     disabled=at_max_bid,
                 )
@@ -758,7 +821,7 @@ class LiarsDice(Game):
             row2.add_select(
                 Select(
                     source="value",
-                    placeholder="Choose die value",
+                    placeholder="Choose a face",
                     choices=value_choices,
                     disabled=at_max_bid,
                 )
@@ -791,19 +854,18 @@ class LiarsDice(Game):
         row3.add_button(
             Button(
                 source="peek",
-                label="Peek Hand",
+                label="Peek Dice",
                 emoji="peek",
                 style=ButtonStyle.SECONDARY,
                 query=True,
             )
         )
         container.add_action_row(row3)
-        return view
 
-    def _quantity_choices(self) -> list[SelectChoice]:
+    def _quantity_choices(
+        self, pages: list[list[int]], page: int
+    ) -> list[SelectChoice]:
         """One page of legal quantities, with Lower/Higher rows past 25 options."""
-        pages = self._quantity_pages()
-        page = max(0, min(self._quantity_page, len(pages) - 1))
         choices: list[SelectChoice] = []
         if page > 0:
             lower = pages[page - 1]
@@ -815,7 +877,7 @@ class LiarsDice(Game):
             )
         choices.extend(
             SelectChoice(
-                label=str(q),
+                label=f"Quantity: {_dice_text(q)}",
                 value=str(q),
                 default=q == self._draft_quantity,
             )
@@ -843,21 +905,6 @@ class LiarsDice(Game):
 
     async def handle_query(self, seat: int, source: str, ctx: GameContext) -> bool:
         if source == "peek":
-            hand = self.hands.get(seat, [])
-            if not hand:
-                view = query_panel(
-                    ctx,
-                    title="Your dice",
-                    prefix_emoji="game",
-                    body="You have no dice left in this round.",
-                )
-            else:
-                view = query_panel(
-                    ctx,
-                    title="Your dice",
-                    prefix_emoji="game",
-                    body=self._format_hand(ctx, hand),
-                )
-            await ctx.respond_query(view)
+            await ctx.respond_query(self._private_view(ctx, seat))
             return True
         return await super().handle_query(seat, source, ctx)

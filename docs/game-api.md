@@ -40,16 +40,18 @@ All rules randomness must come from `self.rng`. `play()` must not read wall-cloc
 
 ## Versions
 
-This host is **platform 3.4.0**.
+This host is **platform 3.5.0**.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
 | `version`          | This plugin’s semver (Tic-Tac-Toe 1.0.0 vs Coup 1.0.0 are unrelated) |
 | `platform_version` | The game API this plugin was written for                             |
 
-`parse_version(value)` reads `major.minor.patch` (minor/patch optional). `platform_satisfies(required, host=PLATFORM_VERSION)` is true when majors match and the host is ≥ the target. A 3.0.0 game runs on 3.1.0 through 3.4.0; a 3.4.0 game does not run on 3.3.0; a 4.0.0 game does not run on 3.x.
+`parse_version(value)` reads `major.minor.patch` (minor/patch optional). `platform_satisfies(required, host=PLATFORM_VERSION)` is true when majors match and the host is ≥ the target. A 3.0.0 game runs on 3.1.0 through 3.5.0; a 3.5.0 game does not run on 3.4.0; a 4.0.0 game does not run on 3.x.
 
-`changelog.toml` is not a load gate. Players see it in `/strife about` → Changes. Keep the latest `[[release]].version` in sync with `plugin.toml`. Host notes: `changelog/bot.toml`, `changelog/platform.toml`.
+`changelog.toml` is not a load gate. Players see it in `/strife about` → What’s New. Keep the latest `[[release]].version` in sync with `plugin.toml`. Host notes: `changelog/bot.toml`, `changelog/platform.toml`.
+
+**New in 3.5.0:** Replay views can put `DeferredViewFile(render, filename, description)` in `LayoutView.files` instead of rendering every image up front. Import it from `strife.presentation.components`. Give `render` an immutable snapshot of that frame, not a reference to the live board. It must return the same bytes on repeated requests. Use `ViewFile` for live attachments.
 
 ## Required methods
 

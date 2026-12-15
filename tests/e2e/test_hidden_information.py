@@ -788,9 +788,7 @@ async def test_removed_and_taken_over_seats_lose_private_access(boot) -> None:
     carol_hands = sum(1 for m in harness.carol.dms() if _DICE_HAND in text(m))
     assert carol_hands >= 1
 
-    result = await harness.carol.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.carol.slash_and_confirm_forfeit(channel=thread.id)
     assert harness.shows(result.text(), "match.forfeited"), result.text()
     public.capture(harness, thread.id)
 

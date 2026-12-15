@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import re
+import secrets
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -29,9 +30,9 @@ from tests.harness.render import (
     all_public_text,
     buttons,
     custom_id_for,
+    find_live_rematch,
     modal_fields,
     private_blob,
-    find_live_rematch,
     refresh_message,
     selects,
     shows_user,
@@ -94,9 +95,7 @@ def _card_shows_setting(
     lines = card.splitlines()
     if f"{title}: {value}" in lines:
         return True
-    suffix = harness.t(
-        "lobby.rule_adjusted", rule="", requested=value, players=players
-    )
+    suffix = harness.t("lobby.rule_adjusted", rule="", requested=value, players=players)
     return any(
         line.startswith(f"{title}: ") and line.endswith(suffix) for line in lines
     )
@@ -127,25 +126,37 @@ async def _wait_live(harness: BotHarness, thread_id: int):
         row = await harness.match_row(thread_id=thread_id)
         return bool(row and row["status"] == "live" and row["board_message_id"])
 
-    await harness.wait_for(_ready, timeout=25, message=f"thread {thread_id} did not go live")
+    await harness.wait_for(
+        _ready, timeout=25, message=f"thread {thread_id} did not go live"
+    )
     return await harness.match_row(thread_id=thread_id)
 
 
-async def _board_with(harness: BotHarness, thread_id: int, source: str) -> dict[str, Any]:
+async def _board_with(
+    harness: BotHarness, thread_id: int, source: str
+) -> dict[str, Any]:
     def _found() -> bool:
         for message in reversed(harness.thread_messages(thread_id)):
-            if any(button.source == source and not button.disabled for button in buttons(message)):
+            if any(
+                button.source == source and not button.disabled
+                for button in buttons(message)
+            ):
                 return True
         return False
 
     await harness.wait_for(_found, timeout=15, message=f"no enabled {source} control")
     for message in reversed(harness.thread_messages(thread_id)):
-        if any(button.source == source and not button.disabled for button in buttons(message)):
+        if any(
+            button.source == source and not button.disabled
+            for button in buttons(message)
+        ):
             return message
     raise AssertionError(source)
 
 
-async def _assigned_roles(harness: BotHarness, thread_id: int) -> tuple[list[str], dict]:
+async def _assigned_roles(
+    harness: BotHarness, thread_id: int
+) -> tuple[list[str], dict]:
     row = None
 
     async def _ready() -> bool:
@@ -159,7 +170,9 @@ async def _assigned_roles(harness: BotHarness, thread_id: int) -> tuple[list[str
     await harness.wait_for(_ready, timeout=15, message="roles_assigned was not logged")
     assert row is not None
     moves = await harness.moves(int(row["id"]))
-    args = next(move["arguments"] for move in moves if move["source"] == "roles_assigned")
+    args = next(
+        move["arguments"] for move in moves if move["source"] == "roles_assigned"
+    )
     if isinstance(args, str):
         args = json.loads(args)
     roles = [str(value) for value in (args.get("roles") or {}).values()]
@@ -182,7 +195,9 @@ async def _night(user: FakeUser, thread_id: int, source: str, target: FakeUser) 
         for sel in selects(message):
             if sel.source != source or sel.disabled or not sel.options:
                 continue
-            value = next((item for label, item in sel.options if label == target.name), None)
+            value = next(
+                (item for label, item in sel.options if label == target.name), None
+            )
             if value is None:
                 continue
             await user.select(message, [value], source=source)
@@ -199,7 +214,9 @@ async def _night(user: FakeUser, thread_id: int, source: str, target: FakeUser) 
     for sel in selects(panel):
         if sel.source != source or not sel.options:
             continue
-        value = next((item for label, item in sel.options if label == target.name), None)
+        value = next(
+            (item for label, item in sel.options if label == target.name), None
+        )
         if value is None:
             continue
         await user.select(panel, [value], source=source)
@@ -290,9 +307,14 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
         return all_public_text(harness, thread_id).lower()
 
     def _counts(roles: list[str]) -> dict[str, int]:
-        return {role: roles.count(role) for role in ("mafia", "doctor", "detective", "villager")}
+        return {
+            role: roles.count(role)
+            for role in ("mafia", "doctor", "detective", "villager")
+        }
 
-    async def _scenario(humans: list[FakeUser], settings: dict[str, Any] | None) -> tuple[str, list[str]]:
+    async def _scenario(
+        humans: list[FakeUser], settings: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
         lobby = await create_lobby(harness, humans[0], "mafia")
         if len(humans) > 1:
             lobby = await join_lobby(harness, lobby, *humans[1:])
@@ -329,7 +351,9 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
     )
     expected = {"mafia": 1, "doctor": 0, "detective": 0, "villager": 3}
     if _counts(roles) != expected:
-        problems.append(f"4p with 4 mafia requested should deal {expected}, dealt {roles}")
+        problems.append(
+            f"4p with 4 mafia requested should deal {expected}, dealt {roles}"
+        )
     stated = await _dealt_setup(thread.id)
     for phrase in ("1 mafia (capped from 4)", "no doctor", "no detective"):
         if phrase not in stated:
@@ -359,13 +383,17 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
     )
     expected = {"mafia": 1, "doctor": 1, "detective": 0, "villager": 3}
     if _counts(roles) != expected:
-        problems.append(f"5p with default settings should deal {expected}, dealt {roles}")
+        problems.append(
+            f"5p with default settings should deal {expected}, dealt {roles}"
+        )
     stated = await _dealt_setup(thread.id)
     for phrase in ("1 mafia (capped from 2), doctor", "no detective"):
         if phrase not in stated:
             problems.append(f"5p thread did not state {phrase!r}\n{stated[-700:]}")
     if "no doctor" in stated:
-        problems.append(f"5p thread said 'no doctor' but dealt {roles}\n{stated[-700:]}")
+        problems.append(
+            f"5p thread said 'no doctor' but dealt {roles}\n{stated[-700:]}"
+        )
     await _abandon(harness, thread.id, *five)
     assert not problems, "\n".join(problems)
 
@@ -373,9 +401,15 @@ async def test_mafia_lobby_rules_match_the_dealt_roles(harness: BotHarness) -> N
 async def test_access_lists_cover_every_user_within_discord_limits(
     harness: BotHarness,
 ) -> None:
-    blocked = _make_users(harness, [f"bl{i:02d}" for i in range(25)] + ["ZzBlacklistTarget"])
-    approved = _make_users(harness, [f"pa{i:02d}" for i in range(25)] + ["ZzPreapproveTarget"])
-    pending = _make_users(harness, [f"rq{i:02d}" for i in range(25)] + ["ZzPendingTarget"])
+    blocked = _make_users(
+        harness, [f"bl{i:02d}" for i in range(25)] + ["ZzBlacklistTarget"]
+    )
+    approved = _make_users(
+        harness, [f"pa{i:02d}" for i in range(25)] + ["ZzPreapproveTarget"]
+    )
+    pending = _make_users(
+        harness, [f"rq{i:02d}" for i in range(25)] + ["ZzPendingTarget"]
+    )
     lobby = await create_lobby(harness, harness.alice, "tictactoe", private=True)
 
     added = None
@@ -408,16 +442,22 @@ async def test_access_lists_cover_every_user_within_discord_limits(
         user="ZzPendingTarget",
     )
     if str(pending[-1].id) not in _choice_values(approve_choices):
-        problems.append(f"approve autocomplete missed the 26th request: {approve_choices}")
+        problems.append(
+            f"approve autocomplete missed the 26th request: {approve_choices}"
+        )
     approve = next((sel for sel in selects(lobby) if sel.source == "approve"), None)
     deny = next((sel for sel in selects(lobby) if sel.source == "deny"), None)
-    if approve is None or not any(value == str(pending[-1].id) for _, value in approve.options):
+    if approve is None or not any(
+        value == str(pending[-1].id) for _, value in approve.options
+    ):
         count = 0 if approve is None else len(approve.options)
         problems.append(
             f"lobby approve menu omits ZzPendingTarget while the card counts 26 "
             f"(menu options={count})"
         )
-    if deny is None or not any(value == str(pending[-1].id) for _, value in deny.options):
+    if deny is None or not any(
+        value == str(pending[-1].id) for _, value in deny.options
+    ):
         count = 0 if deny is None else len(deny.options)
         problems.append(f"lobby deny menu omits ZzPendingTarget (menu options={count})")
 
@@ -461,15 +501,23 @@ async def test_access_lists_cover_every_user_within_discord_limits(
             ("remove_blacklist", "blacklist"),
             ("revoke_approval", "preapprove"),
         ):
-            sel = next((item for item in selects(access) if item.source == source), None)
+            sel = next(
+                (item for item in selects(access) if item.source == source), None
+            )
             if sel is None:
                 problems.append(f"access tab has no {source} menu")
                 continue
             if len(sel.options) > 25:
                 problems.append(f"{label} menu has {len(sel.options)} options")
             names = " ".join(lab for lab, _value in sel.options)
-            if blocked[0].name not in names and approved[0].name not in names and "User ID:" in names:
-                problems.append(f"{label} menu shows raw user ids instead of names: {sel.options[:2]}")
+            if (
+                blocked[0].name not in names
+                and approved[0].name not in names
+                and "User ID:" in names
+            ):
+                problems.append(
+                    f"{label} menu shows raw user ids instead of names: {sel.options[:2]}"
+                )
         for issue in _limit_issues(access):
             problems.append(f"access tab {issue}")
     assert not problems, "\n".join(problems)
@@ -478,7 +526,11 @@ async def test_access_lists_cover_every_user_within_discord_limits(
 @pytest.mark.timeout(150)
 async def test_detective_result_is_delivered_when_dms_are_closed(boot) -> None:
     harness = await boot(
-        defaults={"turn_timeout_seconds": 40, "turn_warning_seconds": 10, "play_hang_seconds": 50},
+        defaults={
+            "turn_timeout_seconds": 40,
+            "turn_warning_seconds": 10,
+            "play_hang_seconds": 50,
+        },
         games={"mafia": {"turn_timeout_seconds": 40}},
     )
     humans = [
@@ -496,13 +548,20 @@ async def test_detective_result_is_delivered_when_dms_are_closed(boot) -> None:
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None
     seats = await harness.player_seats(int(row["id"]))
-    by_seat = {seat: next(human for human in humans if human.id == user_id) for user_id, seat in seats.items()}
+    by_seat = {
+        seat: next(human for human in humans if human.id == user_id)
+        for user_id, seat in seats.items()
+    }
     # roles_assigned values are in seat order of the dict; map via the move args.
     moves = await harness.moves(int(row["id"]))
-    args = next(move["arguments"] for move in moves if move["source"] == "roles_assigned")
+    args = next(
+        move["arguments"] for move in moves if move["source"] == "roles_assigned"
+    )
     if isinstance(args, str):
         args = json.loads(args)
-    role_by_seat = {int(seat): str(role) for seat, role in (args.get("roles") or {}).items()}
+    role_by_seat = {
+        int(seat): str(role) for seat, role in (args.get("roles") or {}).items()
+    }
     by_role: dict[str, list[FakeUser]] = {}
     for seat, role in role_by_seat.items():
         by_role.setdefault(role, []).append(by_seat[seat])
@@ -520,7 +579,9 @@ async def test_detective_result_is_delivered_when_dms_are_closed(boot) -> None:
         current = await harness.moves(int(row["id"]))
         return any(move["source"] == "detective_reveal" for move in current)
 
-    await harness.wait_for(_revealed, timeout=20, message="detective investigation never resolved")
+    await harness.wait_for(
+        _revealed, timeout=20, message="detective investigation never resolved"
+    )
     private = private_blob(detective)
     public = all_public_text(harness, thread.id)
     assert "is **TOWN**" not in public and "is **MAFIA**" not in public, public[-600:]
@@ -530,7 +591,11 @@ async def test_detective_result_is_delivered_when_dms_are_closed(boot) -> None:
 @pytest.mark.timeout(150)
 async def test_mafia_and_spyfall_resume_with_the_same_secrets(boot) -> None:
     harness = await boot(
-        defaults={"turn_timeout_seconds": 60, "turn_warning_seconds": 15, "play_hang_seconds": 60},
+        defaults={
+            "turn_timeout_seconds": 60,
+            "turn_warning_seconds": 15,
+            "play_hang_seconds": 60,
+        },
         games={
             "mafia": {"turn_timeout_seconds": 60},
             "spyfall": {"turn_timeout_seconds": 60},
@@ -553,16 +618,22 @@ async def test_mafia_and_spyfall_resume_with_the_same_secrets(boot) -> None:
     else:
         after = await _peek(harness.alice, thread.id)
         if role.group(1) not in after:
-            problems.append(f"mafia role changed across restart: {before!r} -> {after!r}")
+            problems.append(
+                f"mafia role changed across restart: {before!r} -> {after!r}"
+            )
     if any(occupancy(harness, user.id) is not None for user in humans):
         await _abandon(harness, thread.id, *humans)
 
     spy_humans = [harness.alice, harness.bob, harness.carol]
-    thread = await start_match(harness, "spyfall", creator=spy_humans[0], joiners=spy_humans[1:])
+    thread = await start_match(
+        harness, "spyfall", creator=spy_humans[0], joiners=spy_humans[1:]
+    )
     board = await _board_with(harness, thread.id, "peek")
     location_menu = next(sel for sel in selects(board) if sel.source == "location")
     if len(location_menu.options) > 25:
-        problems.append(f"spyfall location menu has {len(location_menu.options)} options")
+        problems.append(
+            f"spyfall location menu has {len(location_menu.options)} options"
+        )
     public = all_public_text(harness, thread.id)
     if "You are the spy" in public or "Secret location:" in public:
         problems.append("spyfall public thread contains a private briefing")
@@ -574,7 +645,9 @@ async def test_mafia_and_spyfall_resume_with_the_same_secrets(boot) -> None:
         pass
     row = await harness.match_row(thread_id=thread.id)
     if row is None or row["status"] != "live":
-        problems.append(f"spyfall resume status {None if row is None else row['status']}")
+        problems.append(
+            f"spyfall resume status {None if row is None else row['status']}"
+        )
     else:
         for user in spy_humans:
             again = await _peek(user, thread.id)
@@ -582,7 +655,9 @@ async def test_mafia_and_spyfall_resume_with_the_same_secrets(boot) -> None:
                 if "You are the spy" not in again:
                     problems.append(f"{user.name} lost the spy briefing after restart")
             else:
-                locations = [loc for loc in SpyfallRules.LOCATIONS if loc in peeks[user.id]]
+                locations = [
+                    loc for loc in SpyfallRules.LOCATIONS if loc in peeks[user.id]
+                ]
                 if not locations or locations[0] not in again:
                     problems.append(
                         f"{user.name} location changed across restart: {peeks[user.id]!r} -> {again!r}"
@@ -591,7 +666,9 @@ async def test_mafia_and_spyfall_resume_with_the_same_secrets(boot) -> None:
 
 
 @pytest.mark.timeout(180)
-async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarness) -> None:
+async def test_player_counts_and_setting_bounds_for_every_game(
+    harness: BotHarness,
+) -> None:
     base = [harness.bob, harness.carol, harness.dave, harness.eve, harness.owner]
     pool = base + _make_users(harness, [f"qa{i:02d}" for i in range(7)])
     problems: list[str] = []
@@ -611,7 +688,10 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
             lobby = await create_lobby(harness, harness.alice, key)
             before = _thread_ids(harness)
             current = refresh_message(harness, lobby)
-            if any(button.source == "ready" and not button.disabled for button in buttons(current)):
+            if any(
+                button.source == "ready" and not button.disabled
+                for button in buttons(current)
+            ):
                 await harness.alice.click(current, source="ready")
                 await harness.settle()
             if _thread_ids(harness) - before:
@@ -659,98 +739,144 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
             lobby = await create_lobby(harness, harness.alice, key)
             for option in meta.settings:
                 view = await _rules(lobby)
-                title = option.title
+                title = (
+                    "Host Color" if option.title == "Creator Color" else option.title
+                )
                 if option.type == OptionType.BOOL:
                     for raw, label in (("false", off), ("true", on)):
                         view = await _rules(lobby)
                         sel = next(
                             item
                             for item in selects(view)
-                            if item.source == "opt" and title.lower() in (item.placeholder or "").lower()
+                            if item.source == "opt"
+                            and title.lower() in (item.placeholder or "").lower()
                         )
                         await harness.alice.select(view, [raw], custom_id=sel.custom_id)
                         card = text(refresh_message(harness, lobby))
-                        if not _card_shows_setting(harness, card, title, label, players=1):
-                            problems.append(f"{key} {title} did not stick at {label}: {card[-300:]}")
+                        if not _card_shows_setting(
+                            harness, card, title, label, players=1
+                        ):
+                            problems.append(
+                                f"{key} {title} did not stick at {label}: {card[-300:]}"
+                            )
                     view = await _rules(lobby)
                     sel = next(
                         item
                         for item in selects(view)
-                        if item.source == "opt" and title.lower() in (item.placeholder or "").lower()
+                        if item.source == "opt"
+                        and title.lower() in (item.placeholder or "").lower()
                     )
-                    forged = await harness.bob.select(view, ["false"], custom_id=sel.custom_id)
+                    forged = await harness.bob.select(
+                        view, ["false"], custom_id=sel.custom_id
+                    )
                     card = text(refresh_message(harness, lobby))
-                    if _card_shows_setting(
-                        harness, card, title, off, players=1
-                    ) and not _card_shows_setting(harness, card, title, on, players=1):
-                        if not harness.shows(forged.text(), "lobby.creator_only"):
-                            problems.append(f"{key} non-creator changed {title}")
+                    if not harness.shows(forged.text(), "lobby.creator_only"):
+                        problems.append(f"{key} missing host-only error for {title}")
+                    if not _card_shows_setting(harness, card, title, on, players=1):
+                        problems.append(f"{key} non-host changed {title}")
                     view = await _rules(lobby)
                     sel = next(
                         item
                         for item in selects(view)
-                        if item.source == "opt" and title.lower() in (item.placeholder or "").lower()
+                        if item.source == "opt"
+                        and title.lower() in (item.placeholder or "").lower()
                     )
-                    forged = await harness.alice.select(view, ["yes"], custom_id=sel.custom_id)
+                    forged = await harness.alice.select(
+                        view, ["yes"], custom_id=sel.custom_id
+                    )
                     card = text(refresh_message(harness, lobby))
                     if _card_shows_setting(
                         harness, card, title, off, players=1
                     ) and not harness.shows(forged.text(), "common.error"):
-                        problems.append(f"{key} forged bool 'yes' stored {title} as off")
+                        problems.append(
+                            f"{key} forged bool 'yes' stored {title} as off"
+                        )
                     rejected = await harness.alice.slash(
                         "strife", subcommand="lobby option", key=option.key, value="yes"
                     )
                     if not harness.shows(rejected.text(), "lobby.invalid_option_value"):
-                        problems.append(f"{key} slash bool 'yes': {rejected.text()[:200]}")
+                        problems.append(
+                            f"{key} slash bool 'yes': {rejected.text()[:200]}"
+                        )
                 elif option.type == OptionType.INT:
-                    minimum_i, maximum_i = int(option.minimum or 0), int(option.maximum or 0)
+                    minimum_i, maximum_i = (
+                        int(option.minimum or 0),
+                        int(option.maximum or 0),
+                    )
                     span = maximum_i - minimum_i + 1
+                    modal_label = harness.t(
+                        "lobby.set_int_option_button", title=title.partition(" (")[0]
+                    )
                     for bound in (minimum_i, maximum_i):
                         if span <= 25:
                             view = await _rules(lobby)
                             sel = next(
                                 item
                                 for item in selects(view)
-                                if item.source == "opt" and title.lower() in (item.placeholder or "").lower()
+                                if item.source == "opt"
+                                and title.lower() in (item.placeholder or "").lower()
                             )
-                            await harness.alice.select(view, [str(bound)], custom_id=sel.custom_id)
+                            await harness.alice.select(
+                                view, [str(bound)], custom_id=sel.custom_id
+                            )
                         else:
                             view = await _rules(lobby)
                             button = next(
                                 item
                                 for item in buttons(view)
-                                if item.source == "opt_modal" and title.lower() in (item.label or "").lower()
+                                if item.source == "opt_modal"
+                                and item.label == modal_label
                             )
-                            opened = await harness.alice.click(view, custom_id=button.custom_id)
+                            opened = await harness.alice.click(
+                                view, custom_id=button.custom_id
+                            )
                             assert opened.modal, f"{key} {title} did not open a modal"
                             await harness.alice.submit_modal(
                                 opened, **modal_fields(opened.modal, str(bound))
                             )
                         card = text(refresh_message(harness, lobby))
-                        if not _card_shows_setting(harness, card, title, bound, players=1):
-                            problems.append(f"{key} {title} did not stick at {bound}: {card[-300:]}")
+                        if not _card_shows_setting(
+                            harness, card, title, bound, players=1
+                        ):
+                            problems.append(
+                                f"{key} {title} did not stick at {bound}: {card[-300:]}"
+                            )
                     for bad in (str(minimum_i - 1), str(maximum_i + 1), "abc"):
                         rejected = await harness.alice.slash(
-                            "strife", subcommand="lobby option", key=option.key, value=bad
+                            "strife",
+                            subcommand="lobby option",
+                            key=option.key,
+                            value=bad,
                         )
-                        ok = harness.shows(rejected.text(), "lobby.int_option_out_of_range") or harness.shows(
-                            rejected.text(), "lobby.invalid_int_option"
-                        )
+                        ok = harness.shows(
+                            rejected.text(), "lobby.int_option_out_of_range"
+                        ) or harness.shows(rejected.text(), "lobby.invalid_int_option")
                         if not ok:
-                            problems.append(f"{key} slash {title}={bad}: {rejected.text()[:200]}")
+                            problems.append(
+                                f"{key} slash {title}={bad}: {rejected.text()[:200]}"
+                            )
                     if span > 25:
                         view = await _rules(lobby)
                         button = next(
                             item
                             for item in buttons(view)
-                            if item.source == "opt_modal" and title.lower() in (item.label or "").lower()
+                            if item.source == "opt_modal" and item.label == modal_label
                         )
-                        opened = await harness.alice.click(view, custom_id=button.custom_id)
+                        opened = await harness.alice.click(
+                            view, custom_id=button.custom_id
+                        )
                         rejected = await harness.alice.submit_modal(
                             opened, **modal_fields(opened.modal, "abc")
                         )
-                        if not harness.shows(rejected.text(), "lobby.invalid_int_option") and "whole number" not in rejected.text().lower():
-                            problems.append(f"{key} modal {title}=abc: {rejected.text()[:200]}")
+                        if (
+                            not harness.shows(
+                                rejected.text(), "lobby.invalid_int_option"
+                            )
+                            and "whole number" not in rejected.text().lower()
+                        ):
+                            problems.append(
+                                f"{key} modal {title}=abc: {rejected.text()[:200]}"
+                            )
                         opened = await harness.alice.click(
                             harness.discord.get_message(int(view["id"])) or view,
                             custom_id=button.custom_id,
@@ -758,24 +884,41 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                         rejected = await harness.alice.submit_modal(
                             opened, **modal_fields(opened.modal, str(maximum_i + 1))
                         )
-                        if not harness.shows(rejected.text(), "lobby.int_option_out_of_range") and "between" not in rejected.text().lower():
+                        if (
+                            not harness.shows(
+                                rejected.text(), "lobby.int_option_out_of_range"
+                            )
+                            and "between" not in rejected.text().lower()
+                        ):
                             problems.append(
                                 f"{key} modal {title}={maximum_i + 1}: {rejected.text()[:200]}"
                             )
                 else:
-                    for value in (option.choices or ())[:1] + (option.choices or ())[-1:]:
+                    for value in (option.choices or ())[:1] + (option.choices or ())[
+                        -1:
+                    ]:
                         view = await _rules(lobby)
                         sel = next(
                             item
                             for item in selects(view)
-                            if item.source == "opt" and title.lower() in (item.placeholder or "").lower()
+                            if item.source == "opt"
+                            and title.lower() in (item.placeholder or "").lower()
                         )
-                        await harness.alice.select(view, [value], custom_id=sel.custom_id)
+                        label = "Host" if value == "creator" else value.capitalize()
+                        if (label, value) not in sel.options:
+                            problems.append(
+                                f"{key} {title} missing choice {label}={value}"
+                            )
+                        await harness.alice.select(
+                            view, [value], custom_id=sel.custom_id
+                        )
                         card = text(refresh_message(harness, lobby))
                         if not _card_shows_setting(
-                            harness, card, title, value.capitalize(), players=1
+                            harness, card, title, label, players=1
                         ):
-                            problems.append(f"{key} {title} did not stick at {value}: {card[-300:]}")
+                            problems.append(
+                                f"{key} {title} did not stick at {value}: {card[-300:]}"
+                            )
                     rejected = await harness.alice.slash(
                         "strife",
                         subcommand="lobby option",
@@ -783,7 +926,9 @@ async def test_player_counts_and_setting_bounds_for_every_game(harness: BotHarne
                         value="not-a-real-choice",
                     )
                     if not harness.shows(rejected.text(), "lobby.invalid_option_value"):
-                        problems.append(f"{key} slash bad choice: {rejected.text()[:200]}")
+                        problems.append(
+                            f"{key} slash bad choice: {rejected.text()[:200]}"
+                        )
             await _end_lobby(harness.alice)
         except Exception as exc:  # noqa: BLE001
             problems.append(f"{key} setup failed: {type(exc).__name__}: {exc}")
@@ -810,7 +955,17 @@ async def test_forfeit_stats_replay_and_board_limits_for_every_game(
         key = meta.key
         bots = meta.player_count.min_players - 1
         try:
-            thread = await start_match(harness, key, creator=harness.alice, bots=bots)
+            with contextlib.ExitStack() as patches:
+                if key == "mafia":
+                    # The first draw is the lobby ID. Seed 3 gives Alice the night
+                    # action so bots cannot eliminate her before she can forfeit.
+                    entropy = patches.enter_context(
+                        patch("strife.matchmaking.lobby_flow.secrets")
+                    )
+                    entropy.randbits.side_effect = (secrets.randbits(63), 3)
+                thread = await start_match(
+                    harness, key, creator=harness.alice, bots=bots
+                )
             row = await _wait_live(harness, thread.id)
         except Exception as exc:  # noqa: BLE001
             problems.append(f"{key} did not start: {type(exc).__name__}: {exc}")
@@ -835,20 +990,26 @@ async def test_forfeit_stats_replay_and_board_limits_for_every_game(
             "strife", subcommand="replay", match=code, channel=harness.games_channel_id
         )
         if not harness.shows(live_replay.text(), "common.replay_still_live"):
-            problems.append(f"{key} live replay was not refused: {live_replay.text()[:240]}")
+            problems.append(
+                f"{key} live replay was not refused: {live_replay.text()[:240]}"
+            )
         reply = await forfeit(harness.alice, thread.id)
         try:
             finished = await harness.wait_status(
                 match_id, "completed", "abandoned", timeout=25
             )
         except AssertionError as exc:
-            problems.append(f"{key} did not finish after forfeit ({reply[:160]!r}): {exc}")
+            problems.append(
+                f"{key} did not finish after forfeit ({reply[:160]!r}): {exc}"
+            )
             harness.discord.user_delete_channel(thread.id)
             await harness.settle()
             continue
         results = await harness.player_results(match_id)
         if results.get(harness.alice.id) != "loss":
-            problems.append(f"{key} forfeiter result {results} status {finished['status']}")
+            problems.append(
+                f"{key} forfeiter result {results} status {finished['status']}"
+            )
         stats = await harness.db.fetchrow(
             "SELECT wins, losses, draws, played FROM user_game_stats "
             "WHERE user_id = $1 AND game_key = $2",
@@ -863,7 +1024,9 @@ async def test_forfeit_stats_replay_and_board_limits_for_every_game(
             harness.alice.id,
         )
         if bot_stats:
-            problems.append(f"{key} wrote stats for other users { [row['user_id'] for row in bot_stats] }")
+            problems.append(
+                f"{key} wrote stats for other users {[row['user_id'] for row in bot_stats]}"
+            )
         profile = await harness.alice.slash("strife", subcommand="profile", game=key)
         if harness.shows(profile.text(), "common.error") or not profile.text().strip():
             problems.append(f"{key} profile: {profile.text()[:240]}")
@@ -914,10 +1077,16 @@ async def test_one_session_thread_delete_rematch_and_afk(harness: BotHarness) ->
     row = await harness.match_row(thread_id=thread.id)
     if row is not None and row["status"] == "live":
         problems.append("deleting the game thread left the match live")
-    if occupancy(harness, harness.carol.id) is not None or occupancy(harness, harness.dave.id) is not None:
+    if (
+        occupancy(harness, harness.carol.id) is not None
+        or occupancy(harness, harness.dave.id) is not None
+    ):
         problems.append("deleting the game thread left a player seated")
 
-    if occupancy(harness, harness.alice.id) is None and occupancy(harness, harness.bob.id) is None:
+    if (
+        occupancy(harness, harness.alice.id) is None
+        and occupancy(harness, harness.bob.id) is None
+    ):
         thread = await start_match(
             harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
         )
@@ -927,7 +1096,11 @@ async def test_one_session_thread_delete_rematch_and_afk(harness: BotHarness) ->
             for message in harness.discord.messages_in(harness.games_channel_id)
         }
         await forfeit(harness.alice, thread.id)
-        await harness.wait_status(int((await harness.match_row(thread_id=thread.id))["id"]), "completed", "abandoned")
+        await harness.wait_status(
+            int((await harness.match_row(thread_id=thread.id))["id"]),
+            "completed",
+            "abandoned",
+        )
         try:
             vote = find_live_rematch(harness)
         except AssertionError as exc:
@@ -935,7 +1108,9 @@ async def test_one_session_thread_delete_rematch_and_afk(harness: BotHarness) ->
             vote = None
         if vote is not None:
             first = await harness.alice.click(vote, source="vote")
-            second = await harness.bob.click(refresh_message(harness, vote), source="vote")
+            second = await harness.bob.click(
+                refresh_message(harness, vote), source="vote"
+            )
             await harness.settle()
             vote_text = f"{first.text()[:180]} | {second.text()[:180]}"
 
@@ -960,12 +1135,17 @@ async def test_one_session_thread_delete_rematch_and_afk(harness: BotHarness) ->
             lobbies = _new_lobbies()
             if len(lobbies) != 1:
                 problems.append(f"rematch created {len(lobbies)} lobbies ({vote_text})")
-            elif "First Move: Creator" not in text(lobbies[0]):
-                problems.append(f"rematch did not keep first move: {text(lobbies[0])[-300:]}")
+            elif "First Move: Host" not in text(lobbies[0]):
+                problems.append(
+                    f"rematch did not keep first move: {text(lobbies[0])[-300:]}"
+                )
             await _end_lobby(harness.alice)
             await _end_lobby(harness.bob)
 
-    if occupancy(harness, harness.eve.id) is None and occupancy(harness, harness.owner.id) is None:
+    if (
+        occupancy(harness, harness.eve.id) is None
+        and occupancy(harness, harness.owner.id) is None
+    ):
         thread = await start_match(
             harness, "tictactoe", creator=harness.eve, joiners=[harness.owner]
         )

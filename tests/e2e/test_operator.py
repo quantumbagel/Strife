@@ -468,7 +468,7 @@ async def test_dbreset_refused_while_live_then_wipes_and_remigrates(
     still = await harness.match_row(thread_id=thread.id)
     assert still is not None and still["status"] == "live"
 
-    await harness.alice.slash("strife", subcommand="forfeit", channel=thread.id)
+    await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
 
     async def _match_done() -> bool:
         row = await harness.match_row(thread_id=thread.id)

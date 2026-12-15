@@ -6,28 +6,28 @@ Slash starts things. A channel message seats the table. A public thread is the m
 
 ## 1. Four surfaces
 
-| Surface | Where | For |
-|---------|--------|-----|
-| **Slash** | Guild text channels | Start a lobby, look things up, forfeit, text moves (Chess) |
-| **Lobby message** | Public channel (or the guild default) | Join, leave, ready, creator tools |
-| **Game thread** | `{Game} (#{code})` | Header + board. Clicks are moves or peeks |
-| **Ephemeral** | Only the clicker | Catalog, settings, profile, replay, about, errors, toasts |
+| Surface           | Where                                 | For                                                        |
+| ----------------- | ------------------------------------- | ---------------------------------------------------------- |
+| **Slash**         | Guild text channels                   | Start a lobby, look things up, forfeit, text moves (Chess) |
+| **Lobby message** | Public channel (or the guild default) | Join, leave, ready, creator tools                          |
+| **Game thread**   | `{Game} (#{code})`                    | Header + board. Clicks are moves or peeks                  |
+| **Ephemeral**     | Only the clicker                      | Catalog, settings, profile, replay, about, errors, toasts  |
 
 - Catalog / About / Profile must not become the public lobby by responding on themselves. They post to the channel (or the guild default).
 - Lobby buttons and slash fallbacks call the same code.
-- `/strife forfeit` is in-game only. Leaving a lobby is Leave.
+- `/strife forfeit` and the recovery button open a private confirmation bound to the player and match. Leaving a lobby is Leave.
 - Games build `LayoutView` trees. The host compiles, routes, times out, persists, and talks to Discord.
 
 ## 2. Roles
 
-| Role | Who | May |
-|------|-----|-----|
-| Anyone in a guild | In a server the bot is in | `/play`, catalog, profile, replay, about; join **public** lobbies |
-| Lobby member | Seated human, location `lobby` | Leave, ready, **view** settings |
-| Lobby creator | `lobby.creator_id` (transfers if they leave) | Privacy, rules, bots, kick, blacklist, approve, end lobby |
-| Match player | Human seat in a live game, not bot-taken-over | Board clicks, peek, game slash, `/strife forfeit` |
-| Guild administrator | Discord Administrator | `/strife server` |
-| Bot owner | `STRIFE_OWNER_IDS` | `strife/…` (no mention) |
+| Role                | Who                                           | May                                                               |
+| ------------------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| Anyone in a guild   | In a server the bot is in                     | `/play`, catalog, profile, replay, about; join **public** lobbies |
+| Lobby member        | Seated human, location `lobby`                | Leave, ready, **view** settings                                   |
+| Lobby creator       | `lobby.creator_id` (transfers if they leave)  | Privacy, rules, bots, kick, blacklist, approve, end lobby         |
+| Match player        | Human seat in a live game, not bot-taken-over | Board clicks, peek, game slash, `/strife forfeit`                 |
+| Guild administrator | Discord Administrator                         | `/strife server`                                                  |
+| Bot owner           | `STRIFE_OWNER_IDS`                            | `strife/…` (no mention)                                           |
 
 A user is in at most one lobby or one game (`SessionRegistries.user_location`). Rematch, forfeit, timeout, and start must update that map with the session/lobby change.
 
@@ -35,20 +35,20 @@ A user is in at most one lobby or one game (`SessionRegistries.user_location`). 
 
 ### 3.1 Slash
 
-| Command | Parameters | Who | Does |
-|---------|------------|-----|------|
-| `/play` | `game` required, `private` optional | Anyone | Public-channel lobby. Creator is seated |
-| `/strife catalog` | `page` optional | Anyone | Ephemeral browse. **Play** posts a lobby (always public) |
-| `/strife profile` | `user`, `game`, `page` | Anyone | Stats + recent matches |
-| `/strife replay` | `match` (6 chars, case-insensitive) | Anyone | Ephemeral replay. Nav is owner-gated on that message |
-| `/strife forfeit` | — | Match player | Forfeit. **Error if the caller is only in a lobby** |
-| `/strife settings` | — | Lobby member | Settings. Members read-only; creator edits. No `private` shortcut |
-| `/strife server` | — | Administrator | Default lobby channel |
-| `/strife about` | — | Anyone | About / attributions / Changes |
-| `/strife lobby join` | `creator` | Anyone | Join that creator’s lobby |
-| `/strife lobby leave` | — | Lobby member | Leave |
-| `/strife lobby ready` | — | Lobby member | Toggle ready |
-| `/<game> …` | From `slash_moves` | Match player in the **live thread** | Same `Move` as a board control. Enabled games only |
+| Command               | Parameters                          | Who                                 | Does                                                                                 |
+| --------------------- | ----------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------ |
+| `/play`               | `game` required, `private` optional | Anyone                              | Public-channel lobby. Creator is seated                                              |
+| `/strife catalog`     | `page` optional                     | Anyone                              | Ephemeral browse. **Create Lobby** posts a lobby (always public)                     |
+| `/strife profile`     | `user`, `game`, `page`              | Anyone                              | Stats + recent matches                                                               |
+| `/strife replay`      | `match` (6 chars, case-insensitive) | Anyone                              | Ephemeral replay. Nav is owner-gated on that message                                 |
+| `/strife forfeit`     | —                                   | Match player                        | Forfeit. **Error if the caller is only in a lobby**                                  |
+| `/strife settings`    | —                                   | Lobby member                        | Host edits General, Access and Rules. Members see a summary without moderation lists |
+| `/strife server`      | —                                   | Administrator                       | Default lobby channel                                                                |
+| `/strife about`       | —                                   | Anyone                              | About / Background / Credits / What's New                                            |
+| `/strife lobby join`  | `creator`                           | Anyone                              | Join that creator’s lobby                                                            |
+| `/strife lobby leave` | —                                   | Lobby member                        | Leave                                                                                |
+| `/strife lobby ready` | —                                   | Lobby member                        | Toggle ready                                                                         |
+| `/<game> …`           | From `slash_moves`                  | Match player in the **live thread** | Same `Move` as a board control. Enabled games only                                   |
 
 Chess is `/chess move move:<SAN or UCI>`. No piece buttons. Illegal input is an error, never a success toast.
 
@@ -56,18 +56,18 @@ Slash that duplicates buttons (`/strife lobby kick`, `end`, `option`, `/strife b
 
 ### 3.2 Components
 
-| Prefix | Message | Meaning |
-|--------|---------|---------|
-| `lobby_*` | Lobby + settings | Marshal. Creator-only prefixes enforced on every path |
-| `g_move:` / `g_select:` | Board | Game input. `resource_id` = thread id |
-| `replay_noop:` | Thread header | Roster / clock. Clicks do nothing |
-| `cat_nav:` | Catalog | Page / jump / play |
-| `r_nav:` | Replay | Frame nav (owner of that ephemeral message) |
-| `prof_nav:` | Profile | Page / filter / open replay |
-| `rematch:` | Results (old lobby message) | Vote to rematch |
-| `forfeit:` | Error cards | Same as `/strife forfeit` |
-| `about_nav:` | About | Tabs; opening catalog **replaces** the about message |
-| `server_*` | Server settings | Re-check Administrator on every click |
+| Prefix                  | Message                              | Meaning                                                 |
+| ----------------------- | ------------------------------------ | ------------------------------------------------------- |
+| `lobby_*`               | Lobby + settings                     | Marshal. Creator-only prefixes enforced on every path   |
+| `g_move:` / `g_select:` | Board                                | Game input. `resource_id` = thread id                   |
+| `replay_noop:`          | Thread header                        | Roster / clock. Clicks do nothing                       |
+| `cat_nav:`              | Catalog                              | Page / jump / play                                      |
+| `r_nav:`                | Replay                               | Frame nav (owner of that ephemeral message)             |
+| `prof_nav:`             | Profile                              | Page / filter / open replay                             |
+| `rematch:`              | Results (old lobby message)          | Vote to rematch                                         |
+| `forfeit:`              | Error cards and private confirmation | Prompt, cancel or confirm forfeiting the original match |
+| `about_nav:`            | About                                | Tabs; opening catalog **replaces** the about message    |
+| `server_*`              | Server settings                      | Re-check Administrator on every click                   |
 
 `PROF_OPEN` is unused.
 
@@ -75,7 +75,9 @@ Lobby and board controls that only carry a source + resource id must not expire 
 
 ### 3.3 Journeys
 
-**Start.** `/play game:tictactoe` (optional `private:true`) or Catalog **Play**. Lobby posts here, or in the guild default channel if that’s set. No forums, no DMs.
+**Start.** `/play game:tictactoe` (optional `private:true` for host approval) or Catalog **Create Lobby**. Lobby posts here, or in the guild default channel if that’s set. Approval restricts joining, not visibility. No forums, no DMs.
+
+**Settings.** Settings buttons ask the host to confirm before ending the lobby or resetting access. Explicit slash commands for those actions still apply immediately. Approved and blocked users have independent pages.
 
 **Marshal.** Join (or Request to Join). Leave / Ready on the same message. Creator opens Settings. When the table can start and every human is ready, a public thread opens, the lobby card becomes a pointer, and `game.play()` runs.
 
@@ -99,13 +101,13 @@ Player-visible errors and successes go through `UserErrorPresenter` / `UserSucce
 
 ### 3.5 Permissions
 
-| Action | Allowed |
-|--------|---------|
-| Privacy, rules, kick, bots, end, approve, blacklist | Creator only, including `/strife settings` |
-| View settings | Any lobby member |
-| Forfeit | Live match player |
-| `/strife server` and `server_*` | Administrator, re-checked on components |
-| `strife/…` | `owner_ids`, message **starts with** `strife/` |
+| Action                                              | Allowed                                        |
+| --------------------------------------------------- | ---------------------------------------------- |
+| Privacy, rules, kick, bots, end, approve, blacklist | Creator only, including `/strife settings`     |
+| View settings                                       | Any lobby member                               |
+| Forfeit                                             | Live match player                              |
+| `/strife server` and `server_*`                     | Administrator, re-checked on components        |
+| `strife/…`                                          | `owner_ids`, message **starts with** `strife/` |
 
 ## 4. Operators
 
@@ -113,16 +115,16 @@ Player-visible errors and successes go through `UserErrorPresenter` / `UserSucce
 
 Type `strife/<cmd>` at the **start** of the message. Mentions are ignored. Message Content intent is required.
 
-| Command | Does |
-|---------|------|
-| `strife/sync [local \| <guild id>]` | Push the slash tree (default: global). Guild sync warns if the tree is also global (duplicates) |
-| `strife/emoji` | Replace application emoji per name and delete stale names (no source file). Uploads `assets/emoji/` plus each plugin `emoji/` as `{key}_{stem}`; a failed name keeps its fallback and is listed |
-| `strife/plugins` | List builtins and git plugins, with loaded / not loaded / hidden status |
-| `strife/install <git-url> [ref]` | Clone, register, updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`). Creates `games.yaml` row if the key is new. Rolled back if load or slash registration fails |
-| `strife/install <key>` | Restore an uninstalled builtin (does not un-hide `enabled: false`) |
-| `strife/update <key> [ref]` | Replace git files; keep history; refuse while that game has live matches (in memory or stored) or lobbies; new lobbies, starts and rematches of that game are refused until it finishes. Clears that game's cached replays. Old files and ref restored if reload fails (any reason, including missing extras). Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
-| `strife/uninstall <key> confirm` | Stop live games, remove plugin, **then** wipe matches/stats and that game's cached replays. Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`) |
-| `strife/dbreset confirm` | Wipe the database and re-run migrations in one transaction. Waits for the startup resume pass; refused while games or lobbies are live, while live matches are stored or still waiting to resume, or while finished results are still saving. Blocks new lobbies while it runs, closes open rematch offers, clears replay caches. The match id sequence continues, so old signed replay/result buttons find nothing instead of a new match |
+| Command                             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `strife/sync [local \| <guild id>]` | Push the slash tree (default: global). Guild sync warns if the tree is also global (duplicates)                                                                                                                                                                                                                                                                                                                                            |
+| `strife/emoji`                      | Replace application emoji per name and delete stale names (no source file). Uploads `assets/emoji/` plus each plugin `emoji/` as `{key}_{stem}`; a failed name keeps its fallback and is listed                                                                                                                                                                                                                                            |
+| `strife/plugins`                    | List builtins and git plugins, with loaded / not loaded / hidden status                                                                                                                                                                                                                                                                                                                                                                    |
+| `strife/install <git-url> [ref]`    | Clone, register, updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`). Creates `games.yaml` row if the key is new. Rolled back if load or slash registration fails                                                                                                                                                                                                             |
+| `strife/install <key>`              | Restore an uninstalled builtin (does not un-hide `enabled: false`)                                                                                                                                                                                                                                                                                                                                                                         |
+| `strife/update <key> [ref]`         | Replace git files; keep history; refuse while that game has live matches (in memory or stored) or lobbies; new lobbies, starts and rematches of that game are refused until it finishes. Clears that game's cached replays. Old files and ref restored if reload fails (any reason, including missing extras). Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`)       |
+| `strife/uninstall <key> confirm`    | Stop live games, remove plugin, **then** wipe matches/stats and that game's cached replays. Then updates the slash tree (published right away only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`)                                                                                                                                                                                                                          |
+| `strife/dbreset confirm`            | Wipe the database and re-run migrations in one transaction. Waits for the startup resume pass; refused while games or lobbies are live, while live matches are stored or still waiting to resume, or while finished results are still saving. Blocks new lobbies while it runs, closes open rematch offers, clears replay caches. The match id sequence continues, so old signed replay/result buttons find nothing instead of a new match |
 
 `strife/clear` and `strife/treediff` are internals. Leave them out of README. `clear` wipes the slash tree and is easy to run by mistake.
 
@@ -130,18 +132,18 @@ Hide a game without deleting history: `config/games.yaml` `enabled: false`.
 
 ### 4.2 Config
 
-| File / env | Role |
-|------------|------|
-| `config/games.yaml` | Exposure and timeouts. A loaded game with no row is **enabled** with default tuning; only `enabled: false` hides it. Fields: `enabled`, `turn_timeout_seconds`, `turn_warning_seconds`, `turn_timeout_max_strikes`, `turn_timeout_consequence` (`abandon` \| `skip` \| `auto_pass` \| `game_ends` \| `strike`), `play_hang_seconds`, `settings_overrides` |
-| `config/plugins.yaml` | `removed` builtins, `installed` git plugins |
-| `config/emoji.yaml` | Emoji **id cache**, written by `strife/emoji` |
-| `config/text.toml` | Player-facing copy |
-| `changelog/bot.toml`, `changelog/platform.toml` | Host changelogs in `/strife about` → Changes |
-| `STRIFE_DISCORD_TOKEN`, `STRIFE_DATABASE_URL` | Required |
-| `STRIFE_OWNER_IDS` | Optional (default empty); comma-separated Discord user IDs for `strife/*` commands |
+| File / env                                              | Role                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config/games.yaml`                                     | Exposure and timeouts. A loaded game with no row is **enabled** with default tuning; only `enabled: false` hides it. Fields: `enabled`, `turn_timeout_seconds`, `turn_warning_seconds`, `turn_timeout_max_strikes`, `turn_timeout_consequence` (`abandon` \| `skip` \| `auto_pass` \| `game_ends` \| `strike`), `play_hang_seconds`, `settings_overrides`                                      |
+| `config/plugins.yaml`                                   | `removed` builtins, `installed` git plugins                                                                                                                                                                                                                                                                                                                                                    |
+| `config/emoji.yaml`                                     | Emoji **id cache**, written by `strife/emoji`                                                                                                                                                                                                                                                                                                                                                  |
+| `config/text.toml`                                      | Player-facing copy                                                                                                                                                                                                                                                                                                                                                                             |
+| `changelog/bot.toml`, `changelog/platform.toml`         | Host changelogs in `/strife about` → What’s New                                                                                                                                                                                                                                                                                                                                                   |
+| `STRIFE_DISCORD_TOKEN`, `STRIFE_DATABASE_URL`           | Required                                                                                                                                                                                                                                                                                                                                                                                       |
+| `STRIFE_OWNER_IDS`                                      | Optional (default empty); comma-separated Discord user IDs for `strife/*` commands                                                                                                                                                                                                                                                                                                             |
 | `STRIFE_SINGLE_INSTANCE`, `STRIFE_SINGLE_INSTANCE_WAIT` | Optional (default `true`, `60`). One bot process per database, enforced with a PostgreSQL advisory lock held for the process lifetime. A starting process waits that many seconds for the holder to stop, then exits with status 1. A running process that loses the lock to another stops without writing to the database. `false` turns the check off (you then ensure one process yourself) |
-| `STRIFE_DATABASE_PGBOUNCER` | Optional (default `false`). Set when `STRIFE_DATABASE_URL` points at PgBouncer in transaction pooling mode: disables asyncpg's prepared-statement cache. Requires `STRIFE_SINGLE_INSTANCE=false` (startup refuses otherwise). Migrations use transaction-scoped advisory locks and need nothing else |
-| Other env | Optional; see `.env.example` |
+| `STRIFE_DATABASE_PGBOUNCER`                             | Optional (default `false`). Set when `STRIFE_DATABASE_URL` points at PgBouncer in transaction pooling mode: disables asyncpg's prepared-statement cache. Requires `STRIFE_SINGLE_INSTANCE=false` (startup refuses otherwise). Migrations use transaction-scoped advisory locks and need nothing else                                                                                           |
+| Other env                                               | Optional; see `.env.example`                                                                                                                                                                                                                                                                                                                                                                   |
 
 Connect Four’s key is `connect_four` (folder `connectfour/`). Yaml, metadata, and `/play` all use the key.
 
@@ -169,7 +171,7 @@ Do not import `discord`, `strife.session`, `strife.bot`, matchmaking, routing, p
 ### 5.2 Package
 
 1. `plugin.toml`: `key`, `version`, `platform_version`, `dependencies`
-2. `changelog.toml` (optional to load, expected for Changes). Newest first; latest `version` matches `plugin.toml`
+2. `changelog.toml` (optional to load, expected for What’s New). Newest first; latest `version` matches `plugin.toml`
 3. Export `GAME` from `__init__.py`
 4. `GameMetadata.key` equals `plugin.toml` key. Host stamps versions from the manifest
 5. `play(ctx) -> GameOutcome` always
@@ -181,21 +183,21 @@ Scaffold: `python scripts/scaffold_game.py <key> "Title"`. Third-party: **Use th
 
 Games type against the protocol. They never construct a host.
 
-| Member | Purpose |
-|--------|---------|
-| `self.rng` | Seeded rules RNG (replays match live). Do not use for bot AI |
-| `self.bot_rng` | Unseeded RNG for bot heuristics only |
-| `self.players`, `self.settings`, `self.setting(key)` | Seats and lobby settings (on `Game`, not `ctx`) |
-| `ctx.emoji` | Emoji keys |
-| `ctx.started_at`, `ctx.is_replay`, `ctx.is_bot(seat)` | Clock, hide controls, skip DMs |
-| `ctx.turn_timeout_seconds` | Host per-turn budget (`float`); `None` on CLI/replay (no clock) |
-| `ctx.turn_deadline(seconds)` | One clock across several `request_input` calls (no-op on replay/CLI; survives restart catch-up and does not reset on re-asks) |
-| `await ctx.update(view)` | Refresh the board |
-| `await ctx.request_input(...)` | One actor |
-| `await ctx.request_inputs(...)` | Simultaneous / first-to-act. `until="any"` returns `{}` if its window times out with nobody acting (no seat is penalized) |
-| `await ctx.send_private(seat, view)` | DM; thread notice if DMs fail (`announce_failure=False` skips the notice) |
-| `await ctx.record_event(source, arguments)` | One `game` log row. Rejects system names. Args must be JSON-serializable (`TypeError` otherwise) |
-| `await ctx.respond_query(view)` | Only inside `handle_query` |
+| Member                                                | Purpose                                                                                                                       |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `self.rng`                                            | Seeded rules RNG (replays match live). Do not use for bot AI                                                                  |
+| `self.bot_rng`                                        | Unseeded RNG for bot heuristics only                                                                                          |
+| `self.players`, `self.settings`, `self.setting(key)`  | Seats and lobby settings (on `Game`, not `ctx`)                                                                               |
+| `ctx.emoji`                                           | Emoji keys                                                                                                                    |
+| `ctx.started_at`, `ctx.is_replay`, `ctx.is_bot(seat)` | Clock, hide controls, skip DMs                                                                                                |
+| `ctx.turn_timeout_seconds`                            | Host per-turn budget (`float`); `None` on CLI/replay (no clock)                                                               |
+| `ctx.turn_deadline(seconds)`                          | One clock across several `request_input` calls (no-op on replay/CLI; survives restart catch-up and does not reset on re-asks) |
+| `await ctx.update(view)`                              | Refresh the board                                                                                                             |
+| `await ctx.request_input(...)`                        | One actor                                                                                                                     |
+| `await ctx.request_inputs(...)`                       | Simultaneous / first-to-act. `until="any"` returns `{}` if its window times out with nobody acting (no seat is penalized)     |
+| `await ctx.send_private(seat, view)`                  | DM; thread notice if DMs fail (`announce_failure=False` skips the notice)                                                     |
+| `await ctx.record_event(source, arguments)`           | One `game` log row. Rejects system names. Args must be JSON-serializable (`TypeError` otherwise)                              |
+| `await ctx.respond_query(view)`                       | Only inside `handle_query`                                                                                                    |
 
 `timeout_seconds` / `timeout_consequence` / `per_seat` (`SeatPrompt`) / `conceal_actors` / `ctx.turn_deadline` are real API. Chess clocks and Coup skip-on-timeout use them. Mafia night uses `conceal_actors=True`. Replay answers `request_*` from the log; `conceal_actors` is accepted and ignored.
 
@@ -205,13 +207,13 @@ Don’t call `bot_move` from `play()`. Call `request_input` so bots, humans, CLI
 
 ### 5.4 Buttons and recording
 
-| Kind | How | In the log? |
-|------|-----|-------------|
-| Solo move | `request_input(..., sources={...})` | Yes (`game`) |
-| Group input | `request_inputs(...)` then one `record_event` | One `game` row per input + one event row |
-| Query | `query=True` + `handle_query` | No |
-| Link | `ButtonStyle.LINK` | No |
-| System | Host only | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike` |
+| Kind        | How                                           | In the log?                                                        |
+| ----------- | --------------------------------------------- | ------------------------------------------------------------------ |
+| Solo move   | `request_input(..., sources={...})`           | Yes (`game`)                                                       |
+| Group input | `request_inputs(...)` then one `record_event` | One `game` row per input + one event row                           |
+| Query       | `query=True` + `handle_query`                 | No                                                                 |
+| Link        | `ButtonStyle.LINK`                            | No                                                                 |
+| System      | Host only                                     | `forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike` |
 
 `query=True` is stripped from allowed sources. The router calls `handle_query` only for query controls. `add_controls` is a no-op when `ctx.is_replay`.
 
@@ -221,11 +223,11 @@ Replay re-runs `play()` with log-driven `ReplayContext`; every input is logged w
 
 ### 5.5 Three hosts
 
-| Host | Class | Bots | Timeouts | Queries |
-|------|--------|------|----------|---------|
-| Live | `LiveContext` | via `request_input` | Honor | `handle_query` |
-| CLI | `strife.engine.testing.MockContext` | Real `bot_move` + `validate_bot_move`; same `resolve_sources` as live | Accepted but not enforced | Optional |
-| Replay | `ReplayContext` | n/a | n/a | n/a |
+| Host   | Class                               | Bots                                                                  | Timeouts                  | Queries        |
+| ------ | ----------------------------------- | --------------------------------------------------------------------- | ------------------------- | -------------- |
+| Live   | `LiveContext`                       | via `request_input`                                                   | Honor                     | `handle_query` |
+| CLI    | `strife.engine.testing.MockContext` | Real `bot_move` + `validate_bot_move`; same `resolve_sources` as live | Accepted but not enforced | Optional       |
+| Replay | `ReplayContext`                     | n/a                                                                   | n/a                       | n/a            |
 
 CLI and live share `MatchLog` semantics (`record` / `event` / `system`); `--replay` calls `run_replay` on the same `Move` stream as `recorded_moves`.
 
@@ -235,7 +237,7 @@ Both stop a match whose only progress is failed bot moves at the same cap (`BOT_
 
 ### 5.6 Presentation
 
-Games build dataclasses in `strife/presentation/components.py`. Emoji is a string key. Files are `ViewFile` bytes. Don’t set `route_prefix` / `resource_id` on board controls.
+Games build dataclasses in `strife/presentation/components.py`. Emoji is a string key. Use `ViewFile` for live attachments and `DeferredViewFile` for lazy replay images. Don’t set `route_prefix` / `resource_id` on board controls.
 
 `ChannelSelect` / `UserSelect` are host widgets. `MoveParam.autocomplete` is `async def autocomplete(current: str) -> list[str]` — no Discord `Interaction`. Shipped games must not need Discord types.
 

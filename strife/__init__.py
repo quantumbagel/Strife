@@ -1,6 +1,6 @@
 """Strife - Discord multi-game platform."""
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 from strife.engine.platform import PLATFORM_VERSION as __platform_version__
 

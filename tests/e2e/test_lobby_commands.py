@@ -550,7 +550,7 @@ async def test_reset_rules_command_restores_defaults(harness: BotHarness) -> Non
     reset = await _lobby_slash(harness.alice, "reset-rules")
     assert harness.shows(reset.text(), "lobby.rules_reset")
     lobby = refresh_message(harness, lobby)
-    assert "Creator" in text(lobby)
+    assert "First Move: Host" in text(lobby)
 
 
 async def test_end_command_closes_lobby(harness: BotHarness) -> None:
@@ -895,13 +895,11 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
     lobby = refresh_message(harness, lobby)
     member_view = await open_settings(harness.bob, lobby)
     assert harness.shows(text(member_view), "lobby.settings_readonly_hint")
-    for button in buttons(member_view):
-        if button.source == "tab":
-            continue
-        assert button.disabled, button.source
-    for sel in selects(member_view):
-        assert sel.disabled, sel.source
-    priv = next(sel for sel in selects(member_view) if sel.source == "priv")
+    assert "Clock (minutes): 10" in text(member_view)
+    assert not buttons(member_view) and not selects(member_view)
+    # Replay a genuine host control as the member, not a disabled member control.
+    view = await open_settings(harness.alice, lobby)
+    priv = _select(view, "priv")
     hijack = await harness.bob.click_custom_id(
         member_view, priv.custom_id, component_type=3, values=["private"]
     )
@@ -942,9 +940,18 @@ async def test_settings_tabs_controls_readonly_and_modals(harness: BotHarness) -
 
     view = await open_settings(harness.alice, lobby)
     view = await open_settings_tab(harness.alice, view, "general")
-    await harness.alice.click(view, source="reset_priv")
+    reset = await harness.alice.click(view, source="reset_priv")
+    assert harness.shows(reset.text(), "lobby.confirm_reset_title")
+    assert harness.shows(reset.text(), "lobby.confirm_reset_body")
+    assert harness.shows(
+        text(refresh_message(harness, lobby)), "lobby.private_indicator"
+    )
+    await harness.alice.click(
+        refresh_message(harness, view), source="confirm_reset_priv"
+    )
     lobby = refresh_message(harness, lobby)
     assert not harness.shows(text(lobby), "lobby.private_indicator")
+    assert _select(refresh_message(harness, view), "priv")
 
     c4 = await create_lobby(harness, harness.eve, "connect_four")
     c4_view = await open_settings(harness.eve, c4)
@@ -981,7 +988,13 @@ async def test_settings_bot_selects_privacy_end_and_stale_click(
     assert not any(sel.source == "bot_add" for sel in selects(view))
 
     view = await open_settings(harness.alice, lobby)
-    ended = await harness.alice.click(view, source="end")
+    prompt = await harness.alice.click(view, source="end")
+    assert harness.shows(prompt.text(), "lobby.confirm_end_body")
+    await harness.alice.click(prompt.view(), label=harness.t("lobby.cancel_label"))
+    assert has_source(refresh_message(harness, view), "end")
+    assert "Bot-easy-1" in text(refresh_message(harness, lobby))
+    prompt = await harness.alice.click(refresh_message(harness, view), source="end")
+    ended = await harness.alice.click(prompt.view(), source="confirm_end")
     assert harness.shows(ended.text(), "lobby.closed")
     assert harness.discord.get_message(int(lobby["id"])) is None
 
@@ -1025,10 +1038,17 @@ async def test_private_lobby_card_approve_deny_and_leave_withdraw(
     await harness.alice.select(lobby, [str(harness.dave.id)], source="approve")
     lobby = refresh_message(harness, lobby)
     assert shows_user(lobby, harness.dave)
-    member_access = await open_settings(harness.dave, lobby)
-    member_access = await open_settings_tab(harness.dave, member_access, "access")
-    assert harness.shows(text(member_access), "lobby.settings_readonly_hint")
-    assert harness.shows(text(member_access), "lobby.private_access_summary")
+    await harness.alice.select(access, [str(harness.carol.id)], source="preapprove")
+    access = refresh_message(harness, access)
+    assert (harness.carol.name, str(harness.carol.id)) in _select(
+        access, "revoke_approval"
+    ).options
+    member_view = await open_settings(harness.dave, lobby)
+    assert harness.shows(text(member_view), "lobby.settings_readonly_hint")
+    assert not buttons(member_view) and not selects(member_view)
+    assert not shows_user(member_view, harness.carol)
+    for key in ("preapprove_title", "access_control_title", "pending_requests_hint"):
+        assert not harness.shows(text(member_view), f"lobby.{key}")
 
     pre_join = await create_lobby(harness, harness.eve, private=True)
     await harness.eve.slash(
@@ -1778,7 +1798,13 @@ async def test_private_busy_request_and_approve_when_full(
         values=[str(harness.eve.id)],
     )
     assert harness.shows(stale.text(), "errors.lobby_full_creator")
-    assert not shows_user(refresh_message(harness, private), harness.eve)
+    private = refresh_message(harness, private)
+    # A name substring search would also match 'eve' in 'everyone is ready'.
+    assert harness.eve.mention not in text(private)
+    assert harness.bot.sessions.location_of(harness.eve.id) is None
+    assert _select(private, "deny").options == [(harness.eve.name, str(harness.eve.id))]
+    assert not has_source(private, "join")
+    assert harness.t("lobby.request_join_button") not in text(private)
 
 
 async def test_join_autocomplete_in_dm_has_no_guild_lobbies(

@@ -1,4 +1,19 @@
 [[release]]
+version = "1.5.0"
+date = "2026-12-14"
+summary = "Last moves are easier to spot, and replay boards load as you browse."
+added = [
+    "The board and its image description show the last move in chess notation. Highlighted squares show where the piece moved",
+]
+changed = [
+    "Clocks, checks and invalid moves are easier to read. Finished boards and replay frames no longer ask you to play another move",
+    "An untimed timeout plays a legal move for that player instead of passing their pieces to the other seat",
+]
+fixed = [
+    "A lowercase b-pawn capture such as bxc3 is read as a pawn capture when legal, even when a bishop can also take that square",
+]
+
+[[release]]
 version = "1.4.0"
 date = "2026-12-06"
 summary = "Discord outages stay off the clock."

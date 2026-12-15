@@ -17,21 +17,19 @@ from strife.presentation.components import (
     Container,
     LayoutView,
 )
-from strife.presentation.game_ui import message_lead
-from strife.presentation.style import add_body
+from strife.presentation.game_ui import action_status, message_lead
+from strife.presentation.style import add_body, add_meta
 
 
 class ConnectFour(TurnBasedGame):
     def __init__(self, players, settings, rng):
         super().__init__(players, settings, rng)
-        self.board: list[int | None] = [None] * 42
         self._opening_seat = self._starting_seat()
-        self.current = self._opening_seat
+        self.reset()
 
     def reset(self) -> None:
-        self.board = [None] * 42
-        if getattr(self, "_opening_seat", None) is None:
-            self._opening_seat = self._starting_seat()
+        self.board: list[int | None] = [None] * 42
+        self._last_column: int | None = None
         self.current = self._opening_seat
 
     def _idx(self, col: int, row: int) -> int:
@@ -47,10 +45,9 @@ class ConnectFour(TurnBasedGame):
         return f"Move {self._turn_number()}"
 
     def _action_status(self, ctx: GameContext, seat: int) -> str:
-        player = self.players[seat]
-        color = "red" if seat == 0 else "yellow"
-        mark = ctx.emoji.get(color)
-        return f"{mark} {player.mention} to act"
+        return action_status(
+            ctx, self.players[seat], prefix_emoji="red" if seat == 0 else "yellow"
+        )
 
     def _final_status(self, winner_seat: int | None) -> tuple[str, str]:
         if winner_seat is not None:
@@ -118,6 +115,7 @@ class ConnectFour(TurnBasedGame):
         row = self.get_next_open_row(col)
         if row is not None:
             self.board[row * 7 + col] = move.actor_seat
+            self._last_column = col
             self.current = 1 - move.actor_seat
 
     def on_timeout(self, move: Move) -> None:
@@ -158,6 +156,17 @@ class ConnectFour(TurnBasedGame):
             winner_seat if isinstance(winner_seat, int) else None
         )
         highlight = line if isinstance(line, list) else None
+        if highlight and winner_seat in (0, 1):
+            status = (
+                f"{ctx.emoji.get('red' if winner_seat == 0 else 'yellow')} {status}"
+            )
+        elif summary.get("reason") in {"forfeit", "timeout"}:
+            if winner_seat in (0, 1):
+                status = (
+                    f"{self.players[winner_seat].mention} won by {summary['reason']}."
+                )
+            elif outcome.description:
+                status = outcome.description
         return self._board_view(
             ctx,
             lead=status,
@@ -190,53 +199,46 @@ class ConnectFour(TurnBasedGame):
         container = Container()
         message_lead(container, lead, emoji=ctx.emoji, prefix_emoji=prefix_emoji)
 
-        board_text = ""
-        for r in range(6):
-            row_emojis = []
-            for c in range(7):
-                idx = r * 7 + c
-                occupant = self.board[idx]
-                if occupant == 0:
-                    disc = ctx.emoji.get("red")
-                elif occupant == 1:
-                    disc = ctx.emoji.get("yellow")
-                else:
-                    disc = ctx.emoji.get("empty")
-                # No win-disc art exists. Mark the four with the platform
-                # success emoji, the same one the headline already uses.
-                if highlight and idx in highlight and occupant is not None:
-                    disc = f"{ctx.emoji.get('success')}{disc}"
-                row_emojis.append(disc)
-            board_text += " ".join(row_emojis) + "\n"
+        interactive = controls and not ctx.is_replay
+        if interactive:
+            hint = (
+                "Choose a column to drop your disc."
+                if self._last_column is None
+                else f"Move {self._turn_number()} · Last drop: column {self._last_column + 1}"
+            )
+            add_meta(container, hint)
+            # The buttons span two rows; map them to the seven columns explicitly.
+            add_body(container, "1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣")
 
-        add_body(container, board_text)
+        discs = {
+            0: ctx.emoji.get("red"),
+            1: ctx.emoji.get("yellow"),
+            None: ctx.emoji.get("empty"),
+        }
+        cells = [discs[seat] for seat in self.board]
+        # Replace, never prepend: every row must remain exactly seven cells wide.
+        for idx in highlight or ():
+            if 0 <= idx < len(cells) and self.board[idx] is not None:
+                cells[idx] = ctx.emoji.get("success", base=True)
+        add_body(
+            container,
+            "\n".join(" ".join(cells[start : start + 7]) for start in range(0, 42, 7)),
+        )
 
-        if controls and not ctx.is_replay:
+        if interactive:
             valid_cols = self.get_valid_moves()
-
-            row1 = ActionRow()
-            for c in range(4):
-                row1.add_button(
-                    Button(
-                        source=f"col_{c}",
-                        label=f"{c + 1}",
-                        style=ButtonStyle.SECONDARY,
-                        disabled=c not in valid_cols,
+            for columns in (range(4), range(4, 7)):
+                row = ActionRow()
+                for col in columns:
+                    row.add_button(
+                        Button(
+                            source=f"col_{col}",
+                            label=str(col + 1),
+                            style=ButtonStyle.SECONDARY,
+                            disabled=col not in valid_cols,
+                        )
                     )
-                )
-            container.add_action_row(row1)
-
-            row2 = ActionRow()
-            for c in range(4, 7):
-                row2.add_button(
-                    Button(
-                        source=f"col_{c}",
-                        label=f"{c + 1}",
-                        style=ButtonStyle.SECONDARY,
-                        disabled=c not in valid_cols,
-                    )
-                )
-            container.add_action_row(row2)
+                container.add_action_row(row)
 
         view.add_container(container)
         return view

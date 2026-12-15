@@ -1,4 +1,15 @@
 [[release]]
+version = "1.2.0"
+date = "2026-12-14"
+summary = "See which square your opponent just played."
+added = [
+    "The opening board explains how to win. Later turns show the move number, last mark and its position",
+]
+changed = [
+    "Faster bot searches keep the board responsive while the bot picks a square",
+]
+
+[[release]]
 version = "1.1.1"
 date = "2026-10-17"
 summary = "Forfeits read as forfeits; bots stop flashing phantom marks."

@@ -197,7 +197,12 @@ async def test_forfeit_custom_id_does_not_disable_another_match(
     feedback = blocked.view()
     forfeit_id = custom_id_for(feedback, "forfeit")
 
-    result = await harness.alice.click_custom_id(victim_board, forfeit_id)
+    prompt = await harness.alice.click_custom_id(victim_board, forfeit_id)
+    assert harness.shows(prompt.text(), "forfeit.title"), prompt.text()
+    confirm_id = custom_id_for(prompt.view(), "confirm")
+    copied = await harness.alice.click_custom_id(victim_board, confirm_id)
+    assert harness.shows(copied.text(), "common.button_expired")
+    result = await harness.alice.click(prompt.view(), source="confirm")
     assert harness.shows(result.text(), "match.forfeited"), result.text()
     updated = refresh_message(harness, victim_board)
     assert _enabled_tiles(updated) == before

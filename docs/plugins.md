@@ -24,7 +24,7 @@ dependencies = [
 
 Requirements cannot name host packages (`discord.py` / `discord-py`, `asyncpg`, `msgpack`, `PyYAML`, `pydantic`, `pydantic-settings`, `packaging`, `pip`, `setuptools`, `wheel`, `strife`, plus their recursive requires — see `host_protected_distributions` in [`strife/plugins/deps.py`](../strife/plugins/deps.py)) or be URL, VCS, or path specs.
 
-`changelog.toml` is optional to load. Newest `[[release]]` first; latest `version` should match `plugin.toml`. Shown in `/strife about` → Changes.
+`changelog.toml` is optional to load. Newest `[[release]]` first; latest `version` should match `plugin.toml`. Shown in `/strife about` → What’s New.
 
 ```toml
 [[release]]

@@ -953,8 +953,8 @@ async def select_source(
 
 
 async def forfeit(user: FakeUser, thread_id: int) -> str:
-    """Run ``/strife forfeit`` in *thread_id* and return the reply text."""
-    result = await user.slash("strife", subcommand="forfeit", channel=thread_id)
+    """Run ``/strife forfeit``, confirm if offered, and return the reply text."""
+    result = await user.slash_and_confirm_forfeit(channel=thread_id)
     return result.text()
 
 

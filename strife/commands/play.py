@@ -12,7 +12,10 @@ def register_play(
 ) -> None:
     @tree.command(name="play", description="Start a game lobby")
     @app_commands.guild_only()
-    @app_commands.describe(game="Which game to play", private="Create a private lobby")
+    @app_commands.describe(
+        game="Which game to play",
+        private="Require host approval to join. The lobby and game thread stay visible in the channel.",
+    )
     async def play(
         interaction: discord.Interaction, game: str, private: bool = False
     ) -> None:

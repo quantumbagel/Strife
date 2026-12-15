@@ -23,7 +23,7 @@ Discord / CLI / replay
 ```
 strife/games/tictactoe/     # or plugins/my_game/
   plugin.toml
-  changelog.toml            # /strife about → Changes
+  changelog.toml            # /strife about → What’s New
   __init__.py               # GAME = the class
   game.py
   bot.py                    # optional
@@ -79,7 +79,7 @@ A loaded game with no row is enabled with the `defaults` tuning (boot logs that 
 | `ctx.record_event` | One `game` log row |
 | `ctx.respond_query(view)` | Peek panel, only inside `handle_query` |
 
-A click becomes `Move(actor_seat, source, args)` after the host checks seat and allowed sources. Attachments are `ViewFile` bytes.
+A click becomes `Move(actor_seat, source, args)` after the host checks seat and allowed sources. Use `ViewFile` for live attachments or `DeferredViewFile` for on-demand replay images (Game API 3.5.0).
 
 Don’t import `discord`, encode `custom_id`s, set `route_prefix` on board controls, touch the database, or emit system log names (`forfeit`, `game_end`, `bot_takeover`, `timeout`, `timeout_strike`, `outage`). `record_event` args must be JSON-serializable with sorted keys (no sets, no mixed int/str dict keys, no NaN), since replay compares them that way. `Player.mention` is format-agnostic; Discord markup is installed by the host.
 
@@ -128,7 +128,7 @@ A tight CPU loop (no await) still freezes the process. `run_cpu` offloads to a t
 
 ## Adding a game (host side)
 
-1. `plugin.toml` + `GAME` export. `changelog.toml` for Changes
+1. `plugin.toml` + `GAME` export. `changelog.toml` for What’s New
 2. Key matches, versions valid, extras installed, not in `plugins.yaml` `removed`
 3. Not `enabled: false` in `config/games.yaml` (a missing row means enabled)
 4. Optional `strife/emoji`. Install/update/uninstall publish slash commands only with `STRIFE_SYNC_ON_START=true`; otherwise run `strife/sync`

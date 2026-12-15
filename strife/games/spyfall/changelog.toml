@@ -1,4 +1,17 @@
 [[release]]
+version = "1.2.0"
+date = "2026-12-14"
+summary = "A compact location list keeps the discussion controls within reach."
+changed = [
+    "Discussion shows the round and pass count. Accusations show who votes and explain the unanimous verdict",
+    "Private role cards and Peek Role now match. Results reveal the spy and location together",
+]
+fixed = [
+    "Passing or submitting an invalid choice no longer restarts the discussion clock",
+    "An accuser leaving no longer cancels the vote. A ballot already cast still counts",
+]
+
+[[release]]
 version = "1.1.4"
 date = "2026-12-06"
 summary = "No spy, no game."

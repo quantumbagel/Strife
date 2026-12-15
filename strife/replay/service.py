@@ -494,6 +494,7 @@ class ReplayService:
             current=frame + 1,
             total=total,
             on_submit_cb=on_submit,
+            error_message=self.text.get("replay.invalid_action"),
             compiler=self.compiler,
             emoji=self.compiler.emoji,
             text=self.text,

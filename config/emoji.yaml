@@ -51,7 +51,7 @@ connect_four_game:
   id: null
   animated: false
 chess_game:
-  fallback: ♟️
+  fallback: ♞
   id: null
   animated: false
 coup_game:

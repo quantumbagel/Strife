@@ -292,7 +292,6 @@ class StrifeBot(commands.AutoShardedBot):
             compiler,
             self.emoji,
             self.config.text,
-            self.changelogs,
         )
         self.about = AboutService(
             compiler,
@@ -508,7 +507,7 @@ class StrifeBot(commands.AutoShardedBot):
                 return
             try:
                 await self.lifecycle.forfeit(loc.thread_id, user_id)
-            except (SessionError, PermissionError):
+            except SessionError, PermissionError:
                 return
             return
         if self.lobby is not None:

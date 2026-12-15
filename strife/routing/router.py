@@ -11,6 +11,12 @@ from strife.presentation.feedback import (
     disable_feedback_actions,
     view_belongs_to_clicked_resource,
 )
+from strife.presentation.forfeit import (
+    cancel_forfeit_prompt,
+    forfeit_target,
+    offers_forfeit_action,
+    send_forfeit_prompt,
+)
 from strife.presentation.user_error import ErrorContext, UserErrorPresenter
 from strife.routing import prefixes as P
 from strife.routing.custom_id import CustomIdEncoder, CustomIdError, PayloadExpired
@@ -284,10 +290,13 @@ class InteractionRouter:
         if self.catalog is None:
             await self._error(interaction, "common.error")
             return
+        from_about = bool(route.payload.get("from_about"))
         if route.payload.get("jump"):
             pages = int(route.payload.get("pages", 1))
             page = int(route.payload.get("page", 0))
-            await self.catalog.open_jump_modal(interaction, pages=pages, page=page)
+            await self.catalog.open_jump_modal(
+                interaction, pages=pages, page=page, from_about=from_about
+            )
             return
         play_game = route.payload.get("play")
         if play_game:
@@ -298,7 +307,7 @@ class InteractionRouter:
             return
         page = int(route.payload.get("page", 0))
         if interaction.message is not None:
-            await self.catalog.navigate(interaction, page)
+            await self.catalog.navigate(interaction, page, from_about=from_about)
         else:
             await self.catalog.show(interaction, page)
 
@@ -371,34 +380,59 @@ class InteractionRouter:
         await self._error(interaction, message_key)
 
     async def _handle_forfeit(self, route, interaction: discord.Interaction) -> None:
-        if self.lifecycle is None:
+        if self.lifecycle is None or self.lobby is None:
             await self._error(interaction, "common.error")
             return
+        thread_id = route.resource_id
+        user_id = interaction.user.id
+        if route.source != "forfeit":
+            if route.source not in ("confirm", "cancel") or not offers_forfeit_action(
+                interaction
+            ):
+                await self._error(interaction, "common.button_expired")
+                return
+            if route.payload.get("u") != user_id:
+                await self._error(interaction, "common.forbidden")
+                return
+            if route.source == "cancel":
+                await cancel_forfeit_prompt(interaction, self.lobby, thread_id)
+                return
+            await self._defer(interaction)
+
         if (
-            self.sessions.get_game(route.resource_id) is None
+            self.sessions.get_game(thread_id) is None
             and self._live_resume_pending is not None
-            and self._live_resume_pending(route.resource_id)
+            and self._live_resume_pending(thread_id)
         ):
             # Keep the button: the match is live and the forfeit works once
             # it resumes.
             await self._error(interaction, "errors.match_resuming")
             return
 
-        await disable_feedback_actions(interaction)
-        if not interaction.response.is_done():
-            await self._defer(interaction)
-
         try:
-            await self.lifecycle.forfeit(route.resource_id, interaction.user.id)
-            if self.lobby is not None:
-                await self.lobby.user_success.send(interaction, "match.forfeited")
-            return
+            session = forfeit_target(self.lifecycle, thread_id, user_id)
+            if route.source == "forfeit":
+                if offers_forfeit_action(interaction):
+                    await disable_feedback_actions(interaction)
+                await send_forfeit_prompt(interaction, self.lobby, session)
+                return
+            # No await between checking the signed match and lifecycle's lookup.
+            if route.payload.get("m") != session._match_id:
+                raise SessionError("no_session")
+            await self.lifecycle.forfeit(thread_id, user_id)
+            await self.lobby.user_success.send(interaction, "match.forfeited")
         except SessionError as e:
-            code = (
-                _RUNTIME_ERROR_CODES.get(e.code, "common.error")
-                if e.code in ("no_session", "game_ending", "match_resuming")
-                else "common.error"
+            await self._error(
+                interaction, _RUNTIME_ERROR_CODES.get(e.code, "common.error")
             )
-            await self._error(interaction, code)
+            if e.code == "match_resuming":
+                return
         except PermissionError:
             await self._error(interaction, "errors.not_in_game")
+        if route.source == "confirm":
+            # Success and terminal errors are private followups. Another click
+            # may have already retired the same prompt.
+            try:
+                await interaction.delete_original_response()
+            except discord.NotFound:
+                pass

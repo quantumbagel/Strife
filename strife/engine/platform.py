@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-PLATFORM_VERSION = "3.4.0"
+PLATFORM_VERSION = "3.5.0"
 
 
 def parse_version(value: str) -> tuple[int, int, int] | None:

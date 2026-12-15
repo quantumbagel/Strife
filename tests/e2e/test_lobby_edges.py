@@ -851,12 +851,16 @@ async def test_settings_option_change_syncs_public_card_for_other_viewer(
     await harness.alice.select(alice_view, ["random"], source="opt")
     lobby = refresh_message(harness, lobby)
     assert "Random" in text(lobby)
+    assert "First Move: Host" in text(bob_view)
     bob_again = await open_settings(harness.bob, lobby)
-    bob_again = await open_settings_tab(harness.bob, bob_again, "rules")
-    opt_sel = next(sel for sel in selects(bob_again) if sel.source == "opt")
-    assert opt_sel.disabled
+    assert harness.shows(text(bob_again), "lobby.settings_readonly_hint")
+    assert "First Move: Random" in text(bob_again)
+    assert "First Move: Host" not in text(bob_again)
+    assert not buttons(bob_again) and not selects(bob_again)
+    # Only the host has a select; its default must agree with the member summary.
+    alice_view = refresh_message(harness, alice_view)
     default_value = None
-    for component in walk_components(bob_again.get("components") or []):
+    for component in walk_components(alice_view.get("components") or []):
         if decode_source(component.get("custom_id")) != "opt":
             continue
         for option in component.get("options") or []:
@@ -1048,8 +1052,9 @@ async def test_preapprove_empty_values_and_self_from_settings(
     )
     if revoke is not None:
         assert not revoke.options
-    self_pre = await harness.alice.click_custom_id(
-        access, pre_id, component_type=ctype, values=[str(harness.alice.id)]
+    # The empty submission redrew the panel with fresh signed controls.
+    self_pre = await harness.alice.select(
+        access, [str(harness.alice.id)], source="preapprove"
     )
     assert harness.shows(self_pre.text(), "common.error")
     banned = await harness.alice.slash(

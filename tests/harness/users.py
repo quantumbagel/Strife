@@ -207,6 +207,13 @@ class FakeUser:
         )
         return await self._dispatch(payload)
 
+    async def slash_and_confirm_forfeit(self, *, channel: int) -> InteractionResult:
+        """Confirm a real slash prompt, or return the initial refusal unchanged."""
+        prompt = await self.slash("strife", subcommand="forfeit", channel=channel)
+        if not self.harness.shows(prompt.text(), "forfeit.title"):
+            return prompt
+        return await self.click(prompt.view(), source="confirm")
+
     async def autocomplete(
         self,
         name: str,

@@ -24,6 +24,7 @@ from strife.commands.server_settings import ServerSettingsService
 from strife.lifecycle.service import LifecycleService
 from strife.logging import get_logger
 from strife.matchmaking.service import LobbyService
+from strife.presentation.forfeit import forfeit_target, send_forfeit_prompt
 from strife.presentation.user_error import ErrorContext
 from strife.replay.profile import ProfileService
 from strife.replay.service import ReplayService
@@ -154,11 +155,9 @@ def register_strife_group(
             )
             return
         if loc.kind == "game":
-            if not interaction.response.is_done():
-                await interaction.response.defer(ephemeral=True)
             try:
-                await lifecycle.forfeit(loc.thread_id, interaction.user.id)
-                await lobby.user_success.send(interaction, "match.forfeited")
+                session = forfeit_target(lifecycle, loc.thread_id, interaction.user.id)
+                await send_forfeit_prompt(interaction, lobby, session)
             except SessionError as e:
                 code = {
                     "no_session": "errors.no_session",
@@ -278,8 +277,8 @@ def register_strife_group(
         name="lobby", description="Manage game lobbies", parent=group
     )
 
-    @lobby_group.command(name="join", description="Join a lobby by its creator")
-    @app_commands.describe(creator="Lobby creator to join")
+    @lobby_group.command(name="join", description="Join a lobby by host")
+    @app_commands.describe(creator="Host of the lobby to join")
     async def lobby_join(interaction: discord.Interaction, creator: str) -> None:
         creator_id = await _require_user_id(interaction, creator)
         if creator_id is None:
@@ -351,7 +350,8 @@ def register_strife_group(
         await lobby.set_privacy(interaction, private)
 
     @lobby_group.command(
-        name="reset-privacy", description="Reset privacy and access lists"
+        name="reset-privacy",
+        description="Immediately open the lobby and clear all access lists",
     )
     async def lobby_reset_privacy(interaction: discord.Interaction) -> None:
         await lobby.reset_privacy(interaction)
@@ -481,7 +481,8 @@ def register_strife_group(
         )
 
     @lobby_group.command(
-        name="blacklist-add", description="Blacklist a player from your lobby"
+        name="blacklist-add",
+        description="Remove a player and block them from joining this lobby",
     )
     @app_commands.describe(user="Player to blacklist")
     async def lobby_blacklist_add(
@@ -490,7 +491,7 @@ def register_strife_group(
         await lobby.blacklist_add(interaction, user.id)
 
     @lobby_group.command(
-        name="blacklist-remove", description="Remove a player from the blacklist"
+        name="blacklist-remove", description="Unblock a player in this lobby"
     )
     @app_commands.describe(user="Player to unblacklist")
     async def lobby_blacklist_remove(

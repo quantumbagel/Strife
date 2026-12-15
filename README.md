@@ -1,16 +1,16 @@
 # Strife
 
-Strife is board games in Discord. 
+Strife is board games in Discord.
 
 This is the rescoped rewrite of [PlayCord](https://github.com/PlayCord/bot). This project has taken me a lot of time and effort to get right, so a star and a follow would be greatly appreciated (I love seeing number go up)
-
 
 ## Invite
 
 You can use the link below:
+
 #### [Invite Strife](https://discord.com/oauth2/authorize?client_id=1516990040235053116&permissions=326417894464&scope=bot+applications.commands)
 
-*PSA: the bot is NOT hosted currently because I'm still trying to polish it.*
+_PSA: the bot is NOT hosted currently because I'm still trying to polish it._
 
 In the [Discord Developer Portal](https://discord.com/developers/applications), create an app, add a bot, and turn on:
 
@@ -36,26 +36,26 @@ I tried my best to make this as intuitive as possible. Suggestions are appreciat
 
 All slash commands work in servers only (not in DMs).
 
-| Command | What it does |
-|---------|--------------|
-| `/play` | Start a lobby (`game:` required, `private:` optional) |
-| `/strife catalog` | Browse games. Play posts a public lobby in the channel |
-| `/strife profile` | Wins, losses, and recent matches in this server (`user:`, `game:`, `page:` optional) |
-| `/strife replay` | Open a finished match from this server by the 6-character code shown on its results |
-| `/strife forfeit` | Forfeit a **live** game (leave a lobby with Leave / `/strife lobby leave`) |
-| `/strife settings` | Lobby settings (creator edits; members can view) |
-| `/strife server` | Default lobby channel. Requires the Administrator permission |
-| `/strife about` | About, Changes, Background, and Attributions |
-| `/strife lobby join` / `leave` / `ready` | Join by creator; leave (also withdraws a pending join request); toggle ready |
-| `/strife lobby kick` / `end` / `clear-ready` | Creator: kick a player, end the lobby, clear everyone's ready |
-| `/strife lobby privacy` / `approve` / `deny` | Creator: make the lobby public or private; approve or deny join requests |
-| `/strife lobby preapprove` / `revoke-approval` | Creator: pre-approve a player for a private lobby, or undo it |
-| `/strife lobby blacklist-add` / `blacklist-remove` | Creator: block a player from the lobby, or unblock them |
-| `/strife lobby option` / `reset-rules` / `reset-privacy` | Creator: set a game rule, reset rules to defaults, reset privacy and access lists |
-| `/strife bot add` | Add bots to your lobby (`difficulty:`, `number:` optional) |
-| `/strife bot remove` | Remove a bot from your lobby (`name:`) |
+| Command                                                  | What it does                                                                                                        |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `/play`                                                  | Start a lobby (`game:` required). `private:true` requires host approval; it does not hide the lobby or game thread. |
+| `/strife catalog`                                        | Browse games. **Create Lobby** posts a public lobby in the channel                                                  |
+| `/strife profile`                                        | Wins, losses, and recent matches in this server (`user:`, `game:`, `page:` optional)                                |
+| `/strife replay`                                         | Open a finished match from this server by the 6-character code shown on its results                                 |
+| `/strife forfeit`                                        | Review and confirm forfeiting a live match. To leave a lobby, use **Leave** or `/strife lobby leave`.               |
+| `/strife settings`                                       | The host edits rules and access; members can view a summary.                                                        |
+| `/strife server`                                         | Default lobby channel. Requires the Administrator permission                                                        |
+| `/strife about`                                          | About, What's New, Background, and Credits                                                                          |
+| `/strife lobby join` / `leave` / `ready`                 | Join by creator; leave (also withdraws a pending join request); toggle ready                                        |
+| `/strife lobby kick` / `end` / `clear-ready`             | Creator: kick a player, end the lobby, clear everyone's ready                                                       |
+| `/strife lobby privacy` / `approve` / `deny`             | Creator: make the lobby public or private; approve or deny join requests                                            |
+| `/strife lobby preapprove` / `revoke-approval`           | Creator: pre-approve a player for a private lobby, or undo it                                                       |
+| `/strife lobby blacklist-add` / `blacklist-remove`       | Creator: block a player from the lobby, or unblock them                                                             |
+| `/strife lobby option` / `reset-rules` / `reset-privacy` | Creator: set a game rule, reset rules to defaults, reset privacy and access lists                                   |
+| `/strife bot add`                                        | Add bots to your lobby (`difficulty:`, `number:` optional)                                                          |
+| `/strife bot remove`                                     | Remove a bot from your lobby (`name:`)                                                                              |
 
-Most lobby actions are also buttons on the lobby message.
+Most lobby actions are also buttons on the lobby message. In Settings, **End Lobby** and **Reset Access** ask for confirmation. Their slash-command equivalents (`/strife lobby end` and `/strife lobby reset-privacy`) take effect immediately.
 
 Games with slash moves also register a top-level group (e.g. `/chess move`).
 
@@ -101,16 +101,16 @@ Once the bot is online, in a server where you are in `STRIFE_OWNER_IDS`:
 
 Type `strife/…` at the **start** of a message. You **must** be in `STRIFE_OWNER_IDS` for this to work.
 
-| Command | What it does |
-|---------|----------------|
-| `strife/sync` | Push slash commands (global, `local`, or a guild id) |
-| `strife/emoji` | Re-upload application emoji (lists any that failed; those keep their Unicode fallback) |
-| `strife/dbreset confirm` | Wipe the database and re-run migrations. Refused while games or lobbies are live, while live matches are stored or waiting to resume, or while finished results are still saving. Closes open rematch offers; match numbers keep counting so old replay buttons don’t open new matches |
-| `strife/plugins` | List builtin and installed games and whether each is loaded |
-| `strife/install <git-url> [ref]` | Install a game from git (`https://` optional; `ref` = branch, tag, or commit). Rolled back if it fails to load |
-| `strife/install <key>` | Restore an uninstalled builtin |
-| `strife/update <key> [ref]` | Replace a git plugin’s files; keep match history. Refused while that game has live matches or lobbies; new lobbies of that game are refused until the update finishes. Reuses the recorded ref unless you pass one; restores the old files if the new code fails to load |
-| `strife/uninstall <key> confirm` | Remove a game and delete its match history |
+| Command                          | What it does                                                                                                                                                                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strife/sync`                    | Push slash commands (global, `local`, or a guild id)                                                                                                                                                                                                                                   |
+| `strife/emoji`                   | Re-upload application emoji (lists any that failed; those keep their Unicode fallback)                                                                                                                                                                                                 |
+| `strife/dbreset confirm`         | Wipe the database and re-run migrations. Refused while games or lobbies are live, while live matches are stored or waiting to resume, or while finished results are still saving. Closes open rematch offers; match numbers keep counting so old replay buttons don’t open new matches |
+| `strife/plugins`                 | List builtin and installed games and whether each is loaded                                                                                                                                                                                                                            |
+| `strife/install <git-url> [ref]` | Install a game from git (`https://` optional; `ref` = branch, tag, or commit). Rolled back if it fails to load                                                                                                                                                                         |
+| `strife/install <key>`           | Restore an uninstalled builtin                                                                                                                                                                                                                                                         |
+| `strife/update <key> [ref]`      | Replace a git plugin’s files; keep match history. Refused while that game has live matches or lobbies; new lobbies of that game are refused until the update finishes. Reuses the recorded ref unless you pass one; restores the old files if the new code fails to load               |
+| `strife/uninstall <key> confirm` | Remove a game and delete its match history                                                                                                                                                                                                                                             |
 
 If a command errors, the bot replies with the error and logs the traceback.
 
@@ -119,7 +119,7 @@ Every loaded game is listed unless `config/games.yaml` says otherwise: to hide a
 ## Write a game yourself!
 
 | Doc                                               | For                          |
-|---------------------------------------------------|------------------------------|
+| ------------------------------------------------- | ---------------------------- |
 | [game-development.md](docs/game-development.md)   | Tutorial                     |
 | [game-api.md](docs/game-api.md)                   | Methods and move log         |
 | [plugins.md](docs/plugins.md)                     | Install / update / uninstall |
@@ -130,7 +130,7 @@ python scripts/scaffold_game.py my_game "My Game"
 python scripts/run_game.py my_game
 ```
 
-Third-party games: GitHub template in `templates/game-plugin/`, then `strife/install <url>`. Each plugin has `plugin.toml` and `changelog.toml` (shown in `/strife about` → Changes).
+Third-party games: GitHub template in `templates/game-plugin/`, then `strife/install <url>`. Each plugin has `plugin.toml` and `changelog.toml` (shown in `/strife about` → What’s New).
 
 ## Tests
 

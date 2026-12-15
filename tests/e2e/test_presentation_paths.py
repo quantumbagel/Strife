@@ -458,10 +458,8 @@ async def test_layout_ok_compiles_host_widgets_forms_and_replay(boot) -> None:
     replay_blob = text(view)
     assert row["code"] in replay_blob
     assert "path done" in replay_blob
-    assert any(b.source == "jump" for b in buttons(view))
-    _assert_shows(
-        harness, replay_blob, "replay.action_label_detail", label="Final"
-    )
+    assert not any(b.source == "jump" for b in buttons(view))
+    _assert_shows(harness, replay_blob, "replay.action_label_detail", label="Final")
 
 
 async def test_invalid_layouts_crash_the_live_session(boot) -> None:
@@ -671,9 +669,7 @@ async def test_profile_ownerless_nav_result_fallbacks_and_guild_only(
     _assert_shows(harness, mixed_blob, "profile.result_loss")
     _assert_shows(harness, mixed_blob, "profile.result_draw")
     assert odd_code in mixed_blob
-    _assert_shows(
-        harness, mixed_blob, "profile.result_forfeit", result="Resigned"
-    )
+    _assert_shows(harness, mixed_blob, "profile.result_forfeit", result="Resigned")
 
     shown = mixed.view()
     ownerless = harness.signed_custom_id(
@@ -713,8 +709,8 @@ async def test_forfeit_concurrent_slash_mention_kick_and_bool_option(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
     first, second = await asyncio.gather(
-        harness.alice.slash("strife", subcommand="forfeit", channel=thread.id),
-        harness.alice.slash("strife", subcommand="forfeit", channel=thread.id),
+        harness.alice.slash_and_confirm_forfeit(channel=thread.id),
+        harness.alice.slash_and_confirm_forfeit(channel=thread.id),
     )
     blobs = (first.text(), second.text())
     assert sum(harness.shows(b, "match.forfeited") for b in blobs) == 1
@@ -899,4 +895,3 @@ async def test_server_cache_miss_fetch_fault_and_stale_admin_click(
         )
         == cached.id
     )
-

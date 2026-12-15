@@ -574,9 +574,7 @@ async def test_forfeit_two_player_opponent_wins_and_stats(fast: BotHarness) -> N
     thread = await start_match(
         harness, "tictactoe", creator=harness.alice, joiners=[harness.bob]
     )
-    result = await harness.alice.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.alice.slash_and_confirm_forfeit(channel=thread.id)
     blob = result.text()
     assert harness.shows(blob, "match.forfeited")
 
@@ -608,9 +606,7 @@ async def test_forfeit_three_player_play_continues(fast: BotHarness) -> None:
     )
     row = await harness.match_row(thread_id=thread.id)
     assert row is not None and row["status"] == "live"
-    result = await harness.carol.slash(
-        "strife", subcommand="forfeit", channel=thread.id
-    )
+    result = await harness.carol.slash_and_confirm_forfeit(channel=thread.id)
     blob = result.text()
     assert harness.shows(blob, "match.forfeited")
 

@@ -1,4 +1,17 @@
 [[release]]
+version = "1.2.0"
+date = "2026-12-14"
+summary = "Build a legal raise before submitting it, even at a table with more than 25 dice."
+changed = [
+    "The board separates the current bid from your selection, explains wild ones and pages long quantity menus",
+    "Peek Dice and private rolls show the same hand. Challenges show the claimed count, actual matches and who lost a die",
+]
+fixed = [
+    "The opening turn no longer invites a challenge. Numbered face options avoid Discord rejecting the bid menu",
+    "If both remaining players go out during a challenge, the result no longer names a winner",
+]
+
+[[release]]
 version = "1.1.3"
 date = "2026-12-06"
 summary = "One winner when the last player forfeits."

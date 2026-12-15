@@ -625,7 +625,7 @@ async def test_forged_info_navigation_stays_on_its_view(harness: BotHarness) -> 
         P.CAT_NAV, harness.alice.id, "next", {"page": 99}
     )
     bad_cat = await harness.alice.click_custom_id(catalog, forged_cat)
-    assert harness.shows(text(bad_cat.view()), "catalog.title")
+    assert harness.shows(text(bad_cat.view()), "catalog.header")
 
     about = await harness.alice.slash("strife", subcommand="about")
     about_view = about.message or harness.alice.ephemerals()[-1]

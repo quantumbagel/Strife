@@ -4,6 +4,7 @@ import discord
 
 from strife.config.text import TextConfig
 from strife.persistence.repositories import GuildRepository
+from strife.presentation import style
 from strife.presentation.compiler import Compiler
 from strife.presentation.components import (
     ActionRow,
@@ -13,8 +14,6 @@ from strife.presentation.components import (
     Container,
     DescribedSelect,
     LayoutView,
-    TextDisplay,
-    TextSize,
 )
 from strife.presentation.emoji import EmojiResolver
 from strife.presentation.user_error import ErrorContext, UserErrorPresenter
@@ -53,22 +52,12 @@ class ServerSettingsService:
     def _build_view(self, guild_id: int, channel_id: int | None) -> LayoutView:
         view = LayoutView()
         container = Container()
-        logo = self.emoji.get("logo")
-        forward = self.emoji.get("forward")
-        settings_emoji = self.emoji.get("settings")
-
-        container.add_text(
-            TextDisplay(
-                markdown_content=self.text.get(
-                    "server.title",
-                    logo=logo,
-                    forward=forward,
-                    settings_emoji=settings_emoji,
-                ),
-                size_style=TextSize.HEADER,
-            )
+        style.add_header(
+            container,
+            self.text.get("server.title", forward=self.emoji.get("forward")),
+            emoji=self.emoji.get("logo"),
         )
-        container.add_separator()
+        style.add_divider(container)
 
         if channel_id is not None:
             channel_text = self.text.get(
@@ -77,13 +66,7 @@ class ServerSettingsService:
         else:
             channel_text = self.text.get("server.no_channel")
 
-        container.add_text(
-            TextDisplay(
-                markdown_content=channel_text,
-                size_style=TextSize.BODY,
-            )
-        )
-        container.add_separator()
+        style.add_body(container, channel_text)
 
         container.add_described_select(
             DescribedSelect(
@@ -196,7 +179,7 @@ class ServerSettingsService:
                     interaction=interaction,
                     reason_kwargs={
                         "channel": f"<#{channel_id}>",
-                        "permissions": ", ".join(missing),
+                        "permissions": style.bullet_lines(missing, emoji=self.emoji),
                     },
                 ),
             )
